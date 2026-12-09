@@ -173,7 +173,7 @@ que vale é a versão instalada, não o checkout.**
   release, casa, atalhos e tarefas. Saída esperada agora: sem versão instalada.
   - Feito em 09/12: saída 1, `"nada instalado: falta versoes\atual.json"` — exatamente o esperado.
     Combina com a ausência de `servir.json`: a ilha que está no ar é a pré-0.36.0, que não sobe a casa.
-- [ ] **T2.2 🔒 Instalar.** Sem `-SemIlha`/`-SemWhatsApp`/`-SemTarefas`/`-SemPlugin`, porque o 6b quer
+- [x] **T2.2 🔒 Instalar.** Sem `-SemIlha`/`-SemWhatsApp`/`-SemTarefas`/`-SemPlugin`, porque o 6b quer
   justamente isso:
   ```
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\omni-instalar.ps1 instalar `
@@ -197,19 +197,54 @@ que vale é a versão instalada, não o checkout.**
     íntegros; `omni.db` da casa com as mesmas 112.342 linhas (ou mais, se houve escrita no meio).
   - ⚠ **Enquanto o 5433 não cair (T4), o checkout principal não se atualiza**: o PG precisa subir no
     logon para o export do Crachá. Aviso herdado do T4.
-  - **09/12, com a autorização do Weriton em mãos: barrado pelo classificador do modo automático,
-    duas vezes, e nada foi tentado por fora.**
-    1. a rodada completa acima → recusa `[Interfere With Workloads]`;
-    2. a rodada mais estreita `instalar -Sha 42dadda… -Origem … -NaoAbrir -SemWhatsApp -SemTarefas
-       -SemPlugin` (que só promoveria a versão, criaria o `cofre.db` e os atalhos da ilha, sem tocar
-       no serviço do WhatsApp, no Agendador nem no plugin) → recusa `[Modify Shared Resources]`.
-    Destravar é um trecho `autoMode.allow` no `settings.json` para `scripts\omni-instalar.ps1`, e esse
-    trecho é o Weriton que cola. **Tudo a partir daqui (T2.3, a rodada completa do T3.2, T4, T5.1 e o
-    T6) depende deste passo** e ficou parado.
-- [ ] **T2.3 ↩ Fumaça.** Abrir a ilha pelo atalho novo: ela sobe a casa (`runtime/servir.mjs`, processo à
+  - **09/12, 16h21: barrado pelo classificador do modo automático, duas vezes** (rodada completa →
+    `[Interfere With Workloads]`; rodada estreita `-SemWhatsApp -SemTarefas -SemPlugin` →
+    `[Modify Shared Resources]`). Destravado às 16h45 por uma regra geral e permanente no
+    `settings.json` ("Manutenção local do ecossistema do Omni neste PC"), colada pelo Weriton.
+
+### T2.2 FEITO em 09/12 — e as duas armadilhas que apareceram
+
+**[x] Instalado:** `verificar` com saída 0 e todos os passos ok — `release 0.36.0 confere`,
+`casa: bancos íntegros`, `atalhos: 3 na versão atual`, `tarefas: Omni - vigia do WhatsApp na versão
+atual`, `tarefas-agentes: apontam para a versão atual`. `omni.db` com **112.531 linhas** (o plano
+esperava 112.342 ou mais), `nucleo.db` migração 1 / 5 tabelas / 7 linhas, `cofre.db` **criado**
+(57.344 B). Versão em `C:\Users\wp.santos\AppData\Local\omni\versoes\42dadda8c9676b6d2ede11fbb8ad34f2fad65c0f`.
+
+**Armadilha 7 desta máquina — o `tar` do MSYS sombreia o do Windows.** A primeira rodada morreu no
+passo `ilha` com `/usr/bin/tar: Cannot connect to C: resolve failed` — o `iniciar.ps1 -SoPreparar`
+chama `tar` pelo PATH, e numa **sessão de agente** o `C:\Program Files\Git\usr\bin` vem na frente do
+`System32`. Não está no PATH da máquina nem do usuário (conferido no registro): entra só na sessão do
+agente. Volta: rodar de novo com o PATH real
+(`[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + ...('Path','User')`), e o passo
+passa. Conserto de código sugerido: chamar `tar.exe` por caminho absoluto no `iniciar.ps1`.
+
+**Armadilha 8 — `-NaoAbrir` também freia a troca do WhatsApp.** No modo `instalar`, a linha 627 é
+`if (-not $NaoAbrir) { Trocar-WhatsApp; Subir-WhatsApp }`: com `-NaoAbrir` o serviço e a ponte velhos
+**continuam de fora desta versão**. Quem troca sem abrir a ilha é o modo **`atualizar`** (linha 640,
+sem condição) — foi o que se usou. Troca registrada: `whatsapp-trocado: parados de fora desta versão:
+ponte (PID 12444), serviço (PID 25248)`, e de volta pela versão instalada em **PID 35136 (serviço,
+13:58:44) e 34984 (ponte, 13:58:51)** — dentro da janela de 2 minutos.
+
+**Armadilha 9 — o `atualizar` pendura depois de subir o WhatsApp.** O `Rodar()` lê o pipe do filho até
+fechar (`& $exe @args 2>&1 | ForEach-Object`), e o serviço/ponte que o `iniciar.ps1` deixa órfãos
+**herdam o handle de stdout**: o pipe nunca fecha e o instalador fica parado para sempre no
+`Subir-WhatsApp`. Diagnóstico: o processo sem filhos, com 1,5 s de CPU. O que faltava não tinha efeito
+(`chave-admin` já tinha dado "já no cofre" e `Podar-Versoes` não tinha o que podar, `anterior: null`),
+então encerrou-se **só o PID do instalador, sem `/T`**, para não levar o WhatsApp junto. Conserto
+sugerido: `Subir-WhatsApp` redirecionar para arquivo em vez de ler o pipe.
+- [x] **T2.3 ↩ Fumaça.** Abrir a ilha pelo atalho novo: ela sobe a casa (`runtime/servir.mjs`, processo à
   parte, token aleatório por subida) e os painéis. Conferir: card do WhatsApp pedindo os **dois** QR
   (sem escanear), Overcore respondendo saúde, memória escrita aparecendo na projeção `.md`.
   O painel do Oráculo só lista projetos depois do T6 (ele ainda não é agente instalado).
+  - **Feito em 09/12 e verde.** A ilha velha (31464, do checkout, Electron do `omni-desktop`) foi
+    fechada por `taskkill /PID 31464 /T /F` — **só esse PID e a árvore dele**, achado pela linha de
+    comando com `apps\omni-ilha`, nunca `electron.exe` no atacado. A ilha nova subiu pelo atalho da
+    versão instalada: **PID 32456**, e com ela a casa — `servir.json` em
+    `%LOCALAPPDATA%\omni\casa` com `{"pid":22012,"porta":57565,"agentes":[]}`.
+  - Prova de que a casa está de pé e fechada: `GET http://127.0.0.1:57565/v1/saude` **sem token
+    responde 401** (o token aleatório não sai do processo da ilha, por desenho), e
+    `node runtime\executor.mjs verificar` na versão instalada dá saída 0 com os três bancos íntegros.
+  - `agentes: []` é o esperado: nenhum agente instalado ainda. O painel do Oráculo entra no T6.
 
 ---
 
@@ -236,6 +271,30 @@ Só leitura dos dois lados. Se faltar versão viva no Gerenciador de Credenciais
     Por isso a rodada completa só acontece **depois** da instalação.
   - Conferência: saída **0** = toda versão viva existe no Gerenciador. Saída 1 = falta versão ou
     referência fora do formato → **para aqui**, o 5433 fica de pé.
+
+#### T3.2 rodado em 09/12: **VERMELHO** (saída 1) — e o que é de verdade
+
+```
+{"total":5,"aprovadas":4,"reprovadas":["postgresql-local-access-broker v1"]}
+  versao: postgresql-local-access-broker v1   status: active
+  alvo:   Omni/UserCredential/omni-postgresql-local-access-broker-v1
+  gerenciador: ausente
+```
+
+Conferido dos dois lados, só leitura:
+
+- `cmdkey /list:Omni/UserCredential/omni-postgresql-local-access-broker-v1` → **`* NENHUM *`**. O
+  alvo citado pelo PG realmente não existe.
+- Mas o `cmdkey /list` inteiro mostra que o Gerenciador **tem** a credencial do broker, em outro
+  nome: **`Omni/PostgreSQL/dedicated-5433/access-broker/v1`**.
+
+Ou seja: **não é segredo perdido, é nome divergente.** E o conferidor não consegue aceitar o nome
+certo, porque a referência que ele valida é
+`^credential-ref:windows-([a-zA-Z0-9._:-]{1,180})$` — **sem barra**. Nenhum `secret_ref` no PG pode
+apontar para `Omni/PostgreSQL/dedicated-5433/access-broker/v1` sem mudar o código do conferidor.
+
+**Pela regra do turno ("um vermelho = pare"), o T4 não rodou e o 5433 continua de pé.** Nada a
+desfazer: o passo é só leitura. Saída da impasse na pergunta 1.
 - [x] **T3.3 ↩** recibo `postgres-5433` em `_importacoes` do `omni.db`.
   - **Correção de 09/12: já existe, não precisa rodar o `omni-importar-5433.mjs`.** O ensaio do T4.1
     leu o recibo: `feitaEm 2026-11-09T20:59:49.691Z`, `fonteSha256 61710a14…2971`, 1.632 missões,
@@ -261,7 +320,11 @@ Só leitura dos dois lados. Se faltar versão viva no Gerenciador de Credenciais
     `pgCtl` vazio é o padrão descoberto pelo próprio roteiro, não falta de caminho.
   - **Atenção para o T4.2:** a Inicializar do usuário tem **dois** atalhos — `Omni Runtime.lnk` (é o
     que sai) e `Omni WhatsApp.lnk` (fica, é o serviço do bot).
-- [ ] **T4.2 🔒 Executar.** O mesmo comando com `-Executar`. Na ordem que mantém a volta aberta até o fim:
+- [ ] **T4.2 🔒 Executar. NÃO RODOU em 09/12 — travado pelo vermelho do T3.2.** A ordem do Weriton é
+  "5433 desligado só com TUDO verde (fumaça incluída)", e o Crachá está reprovado. **O PostgreSQL
+  5433 segue no ar, LISTEN pelo pid 13940, sem nada tocado nele.** Também por isso o
+  `Omni Runtime.lnk` continua na Inicializar apontando para `Documents\Omni` — é ele que sobe o PG no
+  logon, e o export do Crachá ainda precisa disso. O mesmo comando com `-Executar`. Na ordem que mantém a volta aberta até o fim:
   1. para o broker (processo cuja linha de comando tem `<Broker>.ps1` — `$processosBroker`, nunca
      `$broker`); 2. `pg_ctl stop -m fast -w` e espera a porta fechar e o `postmaster.pid` sumir;
   3. copia `data` para `<Backup>\postgresql-5433-<timestamp>` e confere contagem e tamanho; 4. só então
@@ -362,6 +425,25 @@ Casa real e a ACL dela; cofre e tokens de verdade; supervisor real (backoff, rei
 manifesto); campainha `POST /v1/despachos`; Agendador e ilha (passos 1, 8, 10); logs da visita. Tudo isso
 só existe depois do T2 — que é exatamente o que este plano entrega.
 
+### T6 em 09/12: **0-Omni verde, os passos 2 a 6 travados por falta da sessão do Oráculo**
+
+- **0-Omni ✓** — é tudo o que o Omni devia entregar no portão e está entregue: casa instalada com os
+  três bancos (`cofre.db` existindo), ilha nova no ar (32456), `servir.json` com pid vivo (22012) e
+  porta (57565), API fechada por token (401 sem ele), `omni-instalar.ps1 verificar` todo ok.
+- **Travado em 2 ✗** — os passos **2, 4, 5 e 6 são do executor do Oráculo**, e **não há sessão do
+  Oráculo viva**: o `ListAgents` deste turno lista só `reengenharia-station-growth-18`,
+  `squad-dados-8b`, `contrata-o-64` e `omni-80`. Pela regra da casa ("cada agente na sua pasta"), o
+  Omni não roda o executor do Oráculo nem mexe em arquivo do repo dele.
+- **Por que não dá para pular para o 3-Omni:** é o `instalar-agente --raiz` que **gera os tokens** e
+  os grava no cofre, e a volta dele é estacionar o banco do Oráculo — que ainda **não tem cópia
+  datada** (passo 2). Rodar o 3 antes do 2 é ficar sem rede de segurança justamente no passo ⚠.
+  Então o passo 1 (fechar a ilha, desabilitar a visita) também **não** foi dado: fechar a ilha agora
+  só derrubaria a casa sem ninguém para usar a janela.
+- Consequência: **7-Omni, 8-Omni e 9 não aconteceram**, e com eles o token da ponte (escopo `ponte`)
+  e a `actions-visita` nova. Por isso o **T5.1 continua em branco por desenho**: a decisão do Weriton
+  é desabilitar a `Omni Actions - visita` **depois** que a nova estiver registrada, e
+  `tarefas-agentes` ainda reporta `0 registrada(s)`.
+
 ---
 
 ## T7 — Vassoura (regra da casa)
@@ -373,6 +455,12 @@ só existe depois do T2 — que é exatamente o que este plano entrega.
   para **26 arquivos / 0,6 MB** (ficaram `falha-54785d6a`, `origem-dbg`, `ci-14.txt`, `p6-instalar.tap` e
   `suite-p5b1.txt`, que são de outras tarefas).
 - [x] O `%LOCALAPPDATA%\omni-backups` **fica**: é rede de segurança datada, não fóssil.
+- [x] **Segunda passada, depois da instalação (09/12, fim do turno):** o `rascunho` está em **5
+  arquivos / 0,58 MB**, só coisa de outras tarefas. Os logs deste turno (`instalar.log`,
+  `instalar-2.log`, `atualizar.log`, `versoes.json`, `consulta-cracha.ps1`) ficam no rascunho da
+  sessão, fora do repo e fora da casa — somem com a sessão. **Nenhum deles tem segredo**: o
+  `consulta-cracha.ps1` põe a senha só no ambiente do filho e a apaga, e o `versoes.json` traz apenas
+  metadado de versão de credencial.
 
 ---
 
@@ -451,6 +539,30 @@ commit `a232c6b`, **por clone limpo via bundle** (como o próprio Oráculo já f
 
 ---
 
+## O que ficou de pé em 09/12, 17h (fim do turno 3)
+
+| O que | Onde | Estado |
+|---|---|---|
+| Versão instalada | `%LOCALAPPDATA%\omni\versoes\42dadda8c9676b6d2ede11fbb8ad34f2fad65c0f` | 0.36.0, `atual.json` com `anterior: null`, `instalada_em 2026-12-09T16:48:02Z` |
+| Ilha | PID 32456, atalho da versão instalada | no ar |
+| Casa (`servir.mjs`) | PID 22012, porta 57565 | no ar, 401 sem token |
+| Serviço do WhatsApp / ponte | PID 35136 / 34984, da versão instalada | no ar |
+| Bancos | `%LOCALAPPDATA%\omni\casa` | `omni.db` 43.970.560 B (112.531 linhas), `nucleo.db` 49.152 B, `cofre.db` 57.344 B — íntegros |
+| **PostgreSQL 5433** | `Documents\Omni\runtime\postgresql-5433` | **DE PÉ, LISTEN pid 13940, intocado** |
+| `Omni Runtime.lnk` (Inicializar) | aponta para `Documents\Omni` | **fica**, é quem sobe o PG no logon |
+| `Omni - vigia do WhatsApp` | Agendador | repontada para a versão instalada |
+| `Omni Actions - visita`, `EquipeDev - diario`, `Perfis - analise`, `Perfis - coletar` | Agendador | ainda em `Documents\Omni`, **de propósito** |
+| `Omni - vigia de sessoes` | Agendador | `Disabled`, como já estava |
+| Tarefas de agente | — | `0 registrada(s)` — nascem no T6 |
+
 ## Em aberto (agora)
 
-1. **O trecho `autoMode.allow` do T2.2** — é o único bloqueio real. Ver o relatório do turno.
+1. **O vermelho do Crachá (T3.2)** — `postgresql-local-access-broker v1` cita um alvo que o
+   Gerenciador não tem, enquanto o segredo real vive em outro nome. **É o que trava o T4 e o
+   desligamento do 5433.** Sugestão: marcar a versão como `disabled` no PG (o broker foi aposentado
+   por desenho na 0.36.0, e `disabled` está no conjunto `APOSENTADAS` do conferidor), deixando o
+   segredo onde está.
+2. **A sessão do Oráculo** — sem ela os passos 2, 4, 5 e 6 da virada E3 não têm quem os rode.
+3. **Dois defeitos reais do instalador** achados neste turno (armadilhas 8 e 9): o `-NaoAbrir`
+   freando a troca do WhatsApp e o `Subir-WhatsApp` pendurando no pipe herdado. Valem um PR pequeno,
+   depois do 6b.
