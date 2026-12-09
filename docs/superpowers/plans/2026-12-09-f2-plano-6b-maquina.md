@@ -385,7 +385,11 @@ cinco aparecem como `cofre: "fora"` — nenhuma está inventariada no `cofre.db`
     `fonteSha256 61710a14…2971`), `"atalho":{"existe":true,…}`,
     `"copiaPara":"…\omni-backups\postgresql-5433-20261209-144624"`, `"ok":true`. **Nada tocado.**
 - [ ] **T4.2 🔒 Executar. NÃO RODOU em 09/12.** No turno 3 a trava era o vermelho do Crachá; **no turno
-  4 o Crachá ficou verde e a trava passou a ser a virada E3**, que parou no passo 3-Omni (ver T6). A
+  4 o Crachá ficou verde e a trava passou a ser a virada E3**, que parou no passo 3-Omni (ver T6).
+  **No segundo turno de 09/12 a virada fechou verde e a trava passou a ser o recibo da importação do
+  5433** — o roteiro a seco sai com código 3 e `{"ok":false,"erro":"o omni.db não tem o recibo da
+  importação do 5433; rode o omni-importar-5433.mjs antes"}`; falta o T4.1 (exportar + importar), que
+  escreve no `omni.db` refeito nesta virada. Ver a seção final deste plano. A
   ordem do Weriton é "5433 desligado só com TUDO verde", e a virada está vermelha. **O PostgreSQL
   5433 segue no ar, LISTEN pelo pid 13940, sem nada tocado nele.** Também por isso o
   `Omni Runtime.lnk` continua na Inicializar apontando para `Documents\Omni` — é ele que sobe o PG no
@@ -405,12 +409,16 @@ cinco aparecem como `cofre: "fora"` — nenhuma está inventariada no `cofre.db`
 
 ## T5 — A tarefa real da visita e o Python da `oraculo-vigia`
 
-- [ ] **T5.1 ↩ Desregistrar `Omni Actions - visita`.** Hoje ela chama
+- [x] **T5.1 ↩ Desregistrar `Omni Actions - visita`.** Hoje ela chama
   `Documents\Omni\scripts\omni-actions-visita.vbs`, arquivo que a main já apagou em `049e534`: ela
   funciona só porque o checkout está 133 commits atrás. **Desabilitar primeiro, não apagar** (é o passo
   1 da E3). Apagar só no passo 10, depois da primeira visita nova inteira.
   - Conferência: Agendador mostra `Disabled`; nenhum `claude` de visita vivo.
   - ↩ reabilitar.
+  - **Feito em 09/12/2026 (segundo turno):** `Omni Actions - visita` **Disabled**,
+    `Omni - oraculo - actions-visita` **Ready** (próxima 10/12 07:00) — uma só visita às 7h. Os XMLs das
+    três tarefas ficaram em `omni-backups\tarefas-20261209-2036`; **nada apagado** (o apagar segue para
+    o passo 10, depois da primeira visita nova inteira).
 - [x] **T5.2 ↩ Conferir o Python da `oraculo-vigia`.** A tarefa **não existe** no Agendador: ela é
   declarada no `agente.json` do Oráculo (`python observability/collectors/host_health.py`, a cada
   `PT15M`) e só nasce quando o Oráculo for instalado como agente (T6, passo 3-Omni). Antes de registrar,
@@ -1006,13 +1014,18 @@ por cópia de bytes, que de um banco em uso sai inconsistente: `PRAGMA integrity
 `postgresql-local-access-broker` está inventariado no `cofre.db`, e o 5433 cai levando o único registro
 de que elas existiram.
 
-- [ ] Listar as **4 versões vivas** (a v1 ficou `disabled` no T3.2) de `access.credential_versions` do
+- [x] Listar as **4 versões vivas** (a v1 ficou `disabled` no T3.2) de `access.credential_versions` do
       PG 5433: nome, revisão, estado, datas e onde o segredo mora.
-- [ ] Cadastrar cada uma no `cofre.db` **como metadado puro** — nome, serviço, notas com a origem e a
+- [x] Cadastrar cada uma no `cofre.db` **como metadado puro** — nome, serviço, notas com a origem e a
       revisão. **O segredo não se move: ele fica no Gerenciador de Credenciais do Windows**, e o
       inventário só aponta para lá (ordem do Weriton no turno 4: "nada de criar apelido no Gerenciador;
       o segredo fica onde está").
-- [ ] Conferir por leitura: as 4 linhas no `cofre.db`, **nenhum valor de segredo** em nenhuma delas.
+- [x] Conferir por leitura: as 4 linhas no `cofre.db`, **nenhum valor de segredo** em nenhuma delas.
+- **Feito em 09/12/2026 (segundo turno), pelo código da release instalada:**
+  `{"inventariadas":4,"ausentes":0,"ignoradas":0}`. Readback só de colunas sem valor: 4 ×
+  `guarda='gerenciador-windows'` com **blob NULL** e `alvo_windows` apontando para
+  `Omni/UserCredential/…`, mais as 3 `dpapi` da API do agente. Cópia do cofre antes em
+  `omni-backups\cofre-antes-t9-20261209-2040`.
 
 ### Medido antes de executar (turno 5, continuação)
 
@@ -1138,3 +1151,83 @@ Como o critério é "`verificar` abaixo de 100% = PARE", desliguei a virada sem 
 - Detalhe honesto: `oraculo.db-wal` e `-shm` ficaram no disco, porque o `servir` saiu pelo fim do
   stdin e não por `estacionar`, que é quem faz checkpoint. Integridade `ok` e tudo legível (o WAL é
   recuperado na abertura); some no próximo `estacionar`.
+
+---
+
+## A virada E3 fechada (09/12/2026, segundo turno do 6b)
+
+O turno anterior parou no passo 9 vermelho, com a raiz medida no padrão do `--oracle`. O Oráculo
+consertou (`fix 4836f53`, merge **`3e483fa`**: `oraclePadrao() = OMNI_ORACLE || <home>\Documents\Oracle`,
+simétrico ao `actionsPadrao()`), e este turno retomou pelo roteiro, do começo.
+
+### O segundo defeito, que o primeiro escondia: o banco reescreve a fonte viva
+
+O conserto do padrão impede o banco de **ler** a fonte errada, mas não desfaz o que já estava gravado —
+e, pior, o dano era **persistente e ativo**:
+
+- `src/banco/projecao.mjs:31-37` decide o estado por `_projecoes`, **não** por mtime: se o sha256 do
+  arquivo no disco já está registrado como projetado, o documento vira `defasada`;
+- `src/banco/reconciliar.mjs:48-51`, em `defasada`, faz `escreverAtomico(caminho, doc.conteudo)` — o
+  banco **sobrescreve o arquivo vivo** com o conteúdo congelado do clone;
+- a idempotência de `_importacoes` (`actions.mjs:217`, `state.mjs:39`, `registry.mjs:45`) devolve
+  `{jaImportado:true}`, então um `importar` novo **não cura** — e não existe `--refazer`/`--reparar`.
+
+Ou seja: o banco herdado do turno anterior tinha 3 documentos do Oracle com o sha do clone e ficaria,
+a cada subida do `servir`, pronto para regravar a pasta viva. Com autorização do `omni-55` (e sob os
+três trincos dele), o banco foi **refeito** em vez de remendado.
+
+**Armadilha 14 (nova):** reconciliação que decide por `_projecoes` e escreve de volta transforma uma
+importação errada em **dano recorrente**. Não basta consertar a leitura: tem de existir um caminho de
+cura (`--refazer`/`--reparar`), e ele foi pedido ao `oracle-df` neste turno.
+
+### O que foi feito, em ordem, com a prova de cada passo
+
+| # | Passo | Prova |
+|---|---|---|
+| 1 | Ponto datado do `oraculo.db` e medição do estado | `omni-backups\virada-e3-p2-20261209-2004` |
+| 2 | Clone atualizado para `3e483fa` **pelo caminho oficial** (`instalar-agente --raiz`) | `nucleo.db.instalacoes` → `…\agentes\oraculo\3e483fa`, `versao 2`, readback do sha |
+| 3 | Banco refeito: `estacionar --sem-porta` + `importar --da-maquina --actions --oracle` | banco antigo intacto em `casa\estacionado-20261209T231833Z-5ea6` (com `estamento.json`: bytes+sha256); `verificar` **100% (331/331)** antes de subir |
+| 4 | Passo 7 (`servir` pela ilha, pelo supervisor) | `verificar` **100%** *depois* do servir; `Documents\Oracle\state` e `registry` com **0 bytes mudados** |
+| 5 | Passo 8 (cards e painel) | CDP: `ausente:false` nos dois cards, `ainda ausentes: []`; painel em `agentes/oraculo/3e483fa/interface/index.html`, `oraculo.resumo()` → `{"ok":true,"vigiando":false,"total":5}`, **zero exceção** no preload |
+| 6 | Passo 9 (escrita de verdade pela tela) | `window.actions.executar({projeto:"Omni",…})` → `{"ok":true,"dados":"20261209-203019-57a4"}`; **1 único arquivo novo** no Actions; despacho assumido por `omni-55` (eventos "assumida por omni-55" → "entregue a omni-55" 23:30:59 → "prova do passo 9 recebida" 23:31:05) |
+| 7 | **O reinício do `servir` não regrava nada** (era aí que o defeito nascia) | matando **só** o PID do `servir` (32868 → supervisor subiu 17840; `servir.json` porta 62337 → 61078): `verificar` **100%**, retrato com **0 bytes mudados** em state/registry e, no Actions, só o JSON da própria execução |
+| 8 | Visita das 7h passa a ser a do agente | `Omni - oraculo - actions-visita` **Ready**, próxima 10/12 07:00; `Omni Actions - visita` **Disabled** (não apagada), XMLs das três tarefas em `omni-backups\tarefas-20261209-2036` |
+| 9 | Autostart da ilha (a dívida do turno anterior) | `Startup\Omni Ilha.lnk` no molde do instalador (`conhost --headless powershell … -File iniciar.ps1`), com readback e prova pela trava de instância única (`main.js:77`): **0 pids novos** |
+| 10 | **T9** — Crachá inventariado no cofre | `registrarInventarioWindows` pelo código da release instalada: `{inventariadas:4, ausentes:0, ignoradas:0}`; readback só de colunas sem valor: 4 × `guarda='gerenciador-windows'` com **blob NULL** + 3 × `dpapi`; cofre copiado antes em `omni-backups\cofre-antes-t9-20261209-2040` |
+| 11 | Varredura de fósseis | clones mortos `agentes\oraculo\{a232c6b,e36811d}` (git limpo, HEAD = sha do nome, nada não-versionado) movidos para `omni-backups\clones-oraculo-antigos-20261209`; pasta de agentes só com `3e483fa`; `verificar` **100%** e **0 bytes mudados** depois da varredura |
+
+Os quatro retratos sha256 pedidos pelo `omni-55` estão em `scratchpad\retratos\`
+(`antes-de-refazer`, `antes-do-passo-7`, `depois-do-servir`, `depois-da-escrita`, `depois-do-reinicio`,
+`depois-da-varredura`): em `state` e `registry`, **nenhum byte mudou em nenhum ponto**; no `Actions`, o
+único arquivo novo em todo o turno é a execução `20261209-203019-57a4`.
+
+### O que ficou vermelho: T4.2 (desligar o 5433)
+
+Medido: porta 5433 aberta, `postgres.exe -D "C:/Users/wp.santos/Documents/Omni/runtime/postgresql-5433/data" -p 5433`
+(pid 29348), serviço `postgresql-x64-18` Running, `pg_ctl` em `C:\Program Files\PostgreSQL\18\bin\pg_ctl.exe`.
+O roteiro oficial rodado **a seco** (sem `-Executar`) saiu com **código 3** e esta mensagem:
+
+```json
+{"ok":false,"erro":"o omni.db não tem o recibo da importação do 5433; rode o omni-importar-5433.mjs antes"}
+```
+
+Confirmado pelo caminho oficial de leitura: `node scripts/omni-importar-5433.mjs --recibo` →
+`{"recibo":false}`, exit 3. **Nada foi alterado no 5433.** O T4.2 depende do T4.1 (exportar as missões e
+o livro de aprendizado por `omni-exportar-5433.ps1` e importar com `omni-importar-5433.mjs`), que
+**escreve no `omni.db` recém-refeito** — justamente o banco que acabou de ser provado 100% neste turno.
+Pela ordem do dono ("se o T4.2 tiver qualquer dúvida, deixe para depois; ele não segura nada"), fica
+para um turno próprio, com ponto datado do `omni.db` antes da importação.
+
+### Decisões que ficaram com o dono
+
+- **`Omni - oraculo - oraculo-vigia` deixada `Disabled` de propósito.** Ela é
+  `python observability/collectors/host_health.py` a cada 15 min e faz **SSH** para `192.168.100.7` e
+  `192.168.110.28`, gravando em `<clone>\observability\history\host_health.jsonl`. SSH automático não
+  entra sem a palavra dele.
+- **Dívida do instalador:** `omni-instalar.ps1::Criar-Atalho` cria e `Verificar-Atalhos` afere o
+  `Omni Ilha.lnk` só no **Desktop** e no **Menu Iniciar**; o do **Startup** criado aqui não será
+  atualizado por ele e ficará preso ao sha `3aa7c64…` na próxima release. Conserto vai no PR seguinte.
+- **PR de depois da virada** (autorizado como "PR próprio, depois"): `supervisor.mjs` passar `--actions`
+  e `--oracle` explícitos, a armadilha 10 + `tar` com caminho absoluto, e o atalho do Startup na
+  varredura do instalador.
+- A **vigia da ponte segue DESLIGADA**, esperando o lote 4 do Oracle.
