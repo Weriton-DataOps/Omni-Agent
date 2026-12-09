@@ -677,11 +677,15 @@ function memoriaJaCapturadaNoDia(memory, analysis, scope, activityDate) {
 // rodando depois que a trava sai) e, se algum rejeitar, cada falha vira degradação anotada e o
 // placar fica null. O estado da varredura é salvo do mesmo jeito; sem isso, uma memória ocupada
 // por outro processo no fim da passada jogava fora cursores e evidências já processadas.
-async function contadores(casa) {
+// O placar é lido pelo relógio da varredura, não pelo de parede: numa varredura
+// retroativa a leitura dos atalhos faz a manutenção por inatividade, e com o
+// relógio de parede ela arquivava o atalho que esta mesma varredura aprendeu —
+// o placar então dizia zero e o aprendizado ia para o arquivo no mesmo passo.
+async function contadores(casa, now) {
   const leituras = await Promise.allSettled([
     lerMemoria(casa),
     lerFalhas(casa),
-    lerAtalhos(casa),
+    lerAtalhos(casa, { now }),
     lerCicloOperacional(casa)
   ])
   const falhas = leituras.filter((leitura) => leitura.status === 'rejected')
@@ -836,7 +840,7 @@ export async function varrerAtividadesDoDia(casa, {
       }
     }
     if (automatic) store.lastAutomaticCheckAt = now.toISOString()
-    const before = await contadores(casa)
+    const before = await contadores(casa, now)
     const desktopAudit = await auditarDesktop(casa)
     const cycle = await lerCicloOperacional(casa)
     const activated = new Set([
@@ -882,7 +886,7 @@ export async function varrerAtividadesDoDia(casa, {
     const cursors = new Map(store.fileCursors.map((item) => [item.pathFingerprint, item]))
     for (const cursor of extracted.cursorUpdates) cursors.set(cursor.pathFingerprint, cursor)
     store.fileCursors = [...cursors.values()].slice(-policy.maximumProcessedEvidence)
-    const after = await contadores(casa)
+    const after = await contadores(casa, now)
     const materializationByResult = {}
     for (const item of observationTotals.materializations) {
       materializationByResult[item.result] = (materializationByResult[item.result] ?? 0) + 1

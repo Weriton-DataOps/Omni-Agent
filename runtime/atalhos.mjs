@@ -576,8 +576,11 @@ export async function prepararAtalhos(casa, { now } = {}) {
   }
 }
 
-export async function lerAtalhos(casa) {
-  return (await prepararAtalhos(casa)).store
+// O relógio é opcional e serve a quem lê o aprendizado por um dia que não é
+// hoje: sem ele, a manutenção mede a inatividade pelo relógio de parede e
+// arquiva o atalho da própria data que está sendo lida.
+export async function lerAtalhos(casa, { now } = {}) {
+  return (await prepararAtalhos(casa, { now })).store
 }
 
 function tokens(value) {

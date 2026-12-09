@@ -75,7 +75,7 @@ export function instalarAgente(casa, raiz, {
     const { programa, argumentos } = partirComando(manifesto.executor.comando)
     const r = executar(programa, [...argumentos, 'instalar', ...(tokens ? ['--stdin'] : [])], {
       cwd: raiz, env, encoding: 'utf8', timeout: 120_000, windowsHide: true,
-      input: tokens ? JSON.stringify({ tela: tokens.tela, visita: tokens.visita }) : ''
+      input: tokens ? JSON.stringify({ tela: tokens.tela, visita: tokens.visita, ponte: tokens.ponte }) : ''
     })
     if (r.error || r.status !== 0) {
       log(`instalar do ${agente}: ${String(r.stderr ?? '').replace(/\s+/g, ' ').trim().slice(0, LIMITE_LOG)}`)

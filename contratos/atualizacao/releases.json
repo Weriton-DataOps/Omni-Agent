@@ -499,6 +499,14 @@
         "Aposentados o Omni Desktop (o Cracha), o broker de acesso e o PostgreSQL 5433 no codigo: saem apps/omni-desktop, os scripts do broker, do logon do runtime, da provisao do PG e do executor de credenciais, o grafo do broker em src e dist, adaptadores/postgresql, os testes deles e o contrato de interface do desktop. Ficam o export, o import, a conferencia do Cracha e o desligamento do 5433, que a instalacao real usa.",
         "Os contratos de arquitetura passam a dizer que a interface local e a ilha; uma guarda nova falha se um caminho aposentado voltar ou se um arquivo vivo voltar a apontar para ele."
       ]
+    },
+    {
+      "version": "0.37.0",
+      "changes": [
+        "A casa passa a conhecer o escopo ponte: ele entra no ESCOPOS do validador de rotas e o campo escopos de cada rota, que o manifesto ja trazia e o validador ignorava, passa a ser validado de verdade (lista nao vazia, sem repetir, de tela|visita|ponte, e que precisa conter o escopo da propria rota, para que uma casa antiga nunca fique mais larga que a lista).",
+        "O chamar e o carteiro conferem o papel contra a lista efetiva escopos ?? [escopo], e a recusa diz os papeis aceitos pela rota.",
+        "O token ponte nasce junto com o tela e o visita: PAPEIS ganha ponte, garantirTokensDoAgente devolve o sha256 dele e o instalar --stdin o repassa, de modo que api/<agente>/ponte fique no cofre, autorizado so ao omni e sem o valor sair em texto. E o que a virada E3 do Oraculo esperava."
+      ]
     }
   ]
 }

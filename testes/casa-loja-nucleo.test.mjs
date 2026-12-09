@@ -36,7 +36,9 @@ function completo() {
       api: 'http://127.0.0.1:{porta}/v1',
       rotas: [
         { metodo: 'GET', padrao: '^/v1/itens$', escopo: 'qualquer' },
-        { metodo: 'PATCH', padrao: '^/v1/itens/[^/]+$', escopo: 'tela' }
+        { metodo: 'PATCH', padrao: '^/v1/itens/[^/]+$', escopo: 'tela' },
+        { metodo: 'POST', padrao: '^/v1/itens/resumos$', escopo: 'ponte' },
+        { metodo: 'POST', padrao: '^/v1/itens/[^/]+/responder$', escopo: 'tela', escopos: ['tela', 'ponte'] }
       ]
     },
     tarefas: [
@@ -139,6 +141,13 @@ const RECUSAS = [
   ['rota que nao compila', (m) => { m.interface.rotas[1].padrao = '^/v1/(itens$' }, 'interface.rotas[1].padrao'],
   ['metodo desconhecido', (m) => { m.interface.rotas[0].metodo = 'HEAD' }, 'interface.rotas[0].metodo'],
   ['escopo desconhecido', (m) => { m.interface.rotas[1].escopo = 'todos' }, 'interface.rotas[1].escopo'],
+  ['escopos que nao e lista', (m) => { m.interface.rotas[3].escopos = 'tela' }, 'interface.rotas[3].escopos'],
+  ['escopos vazia', (m) => { m.interface.rotas[3].escopos = [] }, 'interface.rotas[3].escopos'],
+  ['escopos com papel repetido', (m) => { m.interface.rotas[3].escopos = ['tela', 'tela'] }, 'interface.rotas[3].escopos'],
+  ['escopos com papel desconhecido', (m) => { m.interface.rotas[3].escopos = ['tela', 'dono'] }, 'interface.rotas[3].escopos'],
+  ['escopos com qualquer dentro', (m) => { m.interface.rotas[3].escopos = ['tela', 'qualquer'] }, 'interface.rotas[3].escopos'],
+  ['escopos sem o escopo da propria rota', (m) => { m.interface.rotas[3].escopos = ['visita', 'ponte'] }, 'interface.rotas[3].escopos'],
+  ['escopos numa rota de escopo qualquer', (m) => { m.interface.rotas[0].escopos = ['tela', 'ponte'] }, 'interface.rotas[0].escopos'],
   ['tarefas ausente', (m) => { delete m.tarefas }, 'tarefas'],
   ['tarefa sem id', (m) => { delete m.tarefas[0].id }, 'tarefas[0].id'],
   ['tarefa com id fora do formato', (m) => { m.tarefas[0].id = 'Visita' }, 'tarefas[0].id'],
@@ -169,6 +178,17 @@ for (const [caso, mexer, campo] of RECUSAS) {
     assert.ok(erros[0].startsWith(`${campo}:`), erros[0])
   })
 }
+
+test('as duas recusas da lista escopos se distinguem pela mensagem', () => {
+  const comLista = (valor, n = 3) => { const m = completo(); m.interface.rotas[n].escopos = valor; return recusa(bytes(m)) }
+  // Formato: vazia, repetida, com papel desconhecido ou com "qualquer" dentro.
+  for (const torta of [[], ['tela', 'tela'], ['tela', 'dono'], ['tela', 'qualquer']]) {
+    assert.deepEqual(comLista(torta), ['interface.rotas[3].escopos: lista de tela, visita ou ponte, sem repetir'], JSON.stringify(torta))
+  }
+  // Lista bem formada, mas que deixaria uma casa antiga (que só lê escopo) mais larga do que ela.
+  assert.deepEqual(comLista(['visita', 'ponte']), ['interface.rotas[3].escopos: precisa conter o escopo tela da rota'])
+  assert.deepEqual(comLista(['tela', 'ponte'], 0), ['interface.rotas[0].escopos: precisa conter o escopo qualquer da rota'])
+})
 
 test('manifesto que nao e objeto JSON e recusado sem ecoar o conteudo', () => {
   for (const texto of ['{"agente":', '[]', 'null', '"exemplo"']) {

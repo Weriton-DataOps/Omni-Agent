@@ -1,16 +1,27 @@
 // O chamar (§3.4): a ilha e o carteiro falam com um agente pelo Omni, que guarda os tokens. Antes de
 // pôr o Bearer, o Omni confere a rota contra o interface.rotas do agente.json (método, padrão no
-// caminho sem a query, escopo igual ao papel ou "qualquer"). Recusa nunca chega ao agente e volta
-// como { status: 0, corpo: { ok: false, erro } }, o contrato do IPC agente:api.
+// caminho sem a query, papel aceito pelo escopo da rota ou pela lista escopos dela). Recusa nunca
+// chega ao agente e volta como { status: 0, corpo: { ok: false, erro } }, o contrato do IPC agente:api.
 import { request } from 'node:http'
 
-const PAPEIS = new Set(['tela', 'visita'])
+const PAPEIS = new Set(['tela', 'visita', 'ponte'])
 const METODOS = new Set(['GET', 'POST', 'PATCH', 'PUT', 'DELETE'])
 const ROTA = /^\/v1\/[A-Za-z0-9._~%/-]*(\?[A-Za-z0-9._~%=&-]*)?$/
 
 export function rotaDeclarada(rotas, metodo, caminho) {
   if (!Array.isArray(rotas)) return null
   return rotas.find((r) => r?.metodo === metodo && typeof r.padrao === 'string' && new RegExp(r.padrao).test(caminho)) ?? null
+}
+
+// Papéis que a rota aceita: a lista escopos quando o manifesto a traz, senão o escopo sozinho.
+export function escoposDaRota(rota) {
+  const lista = rota?.escopos
+  return Array.isArray(lista) && lista.length > 0 ? lista : [rota?.escopo]
+}
+
+export function aceitaPapel(rota, papel) {
+  const lista = escoposDaRota(rota)
+  return lista.includes('qualquer') || lista.includes(papel)
 }
 
 const recusa = (erro) => ({ status: 0, corpo: { ok: false, erro } })
@@ -23,7 +34,7 @@ function conferir(rotas, metodo, rota, papel) {
   if (caminho.includes('..') || caminho.includes('//')) return 'rota fora do formato'
   const declarada = rotaDeclarada(rotas, metodo, caminho)
   if (!declarada) return `${metodo} ${caminho} não está nas rotas do agente`
-  if (declarada.escopo !== 'qualquer' && declarada.escopo !== papel) return `rota do escopo ${declarada.escopo}, pedida com o papel ${papel}`
+  if (!aceitaPapel(declarada, papel)) return `rota do escopo ${escoposDaRota(declarada).join('+')}, pedida com o papel ${papel}`
   return null
 }
 
