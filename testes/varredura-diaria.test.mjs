@@ -127,10 +127,14 @@ test('varredura recupera lacunas do Omni, aprende rotina repetida e nao duplica 
       }, { at: verifiedAt })
     }
 
+    // O relogio da varredura e o mesmo das leituras de prova: le-la pelo relogio
+    // de parede faria a manutencao por inatividade arquivar o atalho da propria
+    // data varrida, e o teste viraria bomba de calendario.
+    const relogio = new Date('2026-08-26T22:00:00-03:00')
     const first = await varrerAtividadesDoDia(home, {
       date: '2026-08-26',
       projectsRoot: projects,
-      now: new Date('2026-08-26T22:00:00-03:00')
+      now: relogio
     })
     assert.equal(first.result, 'completed')
     assert.equal(first.scan.activatedSessions, 1)
@@ -143,7 +147,7 @@ test('varredura recupera lacunas do Omni, aprende rotina repetida e nao duplica 
     const [memory, failures, shortcuts, cycle] = await Promise.all([
       lerMemoria(home),
       lerFalhas(home),
-      lerAtalhos(home),
+      lerAtalhos(home, { now: relogio }),
       lerCicloOperacional(home)
     ])
     assert.equal(memory.confirmed.filter(item => item.source !== 'runtime-attributed-learning-v1').length, 1)
