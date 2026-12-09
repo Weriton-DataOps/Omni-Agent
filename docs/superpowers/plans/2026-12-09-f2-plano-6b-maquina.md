@@ -256,7 +256,7 @@ Só leitura dos dois lados. Se faltar versão viva no Gerenciador de Credenciais
   `READ ONLY`, a senha vai pelo ambiente do `psql` e não aparece.
   - Feito em 09/12: `cracha.json`, 7.676.737 B — 1.632 missões, 10.619 eventos, 1.237 achados,
     2.178 eventos de achado, 2.839 memórias.
-- [ ] **T3.2 ↩** `node scripts\omni-conferir-cracha.mjs --exportacao <lista do psql>`
+- [x] **T3.2 ↩** `node scripts\omni-conferir-cracha.mjs --exportacao <lista do psql>`
   - **Correção de 09/12 (o plano estava errado aqui):** `--exportacao` **não** é o `cracha.json` do
     T3.1. Passar o `cracha.json` dá `Error: A exportação precisa ser uma lista JSON.`. O que o
     conferidor quer é a saída de `psql -At` da `CONSULTA` que ele próprio publica em
@@ -294,7 +294,67 @@ certo, porque a referência que ele valida é
 apontar para `Omni/PostgreSQL/dedicated-5433/access-broker/v1` sem mudar o código do conferidor.
 
 **Pela regra do turno ("um vermelho = pare"), o T4 não rodou e o 5433 continua de pé.** Nada a
-desfazer: o passo é só leitura. Saída da impasse na pergunta 1.
+desfazer: o passo é só leitura. Saída da impasse na pergunta 1 — **respondida e executada no turno 4**,
+no bloco seguinte.
+
+#### T3.2 refeito em 09/12, 14h46: **VERDE** (saída 0)
+
+Decisão 1 do Weriton: marcar a versão como `disabled` no PG — o registro honesto de que a 0.36.0
+aposentou o broker —, **sem criar apelido no Gerenciador**; o segredo fica onde está, em
+`Omni/PostgreSQL/dedicated-5433/access-broker/v1`.
+
+**Antes, a cópia datada** (`scratchpad\cracha-aposentar.ps1` **sem** `-Aplicar`: roteiro destrutivo só
+escreve com argumento de prova, lição de 10/11). `pg_dump` das duas tabelas do Crachá
+(`access.credential_versions` e `audit.credential_events`), esquema e dados, em
+`%LOCALAPPDATA%\omni-backups\cracha-antes-disabled-20261209-1444\cracha-tabelas.sql`:
+
+| O que | Valor |
+|---|---|
+| `cracha-tabelas.sql` | 10.423 B, sha256 `0D52EC884663D15B70BBE056EA5B8807DB1373D9ECA5655B1CCFB46AF19F25B5` (o `.sha256` fica ao lado) |
+| `linha-antes.json` | a linha inteira em JSON, sha256 `EB972C108BB4579B8CA27FAC147D5057090165E7C43FC9AACA50DA58EDEBD1CD` |
+| A linha de antes | `status: active`, `revision: 2`, `status_changed_at: 2026-09-08T18:04:13.445571-03:00`, `evidence_ref: bootstrap-verified` |
+
+(São três pastas `cracha-antes-disabled-…` de 14h41, 14h42 e 14h44: a leitura, a tentativa que caiu e a
+escrita boa. Cópia datada não se apaga; são 10 KB cada.)
+
+**O que o `pg_dump` revelou e decidiu a escrita:** a tabela **não tem gatilho** — quem mantém
+`revision`, `status_changed_at` e o evento de auditoria é quem escreve. O `CHECK` de `status` aceita
+`disabled` (`unverified, active, expired, suspect, invalid, revoked, disabled, replaced`), e
+`audit.credential_events` tem `kind = 'disabled'` exatamente para esta mudança. As duas tabelas têm
+`FORCE ROW LEVEL SECURITY` com a política `owner_id = identity.owner_id()`.
+
+**Armadilha 10 (nova):** `identity.owner_id()` é `SELECT owner_id FROM identity.login_owners WHERE
+login_name = session_user`, e o `omni_bootstrap` **não está** nessa tabela — ele só lê tudo porque é
+`rolsuper` e `rolbypassrls`. Resultado: `identity.owner_id()` devolve **NULL**, e o primeiro
+`insert … values (identity.owner_id(), …)` morreu em
+`ERROR: null value in column "owner_id" of relation "credential_events" violates not-null constraint`.
+A transação caiu inteira (`BEGIN` + `ON_ERROR_STOP=1`) — conferido depois: `status active`,
+`revision 2`, 3 eventos, nada escrito. O dono certo vem da própria linha
+(`select v.owner_id from access.credential_versions v where …`), nunca de uuid digitado à mão.
+
+**A escrita**, uma transação com guarda dentro dela (se não sobrar exatamente 1 linha `disabled` na
+revisão 3, 5 versões na tabela e 4 eventos na auditoria, cai tudo):
+
+```
+update access.credential_versions set status = 'disabled', status_changed_at = now(), revision = revision + 1
+ where credential_id = 'postgresql-local-access-broker' and version = 1 and status = 'active';
+insert into audit.credential_events (…) select v.owner_id, 'omni-0-36-0-broker-aposentado-20261209', … 'disabled', 'omni-0.36.0-t4-broker-aposentado', 'applied' from …;
+```
+
+Depois: `status: disabled`, `revision: 3`, `status_changed_at: 2026-12-09T14:44:39.106394-03:00`, e o
+evento `omni-0-36-0-broker-aposentado-20261209`, `kind disabled`, `outcome applied`. O `secret_ref` e o
+`evidence_ref` originais **não foram tocados** — a história de setembro fica legível.
+
+**A conferência, lida:** `consulta-cracha.ps1` saída 0, 5 versões; e
+
+```
+node scripts\omni-conferir-cracha.mjs --exportacao scratchpad\versoes-depois.json
+{ "ok": true, "total": 5, "reprovadas": [] }                                  saída 0
+  postgresql-local-access-broker v1  status disabled  gerenciador ausente  aposentada true  reprovada false  eventos 3
+```
+
+**T3.2 verde.** As outras 4 versões seguem `no-gerenciador`. Observação que vai para a pergunta 4: as
+cinco aparecem como `cofre: "fora"` — nenhuma está inventariada no `cofre.db` da casa.
 - [x] **T3.3 ↩** recibo `postgres-5433` em `_importacoes` do `omni.db`.
   - **Correção de 09/12: já existe, não precisa rodar o `omni-importar-5433.mjs`.** O ensaio do T4.1
     leu o recibo: `feitaEm 2026-11-09T20:59:49.691Z`, `fonteSha256 61710a14…2971`, 1.632 missões,
@@ -320,8 +380,13 @@ desfazer: o passo é só leitura. Saída da impasse na pergunta 1.
     `pgCtl` vazio é o padrão descoberto pelo próprio roteiro, não falta de caminho.
   - **Atenção para o T4.2:** a Inicializar do usuário tem **dois** atalhos — `Omni Runtime.lnk` (é o
     que sai) e `Omni WhatsApp.lnk` (fica, é o serviço do bot).
-- [ ] **T4.2 🔒 Executar. NÃO RODOU em 09/12 — travado pelo vermelho do T3.2.** A ordem do Weriton é
-  "5433 desligado só com TUDO verde (fumaça incluída)", e o Crachá está reprovado. **O PostgreSQL
+  - **Refeito em 09/12 às 14h46, depois do Crachá verde: verde de novo**, saída 0, `"modo":"plano"`,
+    `"portaAberta":true`, `"broker":[31008]`, recibo lido (`feitaEm 2026-11-09T20:59:49.691Z`,
+    `fonteSha256 61710a14…2971`), `"atalho":{"existe":true,…}`,
+    `"copiaPara":"…\omni-backups\postgresql-5433-20261209-144624"`, `"ok":true`. **Nada tocado.**
+- [ ] **T4.2 🔒 Executar. NÃO RODOU em 09/12.** No turno 3 a trava era o vermelho do Crachá; **no turno
+  4 o Crachá ficou verde e a trava passou a ser a virada E3**, que parou no passo 3-Omni (ver T6). A
+  ordem do Weriton é "5433 desligado só com TUDO verde", e a virada está vermelha. **O PostgreSQL
   5433 segue no ar, LISTEN pelo pid 13940, sem nada tocado nele.** Também por isso o
   `Omni Runtime.lnk` continua na Inicializar apontando para `Documents\Omni` — é ele que sobe o PG no
   logon, e o export do Crachá ainda precisa disso. O mesmo comando com `-Executar`. Na ordem que mantém a volta aberta até o fim:
@@ -394,7 +459,7 @@ que cabem ao Omni**, com o que a 0.36.0 instalada realmente faz. A regra que man
 | 1 | **Congelar quem escreve:** nenhuma visita rodando (trava livre), tarefa `Omni Actions - visita` **desabilitada, não apagada**, **ilha fechada** | Omni | Agendador mostra `Disabled`; nenhum `claude` de visita vivo; nenhum processo da ilha | ↩ reabilitar a tarefa e abrir a ilha |
 | 2 | Cópia datada do `Actions` e do `state/`+`registry/`, com o HEAD anotado | Oráculo | retrato sha256 da cópia igual ao da fonte | ↩ é só uma cópia |
 | 3 | `instalar --stdin` com `{"tela","visita"}` = **sha256 dos tokens que o executor do Omni gerou e guardou no cofre** | **executor do Omni** | `novo: true`, migração `0005`; repetir dá `igual` | ↩ `estacionar --sem-porta`. Sem banco, o `servir` recusa subir |
-| 3-Omni | O comando do lado do Omni é `node runtime/executor.mjs instalar-agente --raiz C:\Users\wp.santos\Documents\Oracle`: ele confere requisitos, **gera os tokens, grava no cofre**, chama o `instalar --stdin` do agente e registra no núcleo | Omni | saída 0, JSON do passo; o agente aparece instalado no `nucleo.db` | ⚠ **os tokens nascem aqui.** Rodar de novo gera token novo e invalida o anterior. A volta é estacionar o banco do Oráculo e refazer; o cofre fica com o token válido mais recente. **Token nunca em texto, nunca em log, nunca no WhatsApp** |
+| 3-Omni | O comando do lado do Omni é `node runtime/executor.mjs instalar-agente --raiz <raiz do Oráculo>`: ele confere requisitos, **gera os tokens, grava no cofre**, chama o `instalar --stdin` do agente e registra no núcleo | Omni | saída 0, JSON do passo; o agente aparece instalado no `nucleo.db` | ⚠ os tokens nascem aqui, mas **repetir é seguro**: `garantirTokensDoAgente` é idempotente — se a credencial já existe, relê e devolve o **mesmo** sha256, sem rodar `gerar()` (só os papéis em `novos` foram criados agora). **Correção de 09/12: a versão anterior desta linha dizia que rodar de novo invalida o token anterior, e isso está errado.** A volta é estacionar o banco do Oráculo e refazer. **Token nunca em texto, nunca em log, nunca no WhatsApp** |
 | 4 | `importar --da-maquina --actions <Actions> --oracle <Oracle>` | Oráculo | saída 0; o disco não muda | ↩ repor o banco anterior, ou estacionar |
 | 5 | `verificar --actions <Actions> --oracle <Oracle>` | Oráculo | `ok: true` e **`percentual: 100`**. Abaixo disso, **para** | ↩ estacionar, ler `diferentes`, refazer do 3. O disco não foi tocado |
 | 6 | `exportar` + `verificar --pacote` | Oráculo | pacote confere com o manifesto | ↩ é a rede de segurança |
@@ -444,6 +509,91 @@ só existe depois do T2 — que é exatamente o que este plano entrega.
   é desabilitar a `Omni Actions - visita` **depois** que a nova estiver registrada, e
   `tarefas-agentes` ainda reporta `0 registrada(s)`.
 
+### T6 no turno 4 (09/12, 14h–14h40): passos 1 e 2 verdes, **3-Omni VERMELHO**
+
+Decisão 2 do Weriton: **a virada não precisa da sessão do Oráculo.** Pelo desenho da casa
+("instalação por executor"), quem instala o Oráculo é o executor do Omni, e os passos 2, 4, 5 e 6 são
+comandos do `executor/oraculo-executor.mjs` contra a casa e as cópias — não edição do repo. Rodados por
+mim, pelo runbook, **a partir de um clone limpo no commit `a232c6b`**, nunca escrevendo arquivo dentro
+de `Documents\Oracle`.
+
+**O clone (antes do passo 1).** `git bundle create` da árvore viva (só leitura) →
+`scratchpad\oracle-a232c6b.bundle`, 1.440.645 B, com `refs/heads/main = a232c6b…` e histórico completo
+→ clone em **`%LOCALAPPDATA%\omni\agentes\oraculo\a232c6b`**: HEAD `a232c6b`, limpo, 178 arquivos
+rastreados. Escolhido por ser permanente, versionado por sha, simétrico a `versoes\<sha>` e **fora dos
+dois repos** — e isso importa porque o `servir` projeta `.md` na raiz instalada (`reconciliarState`,
+`reconciliarRegistry`): com a raiz aqui, a regra "nunca escrever dentro de `Documents\Oracle`" fica
+garantida pela estrutura, não pela boa intenção. O clone **não precisa de `npm install`**: o
+`package.json` do Oráculo não tem nenhuma dependência (`node:sqlite` e o resto é biblioteca padrão).
+
+- **Armadilha 11 (nova):** `git clone <bundle>` deixa o worktree **vazio** —
+  `warning: remote HEAD refers to nonexistent ref, unable to checkout`, 0 arquivos rastreados,
+  `rev-parse HEAD` fatal. O bundle carrega `refs/heads/main`, mas não o HEAD. Conserto:
+  `git -C <destino> checkout -q -B main a232c6b…`.
+- **Armadilha 12 (nova, e é só aparência):** o clone difere da árvore viva em **3 arquivos** —
+  `state/_live_context.md`, `state/barretos-country.md`, `registry/projects.yaml`. É **só fim de
+  linha**: `_live_context.md` tem 3.848 B com 42 CR na árvore viva e 3.806 B com 0 CR no clone, e
+  "igual sem EOL" é `True` nos três (`state/oracle.md` é idêntico nos dois). `core.autocrlf=true` nos
+  dois repos e há `.gitattributes`, então o `git status` fica limpo nos dois lados.
+
+| Passo | Resultado | Evidência |
+|---|---|---|
+| **1 congelar** | ✓ | Ilha fechada **só** pelo `electron.exe` cuja linha de comando tem `apps\omni-ilha` (raiz 32456) e a árvore dele, por `taskkill /PID 32456 /T /F`. O serviço do WhatsApp (35136) e a ponte (34984) **sobreviveram**, conferidos depois. A `Omni Actions - visita` **não** foi desabilitada, por ordem do Weriton: a antiga só cai quando a `actions-visita` nova existir. Nenhum `claude` de visita vivo |
+| **2 cópia datada** | ✓ | `scratchpad\passo2-copia-datada.ps1`: `Actions` → `Documents\Actions.copia-20261209-1431`, **379 arquivos, 0 diferentes**; `state/` (7) e `registry/` (1) → `Documents\Oracle.copia-20261209-1431`, 0 diferentes. HEAD anotado: `a232c6b533f3be462b266a1e1955ab2a327f4930`. O script saiu 1 **só** pela minha conferência extra clone-vs-árvore-viva (armadilha 12); a conferência que o runbook pede, cópia contra fonte, deu **100% igual**. Backup da casa antes do passo 3: `%LOCALAPPDATA%\omni-backups\casa-antes-passo3-20261209-1433` |
+| **0 portão** (rodado depois, para isolar a causa) | ✗ só pelos hashes | `node executor/oraculo-executor.mjs verificar --portao` → `casa ok`, **`casa vazia ok, presentes: []`**, `migrações ok, total 7, atual 0007_resumos_da_ponte`, `credenciais ok:false, faltam: ["tela","visita"]`. Ou seja: a casa está pronta; o que falta são exatamente os tokens que o passo 3-Omni não chegou a gerar |
+| **3-Omni** | ✗ **VERMELHO (saída 3)** | abaixo |
+
+```
+node runtime/executor.mjs instalar-agente --raiz C:\Users\wp.santos\AppData\Local\omni\agentes\oraculo\a232c6b
+{"ok":false,"codigo":"manifesto-invalido","erro":"Manifesto recusado: 2 problema(s).",
+ "erros":["interface.rotas[25].escopo: qualquer, tela ou visita",
+          "interface.rotas[26].escopo: qualquer, tela ou visita"]}
+```
+
+**A causa, lida no código instalado** (`runtime/casa/loja-nucleo.mjs`):
+
+```js
+const ESCOPOS = new Set(['qualquer', 'tela', 'visita'])
+…
+if (!ESCOPOS.has(rota.escopo)) erros.push(`${onde}.escopo: qualquer, tela ou visita`)
+```
+
+As rotas 25 e 26 do `agente.json` do Oráculo são as duas com `"escopo": "ponte"` —
+`POST ^/v1/actions/resumos$` e `POST ^/v1/actions/resumos/(\d{8}-\d{6}-[0-9a-f]{4})/publicado$`, do
+lote 2 (`a232c6b`, migração `0006_escopo_ponte`). **A 0.36.0 instalada não conhece o escopo `ponte`.**
+Não é configuração, é código: sem PR não passa.
+
+**É a mesma lacuna em duas metades**, e a segunda é pior para a ordem do Weriton ("token da ponte
+gerado e no cofre"):
+
+1. **Não aceita** `ponte` no manifesto — o `ESCOPOS` acima. (E o campo `escopos: ["tela","ponte"]`,
+   que o Oráculo usa em outras duas rotas, **não existe** para a 0.36.0: `grep escopos` em
+   `loja-nucleo.mjs` não acha nada. Essas duas passam só porque têm `"escopo": "tela"` ao lado.)
+2. **Não gera** token de ponte: `runtime/casa/credenciais-agente.mjs` tem
+   `export const PAPEIS = Object.freeze(['tela', 'visita'])`, e o `instalarAgente` manda no stdin
+   `JSON.stringify({ tela: tokens.tela, visita: tokens.visita })`. Logo os nomes no cofre seriam
+   **`api/oraculo/tela`** e **`api/oraculo/visita`**, e **`api/oraculo/ponte` não pode existir** na
+   0.36.0. O `oraculo-executor.mjs` aceita `--ponte <sha256>` e trata a ponte como opcional; quem não
+   tem o papel é o Omni.
+
+**Nada a desfazer: o passo 3 recusou antes de escrever.** A validação roda antes de qualquer escrita
+(`lerManifesto` → `validarManifesto` → requisitos → tokens → `instalar --stdin` → `registrarAgente`), e
+a prova foi lida depois:
+
+- a casa **não tem** `oraculo.db` (e o portão confirma: `casa vazia, presentes: []`);
+- `cofre.db` e `nucleo.db` são **sha256 idênticos** aos do backup `casa-antes-passo3-20261209-1433`;
+- `node runtime/tarefa-agente.mjs listar` → `{"ok":true,"tarefas":[]}`;
+- `degradacoes.jsonl` sem nenhuma linha nova (a última é de 11/11);
+- o `omni.db` mudou, e isso é o esperado: o hook do runtime grava a sessão carregada a cada turno.
+
+Pela regra ("um vermelho = pare, volte pelo roteiro do passo"), **os passos 4 a 9 não rodaram**. A
+volta do passo 3 no runbook é `estacionar --sem-porta`, e ela **não se aplica**: não há banco para
+estacionar. A volta do passo 1 foi dada: **a ilha está aberta de novo** (14h39) e a casa subiu com ela.
+
+**Correção de rumo no runbook (só anotada, não editada — o repo do Oráculo é só leitura para o
+Omni):** o passo 3 espera "migração `0005`", mas o Oráculo já está em **7 migrações, atual
+`0007_resumos_da_ponte`** (medido pelo portão). Vai na pergunta 3.
+
 ---
 
 ## T7 — Vassoura (regra da casa)
@@ -461,6 +611,13 @@ só existe depois do T2 — que é exatamente o que este plano entrega.
   sessão, fora do repo e fora da casa — somem com a sessão. **Nenhum deles tem segredo**: o
   `consulta-cracha.ps1` põe a senha só no ambiente do filho e a apaga, e o `versoes.json` traz apenas
   metadado de versão de credencial.
+- [x] **Terceira passada (turno 4):** o que nasceu neste turno e **fica** — o clone em
+  `%LOCALAPPDATA%\omni\agentes\oraculo\a232c6b` (é a raiz instalada do Oráculo, trabalho em pé, não
+  fóssil), as duas cópias datadas do passo 2, o backup da casa e as três pastas
+  `cracha-antes-disabled-…`. O que é de sessão e some com ela: `oracle-a232c6b.bundle`,
+  `passo2-copia-datada.ps1`, `passo2-retrato-*.json`, `cracha-aposentar.ps1`, `cracha-identidade.ps1`,
+  `identidade.sql`, `versoes-depois.json`. **Nenhum tem segredo:** todos passam a senha só pelo
+  ambiente do processo filho e a removem depois; o `identidade.sql` só lê catálogo e status.
 
 ---
 
@@ -530,6 +687,21 @@ Agendador) não é deste turno** — só desabilitada. O 5433 só cai depois de 
 amarela, o 5433 fica de pé. Token da ponte (escopo `ponte`) pelo executor do Oráculo, guardado no cofre,
 nunca em texto. **Não ligar a vigia.**
 
+## Decidido pelo Weriton em 09/12/2026, turno 4 ("parar no vermelho do Crachá foi o certo")
+
+1. **Crachá: SIM**, marcar `postgresql-local-access-broker v1` como `disabled` no PG 5433 — registro
+   honesto da aposentadoria da 0.36.0. Antes: cópia datada da linha (ou da tabela) com sha256; depois:
+   T3.2 verde lido. **Nada de criar apelido no Gerenciador; o segredo fica onde está.**
+2. **Virada E3: não precisa da sessão do Oráculo.** Pelo desenho "instalação por executor", quem
+   instala o Oráculo é o executor do Omni; os passos 2, 4, 5 e 6 são comandos do
+   `oraculo-executor.mjs` contra a casa e as cópias. Rodar pelo runbook, **de um clone limpo no
+   `a232c6b`**, nunca escrevendo dentro de `Documents\Oracle`; a cópia datada do passo 2 vai para pasta
+   irmã. Ordem: 1 (congelar; a tarefa antiga só é desabilitada quando a `actions-visita` nova existir)
+   → 2 → 3-Omni → 4 → 5 (abaixo de 100% para) → 6 → 7 (abrir a ilha) → 8 → 9. **Passo 10 fica para
+   depois da visita das 7h.** Token da ponte gerado e no cofre; **vigia da ponte desligada**.
+3. **Depois da virada verde:** T3.2 → T4.1 → T4.2, desligando o 5433 **só com tudo verde**.
+4. **Os dois PRs** (os defeitos do instalador e a transcrição local) saem depois do 6b, juntos.
+
 ### Estado do Oráculo neste turno (só leitura para o Omni)
 
 `main a232c6b` no remoto **privado** `Weriton-DataOps/Oraculo` — lote 2: migrações 0006 (escopo `ponte`)
@@ -555,14 +727,41 @@ commit `a232c6b`, **por clone limpo via bundle** (como o próprio Oráculo já f
 | `Omni - vigia de sessoes` | Agendador | `Disabled`, como já estava |
 | Tarefas de agente | — | `0 registrada(s)` — nascem no T6 |
 
+## O que ficou de pé em 09/12, 15h (fim do turno 4)
+
+| O que | Onde | Estado |
+|---|---|---|
+| Versão instalada | `%LOCALAPPDATA%\omni\versoes\42dadda8c9676b6d2ede11fbb8ad34f2fad65c0f` | 0.36.0, intocada neste turno |
+| Ilha | PID **31272** (+ 29012, 32396, 11668) | **reaberta às 14h39** (volta do passo 1) |
+| Casa (`servir.mjs`) | PID **26764**, porta **49681**, `agentes: []` | no ar, **401 sem token** |
+| Serviço do WhatsApp / ponte | PID 35136 / 34984, da versão instalada | no ar, atravessaram o fecha-e-abre da ilha |
+| Bancos da casa | `%LOCALAPPDATA%\omni\casa` | `omni.db` 44.011.520 B, `nucleo.db` 49.152 B, `cofre.db` 57.344 B — **e nenhum `oraculo.db`** |
+| `cofre.db` | idem | **0 credenciais vivas**; nenhum `api/oraculo/*` (o passo 3 recusou antes de gerar) |
+| Clone do Oráculo | `%LOCALAPPDATA%\omni\agentes\oraculo\a232c6b` | HEAD `a232c6b`, limpo, 178 arquivos, sem `node_modules` (não precisa) |
+| Cópias datadas da virada | `Documents\Actions.copia-20261209-1431`, `Documents\Oracle.copia-20261209-1431`, `%LOCALAPPDATA%\omni-backups\casa-antes-passo3-20261209-1433` | rede de segurança, **não se apagam** |
+| **Crachá (PG 5433)** | `access.credential_versions` | `postgresql-local-access-broker v1` = **`disabled`**, revisão 3, com evento de auditoria; **T3.2 verde (saída 0)** |
+| **PostgreSQL 5433** | `Documents\Omni\runtime\postgresql-5433` | **DE PÉ, LISTEN pid 13940** — a virada está vermelha, então o T4.2 não rodou |
+| `Omni Runtime.lnk` (Inicializar) | aponta para `Documents\Omni` | **fica**, é quem sobe o PG no logon |
+| Agendador | — | `Omni Actions - visita` **Ready**, próxima 10/12 07:00 (por ordem: só cai quando a nova existir); `vigia do WhatsApp` Ready; `vigia de sessoes` Disabled, como já estava; nada registrado ou removido neste turno |
+| Tarefas de agente | `tarefa-agente.mjs listar` | `{"ok":true,"tarefas":[]}` — nascem no passo 8 |
+
+Nenhuma recusa do classificador neste turno. Duas recusas de **sintaxe** do hook, ambas legítimas e
+contornadas reescrevendo o comando: comando composto do Bash começando por `cd`, e `$()` dentro de
+string com aspas duplas no PowerShell.
+
 ## Em aberto (agora)
 
-1. **O vermelho do Crachá (T3.2)** — `postgresql-local-access-broker v1` cita um alvo que o
-   Gerenciador não tem, enquanto o segredo real vive em outro nome. **É o que trava o T4 e o
-   desligamento do 5433.** Sugestão: marcar a versão como `disabled` no PG (o broker foi aposentado
-   por desenho na 0.36.0, e `disabled` está no conjunto `APOSENTADAS` do conferidor), deixando o
-   segredo onde está.
-2. **A sessão do Oráculo** — sem ela os passos 2, 4, 5 e 6 da virada E3 não têm quem os rode.
-3. **Dois defeitos reais do instalador** achados neste turno (armadilhas 8 e 9): o `-NaoAbrir`
-   freando a troca do WhatsApp e o `Subir-WhatsApp` pendurando no pipe herdado. Valem um PR pequeno,
-   depois do 6b.
+1. **O escopo `ponte` da 0.36.0 — o que trava a virada.** Precisa de PR no Omni, em duas metades:
+   aceitar `ponte` no `ESCOPOS` do `loja-nucleo.mjs` (e tratar o campo `escopos`, hoje ignorado) **e**
+   acrescentar `ponte` ao `PAPEIS` do `credenciais-agente.mjs`, repassando-o no `instalar --stdin` do
+   `instalarAgente`. Sem a segunda metade, "token da ponte gerado e no cofre" é inalcançável:
+   `api/oraculo/ponte` não pode existir.
+2. **Onde fica a raiz instalada do Oráculo** — hoje o clone em `%LOCALAPPDATA%\omni\agentes\oraculo\a232c6b`.
+   Se um dia apontar para `Documents\Oracle`, o primeiro `servir` normaliza os 3 arquivos de CRLF para LF.
+3. **O runbook da virada ainda diz "migração `0005`"** no passo 3; o medido é 7 migrações, atual
+   `0007_resumos_da_ponte`. Correção no repo do Oráculo, que é só leitura para o Omni.
+4. **`config/.env` do Oráculo é gitignored**, logo não existe no clone. Importa quando a `oraculo-vigia`
+   for habilitada; e as 5 versões do Crachá aparecem como `cofre: "fora"` — nenhuma inventariada no
+   `cofre.db` antes do 5433 cair.
+5. **Dois defeitos reais do instalador** (armadilhas 8 e 9): o `-NaoAbrir` freando a troca do WhatsApp
+   e o `Subir-WhatsApp` pendurando no pipe herdado. Valem um PR pequeno, depois do 6b.
