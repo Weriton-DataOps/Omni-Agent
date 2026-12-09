@@ -1047,3 +1047,94 @@ leitura `readOnly`), então as 4 entram como as primeiras linhas e o resultado e
 
 > **O T4.2 (desligar o 5433) só roda depois do T9 verde e da virada verde.** Sem o inventário, desligar
 > o PG apaga a memória do Crachá; é a diferença entre aposentar e perder.
+
+## A virada E3 de 09/12 (turno 5): passos 1–8 verdes, passo 9 vermelho
+
+Runbook: `C:\Users\wp.santos\Documents\Oracle\docs\runbooks\2026-11-06-virada-e3.md`. Rodada a partir
+de clone limpo em `%LOCALAPPDATA%\omni\agentes\oraculo\e36811d`, HEAD
+`e36811db4c7d220d80e27d0483327fdc206e7319`, **sem escrever um único arquivo dentro de
+`Documents\Oracle`**. Backup e retratos em `%LOCALAPPDATA%\omni-backups\virada-e3-20261209-1904`.
+
+| Passo | Resultado | Evidência |
+|---|---|---|
+| **1 congelar** | ✓ | Ilha fechada **só** pelo `electron.exe` com `apps\omni-ilha` na linha de comando (raiz 5452) e a árvore dele. WhatsApp (7736) e ponte (34088) sobreviveram; nenhuma visita viva; `Omni Actions - visita` preservada em `Ready` |
+| **1b ensaio do dia** | ✓ | `scripts/virada/ensaio-e3.mjs` sobre o dado real: `{"ok":true,…,"passos":[…11 ok…],"pastaRemovida":true}` — `copia-datada` 379/8 e 0 diferentes, `verificar` 100% (329 itens), `exportar` 16 tabelas/2180 linhas, `servir` 401/200, `escrita-pela-api` 200/200 |
+| **2 cópia datada** | ✓ | `Documents\Actions.copia-20261209-1904` (379/379) e `Documents\Oracle.copia-20261209-1904` (8/8), retrato sha256 idêntico; HEAD `e36811d` anotado |
+| **3 instalar-agente** | ✓ | Três tokens novos `api/oraculo/{tela,visita,ponte}` no cofre (`guarda: dpapi`, `agentes: ["omni"]`, valor **nunca** exibido); `_credenciais_api` no `oraculo.db` só com `escopo,sha256,definido_em`; migrações **7**, atual `0007_resumos_da_ponte`; instalação `grgynest03/oraculo` no `nucleo.db`; repetição idempotente |
+| **4 importar** | ✓ | Contagens iguais às do ensaio; disco intocado |
+| **5 verificar** | ✓ | **100%**, 329 itens — o `percentual: 100` que o runbook exige |
+| **6 exportar** | ✓ | Pacote de 16 tabelas / 2180 linhas, conferido |
+| **7 servir** | ✓ | Casa na **51472**, Oráculo na **51473** (`%LOCALAPPDATA%\omni\casa\servir.json`); `verificar --porta` ok; **401 sem token**; 0 projetados, provado pelo disco |
+| **8 ilha** | ✓ | `card-oracle` e `card-actions` fora de `ausente`, `ainda ausentes: []`; painel abrindo por `window.ilha.abrirOraculo()` (o clique programático não serve); `window.oraculo.resumo()` → `ok:true` com 5 projetos; **0 exceções no caminho `agente:api`/preload**; tarefas `Omni - oraculo - actions-visita` (07:00) e `Omni - oraculo - oraculo-vigia` (PT15M) registradas, `verificar` sem divergência |
+| **9 escrita pela tela** | ✗ **VERMELHO** | abaixo |
+| **10** | — | fica para depois da visita das 7h, por ordem do Weriton |
+
+### O passo 9: a escrita funcionou, o `verificar` caiu a 99,09%
+
+A escrita de verdade pela tela foi ponta a ponta:
+`window.actions.executar({slug:"", projeto:"Omni", instrucao:"Prova do passo 9…"})` →
+`{"ok":true,"dados":"20261209-192423-31e2"}`, **exatamente 1 arquivo novo no disco**
+(`Documents\Actions\execucoes\20261209-192423-31e2.json`), e o despacho chegou à sessão `omni-55`,
+que assumiu e concluiu (`na fila` → `enviada` "assumida por omni-55" → `enviada` "entregue a omni-55"
+→ `concluida`). O ciclo campainha → sessão → estado → disco está provado.
+
+O vermelho veio do `verificar --actions --oracle`, **código 1**, mensagem exata:
+
+```json
+{"ok":false,"modo":"verificar","percentual":99.09,"verificacoes":[…,{"nome":"fonte","ok":false,"itens":330,"iguais":327,"divergentes":3,"diferentes":[{"id":"state/_live_context.md","motivo":"conteúdo diferente"},{"id":"state/barretos-country.md","motivo":"conteúdo diferente"},{"id":"registry/projects.yaml","motivo":"conteúdo diferente"}],"ilegiveis":[]}]}
+```
+
+### A causa: o `servir` reconciliou com a raiz do clone, não com a pasta viva
+
+O primeiro diagnóstico (fim de linha) era o **sintoma**. A causa, medida, é a raiz padrão do `--oracle`:
+
+- `executor/oraculo-executor.mjs:102` → `oracle: v.oracle ?? REPO`, e `src/executor/modos.mjs:28` →
+  `export const REPO = fileURLToPath(new URL('../../', import.meta.url))`. Sem `--oracle`, a fonte dos
+  documentos passa a ser **a raiz do próprio executor**. Na mesma linha, o Actions usa
+  `actionsPadrao() = OMNI_ACTIONS || <home>\Documents\Actions` — pasta viva, certa. Por isso os **189
+  arquivos CRLF do Actions não divergiram** e só os do Oracle divergiram.
+- `runtime/casa/supervisor.mjs:67` (Omni 0.37.0) sobe o agente com
+  `[...comando.argumentos, 'servir', '--porta', '0']` e `cwd: v.raiz`, **sem passar `--actions` nem
+  `--oracle`** — então quem decide é o padrão acima.
+- Prova por conteúdo: no banco, os 3 documentos têm sha256 **idêntico ao arquivo do clone**:
+  `_live_context.md` banco/clone `c3eaf63ca49f3813` (3806 B, 0 CR) × vivo `1654b376fd63e1a6` (3848 B,
+  42 CR); `barretos-country.md` banco/clone `e15c2c0c8221e825` (149 B) × vivo `1490298d7259388c`
+  (158 B); `projects.yaml` banco/clone `968c69e436b34b46` (1883 B) × vivo `2d8d765b5c5fde6f` (1890 B).
+  O `mtime_ms` gravado é `1796853500135` — o do arquivo **no clone**, de hoje, não o de julho do vivo.
+- Os 3 foram regravados às `2026-12-09T22:12:25.5Z` (`versao: 2`), o instante em que o `servir` subiu;
+  antes disso o `verificar` dava 100%. O `importar` e o `verificar` acertaram porque eu **passei**
+  `--actions` e `--oracle` explícitos; só o `servir`, subido pelo supervisor, caiu no padrão.
+- Disco intacto, provado por três lados: mtime de julho/2026 nos três, **0 diferenças** contra
+  `Documents\Oracle.copia-20261209-1904` (8/8 documentos), `git status` limpo no clone.
+
+> **Armadilha 13 (nova, e a 12 era o aviso que eu li como "só aparência"):** a armadilha 12 anotou que
+> clone e árvore viva diferem nesses **mesmos 3 arquivos** só no fim de linha. Era verdade e era
+> inofensivo *enquanto o executor rodava de dentro de `Documents\Oracle`* — ali `REPO` **era** a fonte
+> viva e o padrão acertava por acidente. A virada E3 passou a rodar de clone limpo, exatamente como o
+> runbook manda, e o padrão virou veneno. Pior que o EOL: como o `mtime_ms` do clone é sempre o de
+> hoje, **o clone sempre vence a reconciliação** — uma edição na pasta viva feita depois do commit
+> seria sobrescrita no banco pela versão congelada do repo.
+
+**Conserto proposto (não executado: o Weriton mandou parar no vermelho e reportar).** No Oráculo,
+trocar `?? REPO` por `OMNI_ORACLE || <home>\Documents\Oracle`, simétrico ao `actionsPadrao()`, ou
+exigir `--oracle` no `servir`; teste que suba o `servir` de uma raiz diferente da fonte e cobre que o
+banco seguiu a fonte. No Omni, o `supervisor.mjs` passar as fontes explicitamente em vez de confiar no
+padrão do agente — **mudança de contrato** (o de 05/11 não previa), então vai como pergunta, não como
+commit. Avisado ao peer `oracle-df`, com as linhas e os hashes.
+
+### A volta pelo roteiro (volta normal), feita
+
+Como o critério é "`verificar` abaixo de 100% = PARE", desliguei a virada sem restaurar nada:
+
+- ilha fechada **por PID** (`electron.exe` da `omni-ilha`, raiz 17920 + árvore) → o supervisor fechou o
+  stdin e o `servir` da casa e do Oráculo saíram;
+- `Omni - oraculo - actions-visita` e `Omni - oraculo - oraculo-vigia` → **`Disabled`**;
+  `Omni Actions - visita` segue **`Ready`** (uma visita às 7h, não duas);
+- **não** estaquei o banco e **não** restaurei a cópia datada, por desenho da volta normal;
+- estado final medido: `oraculo.db` no lugar, `integrity_check: ok`, 7 migrações, `documentos 71`,
+  `pontos 18`, `execucoes 2`, `_credenciais_api 3` (só sha256); Actions com 380 arquivos (379 + a
+  execução do passo 9) e **0 conteúdos diferentes** contra a cópia; WhatsApp 7736/34088 e PG 5433
+  (29348) intactos; vigia da ponte **DESLIGADA**.
+- Detalhe honesto: `oraculo.db-wal` e `-shm` ficaram no disco, porque o `servir` saiu pelo fim do
+  stdin e não por `estacionar`, que é quem faz checkpoint. Integridade `ok` e tudo legível (o WAL é
+  recuperado na abertura); some no próximo `estacionar`.
