@@ -106,7 +106,8 @@ mesa de decisão, a escrita, o despacho e a aba Execuções são do Oráculo, e 
 - **O depósito saiu da ilha (plano 5c):** pontos, projetos, mesa e execuções moram no Oráculo. O
   `scripts\omni-actions.mjs` do Omni ficou só com o WhatsApp da visita (avisos, pedidos de risco e
   aprovação por reação).
-- **Card apagado:** agente ausente aparece esmaecido; o clique escolhe a pasta do agente, instala pelo
+- **Card apagado:** agente ausente aparece com o ícone esmaecido (o card inteiro não: o do Oracle também
+  mostra a máquina); o clique escolhe a pasta do agente, instala pelo
   executor (`instalar-agente.js`) e registra as tarefas dele. Depois a ilha reinicia a casa, que só lê os
   agentes ao subir.
 - **Overcore (22/10):** card próprio na coluna do meio (ícone de três nós), entre Actions e WhatsApp:
