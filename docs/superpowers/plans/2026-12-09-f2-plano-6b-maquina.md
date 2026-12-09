@@ -838,18 +838,61 @@ Sem este PR a virada não anda: o passo 3 recusa a rota de escopo `ponte` do `ag
 - [x] **`npm run check` verde**, com `typecheck` (`tsc -p tsconfig.json`) e
       `verify:generated {"ok":true,"sourceFiles":49,"typescriptFiles":47}`.
 
-### T8.3 — O vermelho alheio da suíte inteira (`varredura-diaria`)
+### T8.3 — O vermelho da `varredura-diaria`: uma bomba de calendário, resolvida
 
-`testes/varredura-diaria.test.mjs:141` falha (`AssertionError … actual: 0, expected: 1`) no teste
+`testes/varredura-diaria.test.mjs:141` falhava (`AssertionError … actual: 0, expected: 1`) na asserção
+`assert.equal(first.scan.changes.shortcuts, 1)` do teste
 `'varredura recupera lacunas do Omni, aprende rotina repetida e nao duplica evidencia'`.
-**É pré-existente e não tem relação com o escopo `ponte`:** reproduzido igual num worktree em `e404c87`
-(`scratchpad/prova-base`, `node_modules` por junction), sem nenhum arquivo deste PR. A CI do `main` está
-verde (run 42908741005, 10/11) e a CI roda `node-version: '22'`, enquanto esta máquina tem **v24.17.0** —
-o candidato mais forte é diferença de Node, não regressão. Pista de código: `prepararMemoria` (L595 de
-`runtime/memoria.mjs`) usa `new Date().toISOString()` **sem injeção de tempo**, embora
-`executarManutencaoMemoria` aceite `now`.
-**Decisão:** não entra no PR do `ponte` (escopo diferente); vai como pergunta numerada ao Weriton. Se a
-CI da 0.37.0 ficar vermelha nesse teste, o PR para ali.
+
+**A primeira hipótese estava errada.** Não era diferença de Node (24.17 local contra o 22 da CI) nem
+`prepararMemoria`: a **CI do PR #19 reprovou o mesmo teste no Node 22** (`tests 1258, pass 1257, fail 1`,
+job 148648090350), com a mesma linha e os mesmos números. O que mudou entre a CI verde do `main`
+(run 42908741005, de 10/11) e hoje não foi o código — foi **a data**.
+
+**Causa.** O teste simula o dia **2026-08-26** e injeta `now` naquele dia. O atalho que a varredura
+aprende nasce `validated` com `lastSucceededAt` em 2026-08-26, e
+`contratos/aprendizado/atalhos.json` traz `validatedInactivityDays: 90`. Mas o placar da varredura
+(`contadores`, `runtime/varredura-diaria.mjs`) chamava `lerAtalhos(casa)` **sem relógio**, e
+`lerAtalhos` → `prepararAtalhos` → `aplicarDecaimento` mede a inatividade pelo **relógio de parede**.
+Logo, a leitura do `after` **arquivava como inativo o atalho que aquela mesma varredura acabara de
+aprender**, e `changes.shortcuts` virava 0. O teste passava enquanto 2026-08-26 estivesse a menos de
+90 dias de hoje — ele venceu em **24/11/2026**. Em 10/11 faltavam 14 dias; em 09/12 já eram 105.
+
+É **a outra metade de um bug que o próprio código já reconhecia**: o comentário em
+`runtime/atalhos.mjs` (acima de `prepararAtalhos(casa, { now: recordedAt })`, dentro de
+`registrarObservacaoAtalho`) diz, com estas palavras, que "a varredura retroativa arquivava como
+inativo o atalho que ela mesma acabara de criar". Consertaram a escrita e esqueceram a leitura.
+
+**Conserto (commit próprio neste PR, como o Weriton mandou).**
+
+- `runtime/atalhos.mjs`: `lerAtalhos(casa, { now } = {})` repassa o relógio a `prepararAtalhos`.
+  Parâmetro opcional — os outros seis chamadores seguem iguais.
+- `runtime/varredura-diaria.mjs`: `contadores(casa, now)` lê os atalhos com **o relógio da varredura**,
+  nas duas pontas (`before` e `after`).
+- `testes/varredura-diaria.test.mjs`: a leitura de prova usa o mesmo relógio
+  (`lerAtalhos(home, { now: relogio })`). Sem isso o teste seguiria sendo uma bomba de calendário: ele
+  passaria a falhar na asserção seguinte, agora pela leitura dele mesmo.
+
+Em produção nada muda (a varredura do dia roda com o relógio de hoje); quem ganha é a varredura
+retroativa (`omni varredura --data <passado>`), que antes aprendia e arquivava no mesmo passo.
+
+**Prova.** Vermelho antes (local e na CI, mesma linha e mesmos números). Verde depois. Dois mutantes,
+cada um matando uma metade, **pela asserção** e não pelo setup:
+
+| Mutante | Linha que morre | Mensagem |
+| --- | --- | --- |
+| `contadores` volta a `lerAtalhos(casa)` | `:145` (`changes.shortcuts`) | `actual: 0, expected: 1` |
+| a leitura do teste volta a `lerAtalhos(home)` | `:156` (`shortcuts.shortcuts.length`) | `actual: 0, expected: 1` |
+
+Vizinhos do juiz alterado, porque `lerAtalhos` é usado por mais gente: `varredura-diaria`, `atalhos`,
+`observador`, `contexto` → **50/50 verde**; `autoaperfeicoamento`, `cli`, `aprendizado-resultados`,
+`sincronizacao-aprendizado-operacional` → **30/30 verde**.
+
+**Efeito na release:** o payload do `releaseFingerprint` inclui `runtime/`, então o mesmo commit
+regrava `contratos/atualizacao/integridade.json` —
+`680d39c4…` → `c6279bd8dd68839c83ea5bb56d7681cf693dd873b80de49b76073a7eafb626d5`, 225 arquivos,
+declarado == calculado, `entrypointCoverage.ok = true`. A versão continua 0.37.0 (o conserto entra na
+mesma release, antes do merge).
 
 ### T8.4 — Commit, push, PR e merge (autorizados no turno 5)
 
@@ -896,6 +939,66 @@ CI da 0.37.0 ficar vermelha nesse teste, o PR para ali.
 - [ ] Só com os três ✓ acima a virada (T6, passos 1 a 9) começa.
 
 ---
+
+## O reinício de 09/12 às 17:19 e o autostart que a ilha não tem
+
+O PC reiniciou às **17:19:44** de 09/12 (boot medido) e matou o turno no meio do `git push`. O que o
+Windows devolveu sozinho, medido depois e sem supor:
+
+| O que | Voltou? | Prova |
+| --- | --- | --- |
+| PostgreSQL 5433 | **sim** | PID 29348 às 17:28:36, `-D …/runtime/postgresql-5433/data -p 5433 -h 127.0.0.1`, lançado pelo `cmd.exe` 29268, log em `%APPDATA%\omni\logs\postgresql-5433.log` |
+| Serviço do WhatsApp | **sim** | node 28268, `ipv4-primeiro.cjs` + `servicos/whatsapp/dist/main.js` da versão 42dadda |
+| Ponte do WhatsApp | **sim** | node 10296, `omni/ponte.mjs` |
+| Ilha (`apps\omni-ilha`) | **não** | zero `electron.exe` no ar |
+| Casa servindo | **não** | nenhuma porta da casa escutando; só a 5433 |
+
+Tarefas do Agendador logo depois do boot: `Omni - vigia de sessoes` **Disabled**; `Omni - vigia do
+WhatsApp` Ready (última às 17:33:37, resultado 0); `Omni Actions - visita` resultado **1073807364**;
+`Omni EquipeDev - diario`, `Omni Perfis - analise` e `Omni Perfis - coletar` com resultado 0.
+
+### O achado: ninguém criou o autostart da ilha quando ela virou a interface única
+
+O Startup do usuário tem **dois** atalhos, e nenhum é da ilha:
+
+- `Omni Runtime.lnk` → `wscript` em `Documents\Omni\scripts\start-user-omni-runtime-hidden.vbs`, que
+  roda o `start-user-omni-runtime.ps1` escondido. **É ele que sobe o PG 5433.**
+- `Omni WhatsApp.lnk` → `conhost` no `iniciar.ps1` da versão 42dadda. Sobe serviço e ponte.
+
+`Omni Desktop.lnk` e `Omni.lnk` estão em `%APPDATA%\omnitalhos-desativados`, com um `LEIA.txt` de
+21/10 dizendo que "a interface única agora é a ilha (`apps\omni-ilha`)". Quando as duas interfaces
+antigas foram aposentadas, os atalhos delas foram guardados e **o substituto nunca foi criado**: por
+isso a ilha não volta sozinha depois de um reinício. Não é pane nem efeito do 6b — é lacuna de
+instalação, e **a ilha é a única das quatro peças que depende de alguém abrir à mão**.
+
+Não vou criar o atalho neste turno (o 6b não tem essa ordem, e o autostart da ilha interage com a
+virada E3 que ainda vai acontecer). Fica como pergunta numerada ao Weriton: criar
+`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Omni Ilha.lnk` apontando para o mesmo
+executável que o T8.6 usa para reabrir a ilha, depois da virada verde.
+
+### Às 17:53 alguém abriu a ilha à mão — e ela subiu a casa
+
+Medido às 18h: `electron.exe` **5928** nascido em 17:53:38 sobre
+`%LOCALAPPDATA%\omniersoes"dadda…pps\omni-ilha` (a 0.36.0 instalada), e debaixo dele o
+node **17348** com `runtime/servir.mjs --porta 0`, escutando em **127.0.0.1:50774**
+(`casa\servir.json` = `{"pid":17348,"porta":50774,"agentes":[]}`). Confirma o parágrafo de cima pelo
+avesso: a ilha só voltou porque **uma pessoa clicou**. `agentes: []` — nenhum agente registrado, então
+a campainha está no ar sem nada para entregar. O T8.6 fecha esse `electron.exe` por PID e árvore
+(nunca `node.exe`/`electron.exe` no atacado) e reabre na 0.37.0.
+
+### Os backups de antes do reinício, conferidos contra o estado de agora
+
+| Banco | Backup `casa-antes-passo3-20261209-1433` | Agora | Decisão |
+| --- | --- | --- | --- |
+| `cofre.db` | `0b91aaadaf45c63d…` | igual | **vale** |
+| `nucleo.db` | `8aa0d2642818c83f…` | igual | **vale** |
+| `omni.db` | `7a1c0fed7077918f…` | `17e32dcffa6e5fce…` | **refeito** |
+
+O `omni.db` é alvo móvel (o hook da sessão grava a cada chamada: cresceu de 43,98 MB para 44,21 MB
+e mudou de hash *entre* duas medições do mesmo minuto). Ponto novo em
+`omni-backups\casa-pos-reinicio-20261209-1805`, com o `omni.db` copiado por **`VACUUM INTO`** — e não
+por cópia de bytes, que de um banco em uso sai inconsistente: `PRAGMA integrity_check` = `ok`,
+17 tabelas, 42,39 MB, `SHA256.txt` ao lado. O `cofre.db` e o `nucleo.db` foram junto, idênticos.
 
 ## T9 — Inventário das 4 versões vivas do Crachá no `cofre.db` (decisão 7)
 
