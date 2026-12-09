@@ -85,15 +85,17 @@ test('instalar-agente gera os tokens, entrega só os sha256 ao instalar --stdin 
   const r = await rodar(['instalar-agente', '--raiz', raiz], env, { ponte })
   assert.equal(r.codigo, 0, r.erro)
   assert.equal(r.json.agente, 'falso')
-  assert.deepEqual(r.json.tokens, { novos: ['tela', 'visita'] })
+  assert.deepEqual(r.json.tokens, { novos: ['tela', 'visita', 'ponte'] })
   assert.deepEqual(r.json.mudou, { agente: true, instalacao: true })
   const { args, entrada } = recebido(raiz)
   assert.deepEqual(args, ['instalar', '--stdin'])
   const valores = comBancoDaCasa(pasta, 'cofre', (db) => ({
-    tela: tokenDoAgente(db, ponte, 'falso', 'tela', 'teste'), visita: tokenDoAgente(db, ponte, 'falso', 'visita', 'teste')
+    tela: tokenDoAgente(db, ponte, 'falso', 'tela', 'teste'),
+    visita: tokenDoAgente(db, ponte, 'falso', 'visita', 'teste'),
+    ponte: tokenDoAgente(db, ponte, 'falso', 'ponte', 'teste')
   }), env)
-  assert.deepEqual(JSON.parse(entrada), { tela: sha(valores.tela), visita: sha(valores.visita) })
-  assert.ok(!entrada.includes(valores.tela) && !entrada.includes(valores.visita), 'o token em si nunca vai ao agente')
+  assert.deepEqual(JSON.parse(entrada), { tela: sha(valores.tela), visita: sha(valores.visita), ponte: sha(valores.ponte) })
+  assert.ok(!entrada.includes(valores.tela) && !entrada.includes(valores.visita) && !entrada.includes(valores.ponte), 'o token em si nunca vai ao agente')
   assert.ok(!JSON.stringify(r.json).includes(sha(valores.tela)), 'nem o sha256 sai na saída do executor')
   assert.deepEqual(instalados(pasta, env), ['falso'])
 })

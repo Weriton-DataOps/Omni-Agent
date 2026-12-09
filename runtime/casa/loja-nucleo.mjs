@@ -24,7 +24,9 @@ const HORA = /^([01]\d|2[0-3]):[0-5]\d$/
 const INTERVALO = /^PT[1-9]\d*[MH]$/
 const NOME_CREDENCIAL = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,199}$/
 const METODOS = new Set(['GET', 'POST', 'PATCH', 'PUT', 'DELETE'])
-const ESCOPOS = new Set(['qualquer', 'tela', 'visita'])
+const ESCOPOS = new Set(['qualquer', 'tela', 'visita', 'ponte'])
+// Na lista escopos de uma rota entram papeis de verdade; 'qualquer' so vale como escopo sozinho.
+const ESCOPOS_DA_LISTA = new Set(['tela', 'visita', 'ponte'])
 const API = 'http://127.0.0.1:{porta}/v1'
 const LIMITE_TEXTO = 500
 const LIMITE_PAINEL = 40
@@ -78,7 +80,15 @@ function conferirInterface(i, erros) {
     if (!texto(padrao) || !padrao.startsWith('^/v1/') || !padrao.endsWith('$') || !compila(padrao)) {
       erros.push(`${onde}.padrao: expressao que compila, de ^/v1/ ate $`)
     }
-    if (!ESCOPOS.has(rota.escopo)) erros.push(`${onde}.escopo: qualquer, tela ou visita`)
+    if (!ESCOPOS.has(rota.escopo)) erros.push(`${onde}.escopo: qualquer, tela, visita ou ponte`)
+    // escopos é a lista de papéis que a rota aceita, e manda no chamar quando vem. Ela precisa conter o
+    // escopo da própria rota: assim uma casa antiga, que só lê escopo, nunca é mais larga que a lista.
+    if (rota.escopos !== undefined) {
+      const lista = rota.escopos
+      const formato = Array.isArray(lista) && lista.length > 0 && unicos(lista) && lista.every((e) => ESCOPOS_DA_LISTA.has(e))
+      if (!formato) erros.push(`${onde}.escopos: lista de tela, visita ou ponte, sem repetir`)
+      else if (!lista.includes(rota.escopo)) erros.push(`${onde}.escopos: precisa conter o escopo ${rota.escopo} da rota`)
+    }
   })
 }
 

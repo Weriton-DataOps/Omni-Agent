@@ -281,6 +281,9 @@ test('temFila: só o agente que declara o assumir com escopo visita', () => {
   const assumir = { metodo: 'POST', padrao: '^/v1/actions/execucoes/(\\d{8}-\\d{6}-[0-9a-f]{4})/assumir$', escopo: 'visita' }
   assert.equal(temFila([assumir]), true)
   assert.equal(temFila([{ ...assumir, escopo: 'tela' }]), false)
+  // A lista escopos manda quando existe: tela+visita serve, tela+ponte não.
+  assert.equal(temFila([{ ...assumir, escopo: 'tela', escopos: ['tela', 'visita'] }]), true)
+  assert.equal(temFila([{ ...assumir, escopo: 'tela', escopos: ['tela', 'ponte'] }]), false)
   assert.equal(temFila([{ ...assumir, metodo: 'GET' }]), false)
   assert.equal(temFila([]), false)
   assert.equal(temFila(undefined), false)

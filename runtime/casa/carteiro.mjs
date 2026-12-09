@@ -2,14 +2,15 @@
 // dela, escolhe a sessão do VS Code, assume (o agente devolve 409 se outra mão levou), grava o pedido e
 // entrega por um `claude -p` de vida curta. Tudo pelo `chamar`, com o token de visita. Cada execução
 // termina num recibo (assumido, recusado ou falhou) que vira a linha do despacho no omni.db.
-import { rotaDeclarada } from './chamar-agente.mjs'
+import { aceitaPapel, rotaDeclarada } from './chamar-agente.mjs'
 import { escolherDestino, montarPedido } from './pedido-execucao.mjs'
 
 const AMOSTRA_ASSUMIR = '/v1/actions/execucoes/20261109-120000-abcd/assumir'
 const VISITA = { papel: 'visita' }
 
 export function temFila(rotas) {
-  return rotaDeclarada(rotas, 'POST', AMOSTRA_ASSUMIR)?.escopo === 'visita'
+  const rota = rotaDeclarada(rotas, 'POST', AMOSTRA_ASSUMIR)
+  return rota !== null && aceitaPapel(rota, 'visita')
 }
 
 const erroDe = (r) => r?.corpo?.erro || `status ${r?.status}`

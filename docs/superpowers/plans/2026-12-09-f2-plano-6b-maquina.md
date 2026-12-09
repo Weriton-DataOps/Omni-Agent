@@ -765,3 +765,182 @@ string com aspas duplas no PowerShell.
    `cofre.db` antes do 5433 cair.
 5. **Dois defeitos reais do instalador** (armadilhas 8 e 9): o `-NaoAbrir` freando a troca do WhatsApp
    e o `Subir-WhatsApp` pendurando no pipe herdado. Valem um PR pequeno, depois do 6b.
+
+---
+
+## Decidido pelo Weriton em 09/12/2026, turno 5 ("SIM ao PR do escopo `ponte`, agora")
+
+| # | Decisão dele | O que muda no plano |
+|---|---|---|
+| 1 | **PR do escopo `ponte` agora, com push, PR e merge autorizados** neste repo (conta `Weriton-DataOps`, autor e committer dela; `gh pr merge N --merge --match-head-commit <sha>`, nunca squash/rebase; `gh auth switch --user wp-grgroup` no fim) | nasce o **T8** abaixo; o PR leva o ramo `casa-f2-6b` inteiro (plano + correções) e as duas metades do escopo `ponte` |
+| 2 | Exigência de prova: **teste vermelho antes, mutantes mortos pela asserção no validador e no repasse, suíte inteira verde lida, typecheck** | T8.2 e T8.3 |
+| 3 | **Release 0.37.0** pelo processo de release do repo (bump, fingerprint/integridade, CI) | T8.5 |
+| 4 | Depois de mesclado: **instalar a 0.37.0 nesta máquina** (modo atualizar, versão anterior guardada em `versoes\`) **e o plugin do Claude Code na mesma versão**, com o readback `verified` do hook | T8.6 — e só então a virada (T6, passos 1 a 9) |
+| 5 | **SIM**: a raiz instalada do Oráculo fica em `%LOCALAPPDATA%\omni\agentes\oraculo\a232c6b` | fecha o item 2 de "Em aberto"; `Documents\Oracle` segue só leitura |
+| 6 | **SIM**: anotar aqui a divergência do runbook (migração `0005` → `0007_resumos_da_ponte`) | anotado logo abaixo; a correção do texto é no repo do Oráculo, que é só leitura para o Omni |
+| 7 | **SIM**: inventariar as **4 versões vivas do Crachá** no `cofre.db` — **só metadado, o segredo fica no Gerenciador** — em passo próprio, **antes do T4.2** | nasce o **T9**, que vira pré-requisito do T4.2 |
+
+**Ordem fechada por ele:** T8 (PR → CI verde → merge → release 0.37.0 → instalar/plugin) → T6 passos 1 a 9
+(com o token da ponte no cofre e **a vigia da ponte desligada**) → T9 (inventário do cofre) → **T4.2
+(desligar o 5433) só com tudo verde**. Regra do turno: *"um vermelho = pare, volte pelo roteiro, reporte;
+classificador recusou = não contorne, reporte"*. **Passo 10 continua para depois da visita das 7h.**
+
+### A divergência do runbook da virada E3 (decisão 6)
+
+O runbook `C:\Users\wp.santos\Documents\Oracle\docs\runbooks\2026-11-06-virada-e3.md` diz, no passo 3,
+que a migração esperada é a **`0005`**. O medido no clone limpo `a232c6b` é **7 migrações**, a última
+`0007_resumos_da_ponte` — o lote 2 (escopo `ponte` + resumos) entrou depois de o runbook ser escrito.
+Quem rodar o passo 3 deve conferir `0007_resumos_da_ponte`, não `0005`; ver `0005` é sinal de clone
+velho. A correção do texto é um commit no repo do Oráculo e **não é do Omni** (só leitura).
+
+---
+
+## T8 — O PR do escopo `ponte` (turno 5)
+
+Sem este PR a virada não anda: o passo 3 recusa a rota de escopo `ponte` do `agente.json` do Oráculo, e
+`api/oraculo/ponte` não pode nascer no cofre.
+
+### T8.1 — As duas metades, e a semântica escolhida para `escopos`
+
+- [x] **(a) validador** — `runtime/casa/loja-nucleo.mjs`: `ponte` entra no `ESCOPOS`, e o campo
+      `escopos` (hoje ignorado) passa a ser **tratado de verdade**: lista opcional, não vazia, sem
+      repetir, com itens dentre `tela|visita|ponte` (**`qualquer` é proibido dentro da lista**) e que
+      **precisa conter o `escopo` da própria rota**.
+      *Por que a última regra:* uma casa antiga, que só lê `escopo`, nunca pode ficar **mais permissiva**
+      que a lista; exigir que a lista contenha o escopo da rota fecha esse degrau.
+- [x] **(a') conferência em tempo de chamada** — `runtime/casa/chamar-agente.mjs`: a lista efetiva é
+      `escopos ?? [escopo]` (`escoposDaRota`), e `aceitaPapel` passa quando a lista traz o papel ou
+      `qualquer`. A recusa diz os papéis aceitos: `rota do escopo tela+ponte, pedida com o papel visita`.
+      `runtime/casa/carteiro.mjs` passou a usar `aceitaPapel` para detectar fila (antes comparava o
+      `escopo` na mão e perderia uma rota com `escopos: ['tela','visita']`).
+- [x] **(b) papel do token** — `runtime/casa/credenciais-agente.mjs`: `PAPEIS` = `tela|visita|ponte`,
+      o retorno de `garantirTokensDoAgente` leva o `ponte`, e `runtime/casa/instalar-casa.mjs` **repassa
+      o sha256 da ponte no `instalar --stdin`**. É isso que faz `api/oraculo/ponte` nascer no cofre.
+
+### T8.2 — Prova (exigência 2 do Weriton)
+
+- [x] **Vermelho antes**: com o runtime da 0.36.0, a fixture com rota `escopo: 'ponte'` e a lista
+      `escopos` recusava (`interface.rotas[3].escopo: qualquer, tela ou visita`), e o stdin do
+      `instalar` não tinha a chave `ponte`.
+- [x] **Verde depois nos 5 arquivos tocados**: `casa-loja-nucleo`, `casa-chamar-agente`,
+      `casa-credenciais-agente`, `casa-carteiro`, `executor-instalar` → **tests 116, pass 116, fail 0**.
+- [x] **Mutação: 11 mutantes, 11 mortos pela asserção** (roteiro em `scratchpad/mutantes-ponte.sh`,
+      árvore restaurada e conferida por `cmp` no fim):
+      M1 `ponte` fora do `ESCOPOS` (67 falhas) · M2 lista repetida aceita · M3 sem exigir o próprio
+      escopo (2 falhas) · M4 lista vazia aceita · M5 `qualquer` dentro da lista · M6 não-lista aceita ·
+      M7 `chamar` ignora `escopos` · M8 `chamar` aceita qualquer papel (3 falhas) · M9 stdin sem a
+      ponte · M10 retorno sem a ponte (3 falhas) · M11 `PAPEIS` sem a ponte.
+- [x] **M4 exigiu teste novo.** Ele sobreviveu primeiro porque a tabela `RECUSAS` só confere o
+      **prefixo do campo**, e a lista vazia caía no outro ramo com erro do *mesmo* campo. O teste
+      `'as duas recusas da lista escopos se distinguem pela mensagem'` passou a exigir a **mensagem
+      exata** das duas recusas; reaplicado, o M4 morreu por asserção. *Lição da casa: tabela que casa
+      por prefixo não distingue dois erros do mesmo campo.*
+- [x] **`npm run check` verde**, com `typecheck` (`tsc -p tsconfig.json`) e
+      `verify:generated {"ok":true,"sourceFiles":49,"typescriptFiles":47}`.
+
+### T8.3 — O vermelho alheio da suíte inteira (`varredura-diaria`)
+
+`testes/varredura-diaria.test.mjs:141` falha (`AssertionError … actual: 0, expected: 1`) no teste
+`'varredura recupera lacunas do Omni, aprende rotina repetida e nao duplica evidencia'`.
+**É pré-existente e não tem relação com o escopo `ponte`:** reproduzido igual num worktree em `e404c87`
+(`scratchpad/prova-base`, `node_modules` por junction), sem nenhum arquivo deste PR. A CI do `main` está
+verde (run 42908741005, 10/11) e a CI roda `node-version: '22'`, enquanto esta máquina tem **v24.17.0** —
+o candidato mais forte é diferença de Node, não regressão. Pista de código: `prepararMemoria` (L595 de
+`runtime/memoria.mjs`) usa `new Date().toISOString()` **sem injeção de tempo**, embora
+`executarManutencaoMemoria` aceite `now`.
+**Decisão:** não entra no PR do `ponte` (escopo diferente); vai como pergunta numerada ao Weriton. Se a
+CI da 0.37.0 ficar vermelha nesse teste, o PR para ali.
+
+### T8.4 — Commit, push, PR e merge (autorizados no turno 5)
+
+- [ ] Commit no `casa-f2-6b` com **autor e committer `Weriton-DataOps`** passados no próprio comando
+      (`git -c user.name=… -c user.email=… commit`), sem mexer na config global.
+- [ ] `gh auth status` → `gh auth switch --user Weriton-DataOps` → `git push -u origin casa-f2-6b`.
+      *Armadilha conhecida deste repo:* o helper do `gh` morre no `sh.exe` quando a região do MSYS está
+      presa por bash de outra sessão; o desvio provado em 10/11 é o helper sem shell
+      (`-c credential.helper=…ghcred.cmd`), e **esperar a região zerar dentro do próprio comando**, nunca matar.
+- [ ] PR para o `main` com as duas metades + o plano; **ler a CI inteira verde** antes de qualquer merge.
+- [ ] `gh pr merge N --merge --match-head-commit <sha>` — **merge commit, nunca squash/rebase**.
+
+### T8.5 — Release 0.37.0
+
+- [ ] Bump em `package.json`, `package-lock.json` (2 lugares), `.claude-plugin/plugin.json`,
+      `executor/agente.json` e `contratos/atualizacao/integridade.json` (`identity.version` +
+      `releaseFingerprint`), mais a entrada nova em `contratos/atualizacao/releases.json`.
+- [ ] O `releaseFingerprint` é sha256 canônico (CRLF→LF) sobre os payload roots **incluindo `dist`**:
+      calcular **depois** de `npm run build:ts`, senão nasce errado.
+- [ ] CI verde lida; merge pela mesma regra do T8.4.
+
+### T8.6 — Instalar a 0.37.0 nesta máquina e o plugin na mesma versão
+
+- [ ] `instalar` em **modo atualizar** (a 0.36.0 fica guardada em `%LOCALAPPDATA%\omni\versoes\`).
+- [ ] Plugin do Claude Code na **mesma** versão.
+- [ ] **Readback do hook `verified`** na 0.37.0 — é o sinal de que a troca pegou de verdade.
+- [ ] **Fumaça visual do renderer, com log** (pedido do peer `omni-80`, medido por ele e conferido por
+      mim em 09/12): a única ilha no ar é a **instalada** (PID 31272 + filhos, da `42dadda`) — não existe
+      ilha do checkout principal rodando, logo os cards vazios que o Weriton vê são da 0.36.0 instalada,
+      e a causa é **renderer/IPC**, não empacotamento (248 arquivos da ilha no repo = 248 instalados;
+      `diff -rq --strip-trailing-cr` vazio). Como o PID 31272 não subiu com `--enable-logging`, não há
+      log de renderer dele; a captura exige reabrir a ilha — e a reabertura já acontece aqui. Então:
+      abrir a ilha da 0.37.0 com log do renderer em arquivo, **ler o erro** e anexar a fumaça (cards
+      preenchidos, ou o erro exato) **antes** da virada. O conserto do renderer vai em **PR próprio**:
+      o PR do turno 5 é por escopo (`ponte`), e misturar renderer embaralha o bisect e a 0.37.0, que é
+      a versão com que a virada vai rodar.
+
+> **Como ler a fumaça do renderer (critério fechado com o `omni-80`):** se o log apontar o caminho
+> `agente:api`/preload, isso é um **vermelho e para antes do passo 1 da virada** — virar com o IPC
+> quebrado é trocar o motor com o painel apagado, e o erro exato vai ao Weriton e ao `omni-80` antes de
+> qualquer passo. Se o erro for alheio à virada (CSS, asset, card de agente não instalado), a virada
+> segue e o PR do renderer vem logo depois.
+
+- [ ] Só com os três ✓ acima a virada (T6, passos 1 a 9) começa.
+
+---
+
+## T9 — Inventário das 4 versões vivas do Crachá no `cofre.db` (decisão 7)
+
+**Pré-requisito do T4.2.** Hoje as versões do Crachá aparecem como `cofre: "fora"`: nada do
+`postgresql-local-access-broker` está inventariado no `cofre.db`, e o 5433 cai levando o único registro
+de que elas existiram.
+
+- [ ] Listar as **4 versões vivas** (a v1 ficou `disabled` no T3.2) de `access.credential_versions` do
+      PG 5433: nome, revisão, estado, datas e onde o segredo mora.
+- [ ] Cadastrar cada uma no `cofre.db` **como metadado puro** — nome, serviço, notas com a origem e a
+      revisão. **O segredo não se move: ele fica no Gerenciador de Credenciais do Windows**, e o
+      inventário só aponta para lá (ordem do Weriton no turno 4: "nada de criar apelido no Gerenciador;
+      o segredo fica onde está").
+- [ ] Conferir por leitura: as 4 linhas no `cofre.db`, **nenhum valor de segredo** em nenhuma delas.
+
+### Medido antes de executar (turno 5, continuação)
+
+A API é `registrarInventarioWindows(db, entradas, { maquina, agora })` de
+`runtime/casa/loja-cofre.mjs:251`: grava `guarda: 'gerenciador-windows'`, `blob: null` e
+`alvo_windows = <alvo>` — **metadado puro, nenhum segredo é lido, aberto ou movido**. Ela só aceita
+alvo que comece com `Omni/` (`ehDoOmni`) e que case `^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,199}$`; o que não
+passa volta como `ignoradas`, nunca apagado.
+
+Os `secret_ref` do Crachá (`credential-ref:windows-<id>`) omitem o prefixo real do Gerenciador. Os
+**4 alvos vivos**, conferidos um a um no `cmdkey /list`, são:
+
+| credencial (Crachá) | versão | estado | alvo no Gerenciador |
+| --- | --- | --- | --- |
+| `google-cloud-concise-wharf-278720-ga4-omni` | v1 | `unverified` | `Omni/UserCredential/google-cloud-concise-wharf-278720-ga4-omni-4eea46d1…a594f` |
+| `portal-wp-santos` | v1 | `unverified` | `Omni/UserCredential/portal-wp-santos-3d175ab2…da06` |
+| `verecel-pessoal` | v1 | `unverified` | `Omni/UserCredential/verecel-pessoal-bdd4c6c1…70a2` |
+| `verecel-pessoal` | v2 | `active` (expira 2026-12-17) | `Omni/UserCredential/verecel-pessoal-989afba4…8416` |
+
+A v1 do `postgresql-local-access-broker` (alvo `credential-ref:windows-omni-postgresql-local-access-broker-v1`)
+está `disabled` desde o T3.2 e **fica fora**, como o Weriton pediu.
+
+`cofre.db` em `%LOCALAPPDATA%\omni\casa\cofre.db` tem **0 credenciais vivas hoje** (medido por
+leitura `readOnly`), então as 4 entram como as primeiras linhas e o resultado esperado é
+`inventariadas: 4, ausentes: 0, ignoradas: 0`.
+
+> **Ponto para o Weriton:** o `cmdkey /list` ainda mostra `Omni/PostgreSQL/dedicated-5433/admin/v1` e
+> `Omni/PostgreSQL/dedicated-5433/access-broker/v1`. Elas não são versões do Crachá (são as senhas do
+> próprio PG que vai ser desligado), então não entram nas 4. Sugestão: inventariar as duas também, no
+> mesmo passo, para o 5433 cair sem levar o registro de que existiram — é metadado, reversível e some
+> da lista se ele não quiser.
+
+> **O T4.2 (desligar o 5433) só roda depois do T9 verde e da virada verde.** Sem o inventário, desligar
+> o PG apaga a memória do Crachá; é a diferença entre aposentar e perder.
