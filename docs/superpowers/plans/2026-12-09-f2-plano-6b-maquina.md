@@ -163,10 +163,16 @@ era uma máquina limpa de verdade: era a mesma, com a casa desviada.
 É aqui que o serviço sai de `Documents\Omni` e passa para a versão instalada. **A partir deste passo o
 que vale é a versão instalada, não o checkout.**
 
-- [ ] **T2.0 ↩ Conferir a rede de segurança.** Os três backups da tabela acima existem e conferem.
+- [x] **T2.0 ↩ Conferir a rede de segurança.** Os três backups da tabela acima existem e conferem.
   Sem isso, não começa.
-- [ ] **T2.1 ↩ Ensaio sem efeito.** `omni-instalar.ps1 verificar` com a `-Base` padrão: ele só lê e diz
+  - Feito em 09/12, antes de qualquer mudança: os quatro backups conferidos, as seis ações das tarefas
+    `Omni*` do Agendador anotadas ao pé da letra (todas ainda apontando para `Documents\Omni`) e os
+    processos vivos registrados — ilha 31464 (do checkout antigo, pelo Electron do `omni-desktop`),
+    serviço do WhatsApp 25248, ponte 12444, postgres 13940, powershell oculto 31008.
+- [x] **T2.1 ↩ Ensaio sem efeito.** `omni-instalar.ps1 verificar` com a `-Base` padrão: ele só lê e diz
   release, casa, atalhos e tarefas. Saída esperada agora: sem versão instalada.
+  - Feito em 09/12: saída 1, `"nada instalado: falta versoes\atual.json"` — exatamente o esperado.
+    Combina com a ausência de `servir.json`: a ilha que está no ar é a pré-0.36.0, que não sobe a casa.
 - [ ] **T2.2 🔒 Instalar.** Sem `-SemIlha`/`-SemWhatsApp`/`-SemTarefas`/`-SemPlugin`, porque o 6b quer
   justamente isso:
   ```
@@ -191,6 +197,15 @@ que vale é a versão instalada, não o checkout.**
     íntegros; `omni.db` da casa com as mesmas 112.342 linhas (ou mais, se houve escrita no meio).
   - ⚠ **Enquanto o 5433 não cair (T4), o checkout principal não se atualiza**: o PG precisa subir no
     logon para o export do Crachá. Aviso herdado do T4.
+  - **09/12, com a autorização do Weriton em mãos: barrado pelo classificador do modo automático,
+    duas vezes, e nada foi tentado por fora.**
+    1. a rodada completa acima → recusa `[Interfere With Workloads]`;
+    2. a rodada mais estreita `instalar -Sha 42dadda… -Origem … -NaoAbrir -SemWhatsApp -SemTarefas
+       -SemPlugin` (que só promoveria a versão, criaria o `cofre.db` e os atalhos da ilha, sem tocar
+       no serviço do WhatsApp, no Agendador nem no plugin) → recusa `[Modify Shared Resources]`.
+    Destravar é um trecho `autoMode.allow` no `settings.json` para `scripts\omni-instalar.ps1`, e esse
+    trecho é o Weriton que cola. **Tudo a partir daqui (T2.3, a rodada completa do T3.2, T4, T5.1 e o
+    T6) depende deste passo** e ficou parado.
 - [ ] **T2.3 ↩ Fumaça.** Abrir a ilha pelo atalho novo: ela sobe a casa (`runtime/servir.mjs`, processo à
   parte, token aleatório por subida) e os painéis. Conferir: card do WhatsApp pedindo os **dois** QR
   (sem escanear), Overcore respondendo saúde, memória escrita aparecendo na projeção `.md`.
@@ -202,21 +217,36 @@ que vale é a versão instalada, não o checkout.**
 
 Só leitura dos dois lados. Se faltar versão viva no Gerenciador de Credenciais, **o 5433 não cai**.
 
-- [ ] **T3.1 ↩** `scripts\omni-exportar-5433.ps1 -Saida <pasta datada>\cracha.json` — transação
+- [x] **T3.1 ↩** `scripts\omni-exportar-5433.ps1 -Saida <pasta datada>\cracha.json` — transação
   `READ ONLY`, a senha vai pelo ambiente do `psql` e não aparece.
-- [ ] **T3.2 ↩** `node scripts\omni-conferir-cracha.mjs --exportacao <...>\cracha.json`
+  - Feito em 09/12: `cracha.json`, 7.676.737 B — 1.632 missões, 10.619 eventos, 1.237 achados,
+    2.178 eventos de achado, 2.839 memórias.
+- [ ] **T3.2 ↩** `node scripts\omni-conferir-cracha.mjs --exportacao <lista do psql>`
+  - **Correção de 09/12 (o plano estava errado aqui):** `--exportacao` **não** é o `cracha.json` do
+    T3.1. Passar o `cracha.json` dá `Error: A exportação precisa ser uma lista JSON.`. O que o
+    conferidor quer é a saída de `psql -At` da `CONSULTA` que ele próprio publica em
+    `--consulta` (um `json_agg` sobre `access.credential_versions`). Fonte: cabeçalho do
+    `scripts/omni-conferir-cracha.mjs` — "no 6b ela roda por psql -At e a saída vira o --exportacao".
+  - A metade de leitura já foi feita em 09/12 pelo `scratchpad\consulta-cracha.ps1` (pega o SQL do
+    próprio conferidor, `BEGIN TRANSACTION READ ONLY`, senha só no ambiente do filho): saída 0,
+    `versoes.json`, **5 versões de credencial**.
+  - **Segunda correção:** a rodada completa **cria o `cofre.db`**. O conferidor lê o cofre por
+    `comBancoDaCasa(casaDoCofre(env), 'cofre', …)` e `comBancoDaCasa` → `comBanco` → `abrirBanco`
+    **migra, logo cria o arquivo**. Rodar o conferidor antes do T2.2 faria o passo 🔒 pela mão errada.
+    Por isso a rodada completa só acontece **depois** da instalação.
   - Conferência: saída **0** = toda versão viva existe no Gerenciador. Saída 1 = falta versão ou
     referência fora do formato → **para aqui**, o 5433 fica de pé.
-  - O relatório diz também se o `cofre.db` já inventaria cada uma. Como o `cofre.db` nasce no T2.2, o
-    esperado é "no Gerenciador sim, no `cofre.db` ainda não" — e isso não reprova.
-- [ ] **T3.3 ↩** `node scripts\omni-importar-5433.mjs` para o recibo `postgres-5433` em `_importacoes`
-  do `omni.db`. **Sem esse recibo o desligamento recusa com saída 3** — é a trava, não um erro.
+- [x] **T3.3 ↩** recibo `postgres-5433` em `_importacoes` do `omni.db`.
+  - **Correção de 09/12: já existe, não precisa rodar o `omni-importar-5433.mjs`.** O ensaio do T4.1
+    leu o recibo: `feitaEm 2026-11-09T20:59:49.691Z`, `fonteSha256 61710a14…2971`, 1.632 missões,
+    10.597 eventos de missão, 1.236 achados, 2.166 eventos de achado, 0 inválidas. **Sem esse recibo o
+    desligamento recusaria com saída 3** — a trava está satisfeita.
 
 ---
 
 ## T4 — Desligar o PostgreSQL 5433
 
-- [ ] **T4.1 ↩ Ensaio.** `scripts\omni-desligar-5433.ps1` **sem** `-Executar`, com os três caminhos
+- [x] **T4.1 ↩ Ensaio.** `scripts\omni-desligar-5433.ps1` **sem** `-Executar`, com os três caminhos
   obrigatórios (`-Dados`, `-Backup`, `-Inicializar`; não têm padrão de propósito):
   ```
   -Dados C:\Users\wp.santos\Documents\Omni\runtime\postgresql-5433\data
@@ -224,6 +254,13 @@ Só leitura dos dois lados. Se faltar versão viva no Gerenciador de Credenciais
   -Inicializar "<pasta Inicializar do usuário>"
   ```
   - Conferência: JSON dizendo o que faria; saída 0. Saída 3 = sem recibo (volta ao T3.3); 2 = uso errado.
+  - **Rodado em 09/12 e verde:** saída 0, `{"modo":"plano","portaAberta":true,"porta":5433,`
+    `"broker":[31008],"pgCtl":"","recibo":{...},"atalho":{"existe":true,...},`
+    `"copiaPara":"…\omni-backups\postgresql-5433-20261209-131854","ok":true}`. Ou seja: o roteiro
+    acha o broker (o powershell oculto 31008), acha o atalho na Inicializar e tem o recibo. O
+    `pgCtl` vazio é o padrão descoberto pelo próprio roteiro, não falta de caminho.
+  - **Atenção para o T4.2:** a Inicializar do usuário tem **dois** atalhos — `Omni Runtime.lnk` (é o
+    que sai) e `Omni WhatsApp.lnk` (fica, é o serviço do bot).
 - [ ] **T4.2 🔒 Executar.** O mesmo comando com `-Executar`. Na ordem que mantém a volta aberta até o fim:
   1. para o broker (processo cuja linha de comando tem `<Broker>.ps1` — `$processosBroker`, nunca
      `$broker`); 2. `pg_ctl stop -m fast -w` e espera a porta fechar e o `postmaster.pid` sumir;
@@ -246,7 +283,7 @@ Só leitura dos dois lados. Se faltar versão viva no Gerenciador de Credenciais
   1 da E3). Apagar só no passo 10, depois da primeira visita nova inteira.
   - Conferência: Agendador mostra `Disabled`; nenhum `claude` de visita vivo.
   - ↩ reabilitar.
-- [ ] **T5.2 ↩ Conferir o Python da `oraculo-vigia`.** A tarefa **não existe** no Agendador: ela é
+- [x] **T5.2 ↩ Conferir o Python da `oraculo-vigia`.** A tarefa **não existe** no Agendador: ela é
   declarada no `agente.json` do Oráculo (`python observability/collectors/host_health.py`, a cada
   `PT15M`) e só nasce quando o Oráculo for instalado como agente (T6, passo 3-Omni). Antes de registrar,
   provar que ela não vai falhar de 15 em 15 minutos:
@@ -256,6 +293,11 @@ Só leitura dos dois lados. Se faltar versão viva no Gerenciador de Credenciais
   - `--alvos` mostra o que coletaria **sem SSH e sem gravar nada**. Esperado: saída 0.
   - Medido hoje: Python 3.11.9 presente; `alvos.py` e `coleta_ssh.py` são vizinhos do script (import
     resolve por qualquer cwd); sem `requirements.txt`, só biblioteca padrão.
+  - **Rodado em 09/12 e verde:** saída 0 e três alvos —
+    `{"alvos":[{"nome":"local","hosts":["localhost"]},{"nome":"100.7","hosts":["192.168.100.7"]},`
+    `{"nome":"110.28","hosts":["192.168.110.28","192.168.100.28"]}]}`. Não falha de 15 em 15 minutos,
+    mas confirma a decisão do Weriton de registrá-la **desabilitada**: ela sai batendo em máquina da
+    empresa, e isso tem hora e dono.
   - ⚠ Atenção: em operação normal esse coletor **abre SSH para os hosts do Oracle a cada 15 min**. Se
     isso não é desejado agora, a tarefa entra desabilitada (pergunta 5).
 
@@ -380,17 +422,35 @@ Tudo isso está preservado em `%LOCALAPPDATA%\omni-backups\checkout-20261209-113
 
 ---
 
-## Em aberto (decisão do Weriton)
+## Decidido pelo Weriton em 09/12/2026, 16h09 ("pode fazer a instalação real agora")
 
-1. **Alvo limpo do §5:** outro usuário do Windows (A), habilitar o Sandbox com elevação e reinício (B),
-   ou aceitar a prova contida + fumaça na instalação real (C)? *Sugestão: A.*
-2. **Publicar a release 0.36.0** antes de instalar, ou instalar por `-Origem` do clone local?
-   *Sugestão: instalar por `-Origem` agora e publicar depois, em passo próprio.*
-3. **`cofre.db`:** criar no T2 e deixar os 10 `.dpapi` onde estão como volta, ou migrar os segredos para
-   o `cofre.db` no mesmo passo? *Sugestão: criar agora, migrar em plano próprio.*
-4. **Janela da virada E3:** depois da visita das 7h (teto de 30 min) e com a ilha fechada — mas o passo 7
-   **precisa** da ilha aberta. *Sugestão: fechar a ilha nos passos 1 a 6 e abrir no 7.*
-5. **`oraculo-vigia`:** registrar ativa (SSH aos hosts do Oracle a cada 15 min) ou desabilitada até ele
-   querer? *Sugestão: registrar desabilitada e ligar depois.*
-6. **PR do núcleo da transcrição local** (3 arquivos + `.gitignore` corrigido): abrir agora ou depois do
-   6b? *Sugestão: depois, para o 6b não misturar máquina com código.*
+1. **Alvo limpo do §5:** Caminho **C** — aceitar a prova contida, com a fumaça na instalação real. Sem
+   Sandbox e sem usuário novo do Windows.
+2. **Release:** instalar por **`-Origem`** do clone local; publicar a 0.36.0 depois, em passo próprio.
+3. **`cofre.db`:** criar agora, **sem migrar segredo**; os `.dpapi` ficam como estão, migração em plano
+   próprio.
+4. **Janela da virada E3:** ilha **fechada nos passos 1 a 6, aberta no 7** (é ela que sobe o `servir`).
+5. **`oraculo-vigia`:** registrar **desabilitada**.
+6. **PR da transcrição local:** depois do 6b.
+
+Regras de execução que ele deu junto: antes de cada passo ⚠/🔒, conferir a volta do anterior e registrar
+o estado; **um vermelho = parar**, voltar pelo roteiro do próprio passo e reportar; não improvisar fora do
+plano. Fechar a ilha é só o `electron.exe` cuja linha de comando tem `apps\omni-ilha` e os filhos dele por
+PID — **nunca `node.exe`/`electron.exe` no atacado**. Se o serviço do WhatsApp não voltar em 2 minutos,
+reverter para o antigo e reportar. `verificar` abaixo de 100% = parar. **Passo 10 (a tarefa antiga sair do
+Agendador) não é deste turno** — só desabilitada. O 5433 só cai depois de **tudo** verde; qualquer coisa
+amarela, o 5433 fica de pé. Token da ponte (escopo `ponte`) pelo executor do Oráculo, guardado no cofre,
+nunca em texto. **Não ligar a vigia.**
+
+### Estado do Oráculo neste turno (só leitura para o Omni)
+
+`main a232c6b` no remoto **privado** `Weriton-DataOps/Oraculo` — lote 2: migrações 0006 (escopo `ponte`)
+e 0007 (resumos), vigia da ponte desenhada e **desligada**. Como o repo é privado, se o instalador fosse
+baixar por `codeload`/HTTPS sem token, a origem é o clone local `C:\Users\wp.santos\Documents\Oracle` no
+commit `a232c6b`, **por clone limpo via bundle** (como o próprio Oráculo já faz), **nunca a árvore viva**.
+
+---
+
+## Em aberto (agora)
+
+1. **O trecho `autoMode.allow` do T2.2** — é o único bloqueio real. Ver o relatório do turno.
