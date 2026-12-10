@@ -259,7 +259,8 @@ function lerTarefa(nome) {
 if (-not $t) { 'null' } else {
   $i = $t | Get-ScheduledTaskInfo
   [ordered]@{ execute = $t.Actions[0].Execute; argumentos = $t.Actions[0].Arguments; intervalo = $t.Triggers[0].Repetition.Interval;
-    limite = $t.Settings.ExecutionTimeLimit; logon = [string]$t.Principal.LogonType; nivel = [string]$t.Principal.RunLevel; resultado = $i.LastTaskResult } | ConvertTo-Json -Compress
+    limite = $t.Settings.ExecutionTimeLimit; logon = [string]$t.Principal.LogonType; nivel = [string]$t.Principal.RunLevel;
+    estado = [string]$t.State; resultado = $i.LastTaskResult } | ConvertTo-Json -Compress
 }`, { NOME_TAREFA: nome })
   return JSON.parse(r.stdout.trim().split(/\r?\n/).pop())
 }
@@ -312,6 +313,41 @@ test('instalar registra as tarefas dos agentes e o verificar confere', { skip: !
   assert.equal(sumiu.status, 1, sumiu.erro)
   assert.equal(passo(sumiu.json, 'tarefas-agentes')?.ok, false, JSON.stringify(sumiu.json))
   assert.match(passo(sumiu.json, 'tarefas-agentes').detalhe, new RegExp(`${nome}: não existe`))
+})
+
+// A oraculo-vigia estava Disabled de propósito (a coleta remota espera uma decisão dele) e o instalar das
+// 23:00 a religou: o -Force recria a tarefa inteira e a recriada nasce habilitada. Quem desliga à mão é o
+// dono da máquina — instalar de novo não religa, nem a do agente nem o vigia do WhatsApp, e o verificar
+// mostra isso sem ficar vermelho.
+test('instalar não religa tarefa desligada à mão, e o verificar mostra sem ficar vermelho', { skip: !windows }, (t) => {
+  const prefixo = `${PREFIXO_TESTE}${randomBytes(4).toString('hex')}`
+  const doAgente = `${prefixo} - falso - limpeza`
+  const doWhatsApp = `${prefixo} - vigia do WhatsApp`
+  t.after(() => { removerTarefa(doAgente); removerTarefa(doWhatsApp) })
+  const falso = agenteFalso(t, (m) => ({ ...m, tarefas: [{ id: 'limpeza', comando: 'echo limpo', quando: { diaria: '04:00' }, seAtrasada: false }] }))
+  const cintos = cintosFixos(t, prefixo)
+  const comTarefas = ['-Origem', origem.repo, '-Sha', origem.sha, '-Agente', falso, ...BASICO.filter((a) => a !== '-SemTarefas'), ...cintos]
+  const r = instalar(t, ['instalar', ...comTarefas])
+  assert.equal(r.status, 0, r.erro)
+  powershell('Disable-ScheduledTask -TaskName $env:A | Out-Null; Disable-ScheduledTask -TaskName $env:B | Out-Null', { A: doAgente, B: doWhatsApp })
+  assert.deepEqual([lerTarefa(doAgente).estado, lerTarefa(doWhatsApp).estado], ['Disabled', 'Disabled'], 'o Disable à mão valeu')
+
+  const segunda = instalar(t, ['instalar', ...comTarefas], { base: r.base, casa: r.casa })
+  assert.equal(segunda.status, 0, segunda.erro)
+  const depois = [lerTarefa(doAgente), lerTarefa(doWhatsApp)]
+  assert.deepEqual(depois.map((x) => x.estado), ['Disabled', 'Disabled'], 'instalar de novo não religa o que foi desligado à mão')
+  assert.deepEqual(depois.map((x) => x.resultado), [NUNCA_RODOU, NUNCA_RODOU], 'e não houve janela em que o Agendador pudesse disparar')
+  assert.equal(passo(segunda.json, 'tarefas-agentes')?.ok, true, 'desligada à mão não deixa o passo vermelho')
+  assert.match(passo(segunda.json, 'tarefas-agentes').detalhe, new RegExp(`desligada.*${doAgente}`))
+  assert.equal(passo(segunda.json, 'tarefas')?.ok, true, segunda.erro)
+  assert.match(passo(segunda.json, 'tarefas').detalhe, /desligada/)
+
+  const v = instalar(t, ['verificar', ...cintos], { base: r.base, casa: r.casa })
+  assert.equal(v.status, 0, v.erro)
+  assert.equal(passo(v.json, 'tarefas-agentes')?.ok, true, v.erro)
+  assert.match(passo(v.json, 'tarefas-agentes').detalhe, new RegExp(`desligada.*${doAgente}`))
+  assert.equal(passo(v.json, 'tarefas')?.ok, true, v.erro)
+  assert.match(passo(v.json, 'tarefas').detalhe, /desligada/)
 })
 
 // claude falso com as listagens do claude de verdade: o JSON de --json e, sem ele, o desenho de lista

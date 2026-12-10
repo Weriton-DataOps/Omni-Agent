@@ -8,9 +8,11 @@
   wscript.exe "<Raiz>\scripts\omni-tarefa.vbs" <agente> <id> agendada.
   - registrar: cria ou atualiza (-Force) cada tarefa não divergente e poda as órfãs do mesmo prefixo cuja
     ação aponta para o omni-tarefa.vbs. O vigia do WhatsApp e qualquer outra tarefa ficam onde estão.
-  - verificar: confere ação, gatilho e "se atrasada" de cada tarefa não divergente.
-  A última linha do stdout é o JSON {ok, modo, registradas, podadas, puladas, divergencias[, erro]};
-  sai 0 com ok e 1 sem.
+    Tarefa que já existia desligada volta desligada: quem desliga à mão é o dono da máquina.
+  - verificar: confere ação, gatilho e "se atrasada" de cada tarefa não divergente. Desligada à mão não é
+    divergência — aparece em "desabilitadas" e o ok continua verdadeiro.
+  A última linha do stdout é o JSON
+  {ok, modo, registradas, podadas, puladas, desabilitadas, divergencias[, erro]}; sai 0 com ok e 1 sem.
 #>
 param(
   [string]$Modo,
@@ -22,10 +24,11 @@ $ErrorActionPreference = 'Stop'
 $registradas = New-Object System.Collections.Generic.List[string]
 $podadas = New-Object System.Collections.Generic.List[string]
 $puladas = New-Object System.Collections.Generic.List[string]
+$desabilitadas = New-Object System.Collections.Generic.List[string]
 $divergencias = New-Object System.Collections.Generic.List[string]
 
 function Responder([bool]$ok, [string]$erro) {
-  $r = [ordered]@{ ok = $ok; modo = $Modo; registradas = $registradas.ToArray(); podadas = $podadas.ToArray(); puladas = $puladas.ToArray(); divergencias = $divergencias.ToArray() }
+  $r = [ordered]@{ ok = $ok; modo = $Modo; registradas = $registradas.ToArray(); podadas = $podadas.ToArray(); puladas = $puladas.ToArray(); desabilitadas = $desabilitadas.ToArray(); divergencias = $divergencias.ToArray() }
   if ($erro) { $r.erro = $erro }
   [Console]::Out.WriteLine(($r | ConvertTo-Json -Compress))
   if ($ok) { exit 0 } else { exit 1 }
@@ -57,7 +60,15 @@ function Acao-Esperada($t) { return '"' + (Join-Path $Raiz 'scripts\omni-tarefa.
 # PT15M, PT2H: o Agendador guarda a repetição no mesmo formato ISO 8601.
 function Intervalo([string]$texto) { return [System.Xml.XmlConvert]::ToTimeSpan($texto) }
 
-function Registrar-Uma($t) {
+# Quem desligou a tarefa à mão foi o dono da máquina (a oraculo-vigia ficou Disabled esperando uma decisão
+# dele, e o instalar a religou). O -Force recria a tarefa inteira, então o estado de antes tem de ir junto no
+# registro: nascer já desabilitada não deixa janela em que o Agendador possa disparar.
+function Desligada([string]$nome) {
+  $tarefa = Get-ScheduledTask -TaskPath '\' -TaskName $nome -ErrorAction SilentlyContinue
+  return ($tarefa -and [string]$tarefa.State -eq 'Disabled')
+}
+
+function Registrar-Uma($t, [bool]$desligada) {
   $vbs = Join-Path $Raiz 'scripts\omni-tarefa.vbs'
   $acao = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument (Acao-Esperada $t) -WorkingDirectory (Split-Path -Parent $vbs)
   if ($t.quando.diaria) {
@@ -69,6 +80,7 @@ function Registrar-Uma($t) {
   $limite = if ($t.lancador) { New-TimeSpan -Minutes 45 } else { New-TimeSpan -Minutes 10 }
   $opcoes = @{ AllowStartIfOnBatteries = $true; DontStopIfGoingOnBatteries = $true; ExecutionTimeLimit = $limite; MultipleInstances = 'IgnoreNew' }
   if ($t.seAtrasada) { $opcoes.StartWhenAvailable = $true }
+  if ($desligada) { $opcoes.Disable = $true }
   $regras = New-ScheduledTaskSettingsSet @opcoes
   $quem = New-ScheduledTaskPrincipal -UserId ($env:USERDOMAIN + '\' + $env:USERNAME) -LogonType Interactive -RunLevel Limited
   $descricao = 'Tarefa ' + $t.id + ' do agente ' + $t.agente + ' (Omni).'
@@ -102,8 +114,10 @@ try {
     $nome = Nome-DaTarefa $t
     $conhecidas[$nome] = $true
     if ($t.divergente) { $puladas.Add($nome); continue }
+    $desligada = Desligada $nome
+    if ($desligada) { $desabilitadas.Add($nome) }
     if ($Modo -eq 'registrar') {
-      try { Registrar-Uma $t; $registradas.Add($nome) }
+      try { Registrar-Uma $t $desligada; $registradas.Add($nome) }
       catch { $divergencias.Add($nome + ': não registrou: ' + $_.Exception.Message) }
     } else {
       $problema = Problema-Da $t

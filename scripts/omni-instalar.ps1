@@ -334,25 +334,39 @@ function Preparar-WhatsApp([string]$raiz) {
   Passo 'whatsapp' $true ('serviço compilado; sobe no logon por ' + $criado)
 }
 
+# Tarefa que já existe desligada continua desligada depois de instalar: quem desligou foi o dono da máquina
+# (ou uma trava nossa esperando decisão dele), e o -Force recria a tarefa inteira — a recriada nascia
+# habilitada e religava sozinha. Registrar já desabilitada não deixa janela em que o Agendador possa disparar.
+function Desligada-Antes([string]$nome) {
+  $tarefa = $null
+  try { $tarefa = Get-ScheduledTask -TaskName $nome -ErrorAction Stop } catch { }
+  return ($tarefa -and [string]$tarefa.State -eq 'Disabled')
+}
+
 # O vigia do WhatsApp roda pela versão instalada, de 5 em 5 minutos, escondido pelo wscript.
 # O primeiro disparo fica 5 minutos à frente: registrar nunca acorda o vigia na hora (ele mexe no WhatsApp
 # de verdade), e o -StartWhenAvailable não tem início perdido para recuperar. -Force substitui a anterior.
 function Registrar-Tarefas([string]$raiz) {
   $nome = $PrefixoTarefa + ' - vigia do WhatsApp'
   $vbs = Join-Path $raiz 'servicos\whatsapp\omni\vigia-servico.vbs'
+  $desligada = Desligada-Antes $nome
   try {
     $acao = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('"' + $vbs + '"') -WorkingDirectory (Split-Path -Parent $vbs)
     $gatilho = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 5)
-    $regras = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances IgnoreNew
+    $opcoes = @{ StartWhenAvailable = $true; AllowStartIfOnBatteries = $true; DontStopIfGoingOnBatteries = $true; ExecutionTimeLimit = (New-TimeSpan -Minutes 10); MultipleInstances = 'IgnoreNew' }
+    if ($desligada) { $opcoes.Disable = $true }
+    $regras = New-ScheduledTaskSettingsSet @opcoes
     $quem = New-ScheduledTaskPrincipal -UserId ($env:USERDOMAIN + '\' + $env:USERNAME) -LogonType Interactive -RunLevel Limited
     Register-ScheduledTask -TaskName $nome -Action $acao -Trigger $gatilho -Settings $regras -Principal $quem -Description 'Vigia do serviço WhatsApp do Omni (versão instalada).' -Force -ErrorAction Stop | Out-Null
   } catch { Falhar 'tarefas' ('não registrou ' + $nome + ': ' + $_.Exception.Message) }
-  Passo 'tarefas' $true ($nome + ': a cada 5 min')
+  $como = if ($desligada) { ': desligada à mão, continua desligada' } else { ': a cada 5 min' }
+  Passo 'tarefas' $true ($nome + $como)
   $r = Rodar-TarefasDosAgentes $raiz 'registrar'
   if (-not $r.ok) { Falhar 'tarefas-agentes' (Detalhe-DasTarefas $r) }
   $feito = [string]@($r.json.registradas).Count + ' registrada(s)'
   if (@($r.json.podadas).Count) { $feito += ', podadas: ' + (@($r.json.podadas) -join ', ') }
   if (@($r.json.puladas).Count) { $feito += ', puladas por divergência: ' + (@($r.json.puladas) -join ', ') }
+  if (@($r.json.desabilitadas).Count) { $feito += ', desligada(s) à mão e assim mantida(s): ' + (@($r.json.desabilitadas) -join ', ') }
   Passo 'tarefas-agentes' $true $feito $r.json
 }
 
@@ -604,10 +618,16 @@ function Verificar-Tarefas([string]$raiz) {
   if (-not $tarefa) { return }
   $vbs = '"' + (Join-Path $raiz 'servicos\whatsapp\omni\vigia-servico.vbs') + '"'
   $argumentos = [string]$tarefa.Actions[0].Arguments
-  if ($argumentos -eq $vbs) { Passo 'tarefas' $true ($nome + ' na versão atual') }
+  # Desligada à mão é escolha do dono, não divergência: o verificar diz e segue verde.
+  $como = if ([string]$tarefa.State -eq 'Disabled') { ' na versão atual, desligada à mão' } else { ' na versão atual' }
+  if ($argumentos -eq $vbs) { Passo 'tarefas' $true ($nome + $como) }
   else { Passo 'tarefas' $false ($nome + ' aponta para ' + $argumentos) }
   $r = Rodar-TarefasDosAgentes $raiz 'verificar'
-  if ($r.ok) { Passo 'tarefas-agentes' $true 'as tarefas dos agentes apontam para a versão atual' $r.json }
+  if ($r.ok) {
+    $diz = 'as tarefas dos agentes apontam para a versão atual'
+    if (@($r.json.desabilitadas).Count) { $diz += '; desligada(s) à mão: ' + (@($r.json.desabilitadas) -join ', ') }
+    Passo 'tarefas-agentes' $true $diz $r.json
+  }
   else { Passo 'tarefas-agentes' $false (Detalhe-DasTarefas $r) $r.json }
 }
 
