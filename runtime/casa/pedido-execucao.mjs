@@ -3,11 +3,18 @@
 // Actions (runtime/maos-actions.mjs), e a devolução também passa por elas.
 import { resolve, sep } from 'node:path'
 
-// sessoes: [{ nome, cwd, status, startedAt }] (vivas, interativas). Ordem:
-//   1) sessão aberta na pasta do projeto (ociosa primeiro, depois a mais nova);
-//   2) sessão aberta na pasta do Actions;
-//   3) a sessão ociosa mais nova na pasta do Omni, nunca uma das excluídas.
-// Sem nenhuma: null (a execução fica "sem sessão").
+// O dono é a pasta, e só ela (Weriton, 10/12: "lens não é com você"). Sem dono, ou com o dono fechado, a
+// execução espera; nunca vai para a sessão de outro projeto, nem a do Actions, nem a do Omni.
+//   - com projeto: a pasta dele (projeto que o projetos.md não conhece, ou sem pasta, não tem dono);
+//   - sem projeto, mas de um ponto do Actions: a pasta do Actions;
+//   - sem nenhum dos dois: ninguém.
+export function donoDaExecucao(ex, { projeto = null, pastaActions = '' } = {}) {
+  if (ex?.projeto) return projeto?.pasta || ''
+  return ex?.slug ? pastaActions : ''
+}
+
+// sessoes: [{ nome, cwd, status, startedAt }] (vivas, interativas). Só serve sessão aberta na pasta do
+// dono (ociosa primeiro, depois a mais nova). Sem nenhuma: null (a execução fica "sem sessão").
 function dentroDe(cwd, pasta) {
   if (!cwd || !pasta) return false
   const a = resolve(cwd).toLowerCase()
@@ -17,20 +24,9 @@ function dentroDe(cwd, pasta) {
 
 const ociosaPrimeiro = (a, b) => (a.status === 'idle' ? 0 : 1) - (b.status === 'idle' ? 0 : 1) || (b.startedAt || 0) - (a.startedAt || 0)
 
-export function escolherDestino(sessoes, { pastaProjeto = '', pastaActions = '', pastaOmni = '', excluir = [] } = {}) {
-  const vivas = (sessoes || []).filter((s) => s && s.nome && !excluir.includes(s.nome))
-  const melhor = (lista) => lista.sort(ociosaPrimeiro)[0] || null
-  if (pastaProjeto) {
-    const s = melhor(vivas.filter((x) => dentroDe(x.cwd, pastaProjeto)))
-    if (s) return { ...s, motivo: 'sessão aberta na pasta do projeto' }
-  }
-  const a = melhor(vivas.filter((x) => dentroDe(x.cwd, pastaActions)))
-  if (a) return { ...a, motivo: 'sessão aberta no Actions' }
-  if (pastaOmni) {
-    const o = vivas.filter((x) => dentroDe(x.cwd, pastaOmni) && x.status === 'idle').sort((x, y) => (y.startedAt || 0) - (x.startedAt || 0))[0]
-    if (o) return { ...o, motivo: 'sessão ociosa mais nova no Omni' }
-  }
-  return null
+export function escolherDestino(sessoes, pastaDono) {
+  const s = (sessoes || []).filter((x) => x && x.nome && dentroDe(x.cwd, pastaDono)).sort(ociosaPrimeiro)[0]
+  return s ? { ...s, motivo: 'sessão aberta na pasta do projeto' } : null
 }
 
 // Procedência (plano 6c): o Actions tem duas bocas. A tela é o Weriton, e o que vem dela é ordem dele; a
@@ -138,6 +134,7 @@ function contexto({ projeto, ponto, maos }) {
   linhas.push(
     '## Regras',
     '- As regras globais dele valem (produção HostDime só pelo caminho da casa, conta de push pelo dono do repo, nada de segredo em texto).',
+    '- Se o trabalho não é desta pasta, devolva bloqueada dizendo de quem é. Não faça e não repasse a outra sessão por mensagem: quem redistribui é ele.',
     '- Sem push, PR, deploy ou publicação sem ele pedir. Código de terceiro (install, clonar e rodar) ou algo pago: pergunte antes.',
     '- Commit só depois do verde lido (nome do teste, saída, total).',
     '',

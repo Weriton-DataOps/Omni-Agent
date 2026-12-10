@@ -81,7 +81,6 @@ function montar(oraculo, extra = {}) {
     marcar: (recibo) => { recibos.push(recibo) },
     maos: 'M.mjs',
     pastaActions: 'C:\\U\\Reserva',
-    pastaOmni: 'C:\\U\\Omni',
     log: (texto) => logs.push(texto),
     ...extra
   })
@@ -121,14 +120,29 @@ test('sem sessão viva: "sem sessão" com a pasta a abrir, sem assumir, recibo f
   assert.deepEqual(recibos, [{ agente: 'oraculo', execucao: ID, estado: 'falhou', detalhe: 'sem sessão' }])
 })
 
-test('sem projeto e sem mesa: cai na pasta do Actions de reserva e na ociosa do Omni', async () => {
-  const o = oraculoFalso([execucao(ID, { projeto: '' })], { mesa: null })
-  const { carteiro, entregas } = montar(o)
+test('demanda sem dono, ou de dono fechado, não vai para a sessão de ninguém', async () => {
+  const ABERTAS = [...SESSOES.slice(0, 1), { nome: 'actions-1', cwd: 'C:\\U\\Actions', status: 'idle', startedAt: 9 }]
+  for (const [ex, nota] of [
+    [{ projeto: '' }, /não diz de qual projeto é/],
+    [{ projeto: 'Lens' }, /o projeto Lens não tem pasta cadastrada/],
+    [{ projeto: 'station' }, /abra uma em C:\\U\\Station/]
+  ]) {
+    const o = oraculoFalso([execucao(ID, ex)])
+    const { carteiro, entregas } = montar(o, { sessoes: () => ABERTAS })
+    await carteiro.tocar('oraculo')
+    assert.deepEqual(entregas, [], `${ex.projeto || 'sem projeto'}: Omni e Actions abertos e nenhum recebe`)
+    assert.match(o.fila.get(ID).eventos.at(-1).nota, nota)
+  }
+})
+
+test('ponto do Actions sem projeto: é da pasta do Actions, a da mesa ou a de reserva', async () => {
+  const o = oraculoFalso([execucao(ID, { projeto: '', slug: 'card-novo' })])
+  const { carteiro, entregas } = montar(o, { sessoes: () => [...SESSOES, { nome: 'actions-1', cwd: 'C:\\U\\Actions', status: 'idle', startedAt: 9 }] })
   await carteiro.tocar('oraculo')
-  assert.deepEqual(entregas.map((e) => e.nome), ['omni-24'])
-  const semNinguem = oraculoFalso([execucao(ID, { projeto: '' })], { mesa: null })
-  await montar(semNinguem, { sessoes: () => [] }).carteiro.tocar('oraculo')
-  assert.match(semNinguem.fila.get(ID).eventos.at(-1).nota, /abra uma em C:\\U\\Reserva/)
+  assert.deepEqual(entregas.map((e) => e.nome), ['actions-1'])
+  const reserva = oraculoFalso([execucao(ID, { projeto: '', slug: 'card-novo' })], { mesa: null })
+  await montar(reserva).carteiro.tocar('oraculo')
+  assert.match(reserva.fila.get(ID).eventos.at(-1).nota, /abra uma em C:\\U\\Reserva/)
 })
 
 test('409 no assumir: nada é entregue, recibo recusado', async () => {
@@ -396,18 +410,6 @@ test('sessão que abre durante a espera faz varrer sem esperar o intervalo da fi
   assert.deepEqual(entregas.map((e) => e.nome), ['station-2'], 'entregou pelo gatilho da sessão, não pelo tique de 60 s')
 })
 
-test('sessão que desocupa também é gatilho: a espera no Omni acaba quando ela fica ociosa', async () => {
-  const o = oraculoFalso([daPonte({ projeto: '' })], { mesa: { raiz: 'C:\\U\\Actions', projetos: [] } })
-  const vivas = [{ nome: 'omni-24', cwd: 'C:\\U\\Omni', status: 'busy', startedAt: 5 }]
-  const { carteiro, entregas } = montar(o, { sessoes: () => vivas, intervaloMs: 60_000, intervaloSessoesMs: 10 })
-  carteiro.iniciar()
-  await new Promise((r) => setTimeout(r, 40))
-  assert.equal(entregas.length, 0, 'sessão ocupada no Omni não recebe execução')
-  vivas[0].status = 'idle'
-  await new Promise((r) => setTimeout(r, 80))
-  await carteiro.parar()
-  assert.deepEqual(entregas.map((e) => e.nome), ['omni-24'], 'desocupou: entregou sem esperar o tique da fila')
-})
 
 test('sem ninguém esperando, o olho nas sessões não fica ligado', async () => {
   const o = oraculoFalso([])
