@@ -533,6 +533,12 @@
         "O \"Omni Ilha.lnk\" da Inicializacao, que o dono poe a mao, e reapontado pelo instalar e pelo atualizar em vez de envelhecer apontando para uma versao que a poda apaga (a ilha parava de subir no logon e o conserto era a mao depois de cada troca); onde ele nao existe, nada e criado. O calculo da pasta de cada atalho, copiado em tres lugares, virou uma resposta so para quem cria e para quem confere.",
         "O observador nao anota mais atribuicao de variavel como se fosse execucao: trecho que SO atribui literal (texto entre aspas, numero ou outra variavel) e pulado, e so esse — $x = & comando e X=$(comando) continuam sendo comando."
       ]
+    },
+    {
+      "version": "0.38.3",
+      "changes": [
+        "Demanda do Actions so vai para a sessao aberta na pasta do projeto dela. Sem projeto, com projeto que o Actions nao conhece, ou com a sessao do dono fechada, ela espera na fila e diz por que: nao cai mais na sessao do Actions nem na do Omni. O pedido que a sessao recebe passou a mandar devolver o que nao for da pasta dela, sem repassar a outra sessao por mensagem."
+      ]
     }
   ]
 }
