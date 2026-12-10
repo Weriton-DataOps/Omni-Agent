@@ -314,17 +314,25 @@ test('instalar registra as tarefas dos agentes e o verificar confere', { skip: !
   assert.match(passo(sumiu.json, 'tarefas-agentes').detalhe, new RegExp(`${nome}: não existe`))
 })
 
-// claude falso com as listagens no formato do claude de verdade ("  > nome"), com um vizinho de isca.
+// claude falso com as listagens do claude de verdade: o JSON de --json e, sem ele, o desenho de lista
+// do terminal — cujo marcador muda com o shell (">" no PowerShell, "❯" no Git Bash). Vizinho de isca
+// em toda listagem, para ninguém acertar por sorte.
 const CLAUDE_FALSO = `import { appendFileSync } from 'node:fs'
 const args = process.argv.slice(2).join(' ')
 appendFileSync(new URL('./claude.log', import.meta.url), args + '\\n')
 const tem = process.env.FALSO_CLAUDE_TEM ?? ''
-if (args === 'plugin marketplace list') {
-  process.stdout.write('Configured marketplaces:\\n\\n  > outro-hub\\n    Source: Git (https://example.invalid/outro.git)\\n')
-  if (tem.includes('marketplace')) process.stdout.write('\\n  > omni-hub\\n    Source: Git (https://github.com/Weriton-DataOps/Omni-Agent.git)\\n')
-} else if (args === 'plugin list') {
-  process.stdout.write('Installed plugins:\\n\\n  > outro@outro-hub\\n    Version: 1.0.0\\n    Scope: user\\n')
-  if (tem.includes('plugin')) process.stdout.write('\\n  > omni@omni-hub\\n    Version: 0.32.0\\n    Scope: user\\n')
+const marca = process.env.FALSO_CLAUDE_MARCA ?? '>'
+const json = process.argv.includes('--json')
+const desenho = (titulo, itens, campo, segunda) => titulo + ':\\n\\n' + itens
+  .map((i) => '  ' + marca + ' ' + i[campo] + '\\n    ' + segunda + '\\n').join('\\n')
+if (args.startsWith('plugin marketplace list')) {
+  const itens = [{ name: 'outro-hub', source: 'git', url: 'https://example.invalid/outro.git' }]
+  if (tem.includes('marketplace')) itens.push({ name: 'omni-hub', source: 'git', url: 'https://github.com/Weriton-DataOps/Omni-Agent.git' })
+  process.stdout.write(json ? JSON.stringify(itens, null, 2) + '\\n' : desenho('Configured marketplaces', itens, 'name', 'Source: Git'))
+} else if (args.startsWith('plugin list')) {
+  const itens = [{ id: 'outro@outro-hub', version: '1.0.0', scope: 'user', enabled: true }]
+  if (tem.includes('plugin')) itens.push({ id: 'omni@omni-hub', version: '0.32.0', scope: 'user', enabled: true })
+  process.stdout.write(json ? JSON.stringify(itens, null, 2) + '\\n' : desenho('Installed plugins', itens, 'id', 'Scope: user'))
 } else if (process.env.FALSO_CLAUDE_SAIR) {
   process.exit(Number(process.env.FALSO_CLAUDE_SAIR))
 }
@@ -337,7 +345,8 @@ function claudeFalso(t) {
   return {
     claude: join(pasta, 'claude.cmd'),
     // só o que muda alguma coisa: as listagens são consulta
-    mudancas: () => (existsSync(arquivo) ? readFileSync(arquivo, 'utf8').split(/\r?\n/).filter((l) => l && !l.endsWith(' list')) : []),
+    chamadas: () => (existsSync(arquivo) ? readFileSync(arquivo, 'utf8').split(/\r?\n/).filter(Boolean) : []),
+    mudancas: () => (existsSync(arquivo) ? readFileSync(arquivo, 'utf8').split(/\r?\n/).filter((l) => l && !/ list( |$)/.test(l)) : []),
     zerar: () => rmSync(arquivo, { force: true })
   }
 }
@@ -359,6 +368,22 @@ test('plugin: adiciona o marketplace e instala, ou só atualiza o que já existe
     assert.equal(passo(r.json, 'plugin')?.ok, true, `passo plugin com "${tem}"`)
     assert.deepEqual(mudancas(), esperado, `com "${tem}" já presente`)
   }
+})
+
+// Armadilha 10: a listagem era lida pelo desenho do terminal ("  > nome"). Em sessão de agente o
+// prompt do Git Bash marca com "❯", nada casava, e o instalador tentava instalar o que já estava
+// instalado. Agora a resposta vem de --json, que não depende do shell de quem roda.
+test('plugin: a escolha vem do --json, não do desenho da lista (o ❯ do Git Bash)', { skip: !windows }, (t) => {
+  const { claude, chamadas, mudancas } = claudeFalso(t)
+  const r = instalar(t, ['instalar', '-Origem', origem.repo, '-Sha', origem.sha, ...COM_PLUGIN], {
+    env: { OMNI_INSTALAR_CLAUDE: claude, FALSO_CLAUDE_TEM: 'marketplace plugin', FALSO_CLAUDE_MARCA: '❯' }
+  })
+  assert.equal(r.status, 0, r.erro)
+  assert.equal(passo(r.json, 'plugin')?.ok, true, JSON.stringify(r.json))
+  assert.deepEqual(mudancas(), ['plugin marketplace update omni-hub', 'plugin update omni@omni-hub --scope user'],
+    'com o marketplace e o plugin já lá, é update dos dois — o marcador do prompt não entra na conta')
+  assert.deepEqual(chamadas().filter((l) => / list( |$)/.test(l)), ['plugin marketplace list --json', 'plugin list --json'],
+    'as duas listagens são pedidas em json')
 })
 
 test('plugin: install que falha para o script; claude ausente só avisa', { skip: !windows }, (t) => {
@@ -441,6 +466,37 @@ test('verificar confere release, casa, atalhos e tarefa da versão atual', { ski
   assert.equal(torto.status, 1, torto.erro)
   assert.equal(passo(torto.json, 'atalhos')?.ok, false)
   assert.match(passo(torto.json, 'atalhos').detalhe, /Omni Ilha/)
+})
+
+// A ilha também sobe no logon por um "Omni Ilha.lnk" na pasta de inicialização (posto à mão: o instalar
+// não o cria). A varredura precisa olhar para lá: era o único atalho que podia ficar na versão velha
+// para sempre, apontando para uma pasta que o instalar acaba apagando.
+test('verificar confere o Omni Ilha.lnk da inicialização, não só o do Desktop', { skip: !windows }, (t) => {
+  const { npm } = npmFalso(t)
+  const cintos = cintosFixos(t)
+  const env = { OMNI_INSTALAR_NPM: npm }
+  const r = instalar(t, ['instalar', '-Origem', origem.repo, '-Sha', origem.sha, ...SEM_ILHA_E_WHATSAPP, ...cintos], { env })
+  assert.equal(r.status, 0, r.erro)
+  const inicializar = cintos[5]
+  assert.deepEqual(readdirSync(inicializar), ['Omni WhatsApp.lnk'], 'o instalar não põe a ilha na inicialização')
+
+  // O atalho do logon da ilha, como o desta máquina: aponta para o iniciar.ps1 da versão atual.
+  const ilha = join(realpathSync.native(join(r.base, 'versoes', origem.sha)), 'apps', 'omni-ilha', 'iniciar.ps1')
+  const lnk = join(inicializar, 'Omni Ilha.lnk')
+  const criar = (alvo) => powershell(
+    `$l = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LNK); $l.TargetPath = (Join-Path $env:SystemRoot 'System32\\conhost.exe'); $l.Arguments = '--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"' + $env:ALVO + '\"'; $l.Save()`,
+    { LNK: lnk, ALVO: alvo })
+  criar(ilha)
+  const certo = instalar(t, ['verificar', ...cintos], { base: r.base, casa: r.casa, env })
+  assert.equal(passo(certo.json, 'atalhos')?.ok, true, JSON.stringify(passo(certo.json, 'atalhos')))
+  assert.match(passo(certo.json, 'atalhos').detalhe, /^3 na versão atual$/, 'os três atalhos entram na conta')
+
+  // Mesmo atalho apontando para uma versão que já foi: é falha, como no Desktop.
+  criar('C:\\outra\\apps\\omni-ilha\\iniciar.ps1')
+  const torto = instalar(t, ['verificar', ...cintos], { base: r.base, casa: r.casa, env })
+  assert.equal(torto.status, 1, torto.erro)
+  assert.equal(passo(torto.json, 'atalhos')?.ok, false, JSON.stringify(passo(torto.json, 'atalhos')))
+  assert.ok(passo(torto.json, 'atalhos').detalhe.includes(lnk), passo(torto.json, 'atalhos').detalhe)
 })
 
 test('verificar com atual.json apontando para um sha sem pasta sai 1', { skip: !windows }, (t) => {

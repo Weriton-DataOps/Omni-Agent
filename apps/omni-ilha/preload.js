@@ -18,7 +18,7 @@ contextBridge.exposeInMainWorld('ilha', {
     });
   },
   aoTecla:(cb) => { ipcRenderer.on('tecla', (_evento, tecla) => cb(String(tecla))); },
-  // o card Actions: abre o depósito (janela do Oráculo, pela casa) e pede o resumo; o do Oráculo abre o painel
+  // o card Actions: abre o depósito (janela do Oracle, pela casa) e pede o resumo; o do Oracle abre o painel
   abrirActions: () => ipcRenderer.send('abrir-actions'),
   abrirOraculo: () => ipcRenderer.send('abrir-oraculo'),
   abrirOvercore: () => ipcRenderer.send('abrir-overcore'),

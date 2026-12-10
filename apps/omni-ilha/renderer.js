@@ -547,8 +547,8 @@
     let r = null;
     try { r = await ponte.resumoActions(); } catch { /* fica o que estava */ }
     if (!r) return;
-    // F2 (plano 4b): o depósito é do Oráculo e chega pela casa. Sem Oráculo instalado o card apaga e não
-    // abre nada; com a casa ou o Oráculo fora, mostra o motivo no lugar das linhas.
+    // F2 (plano 4b): o depósito é do Oracle e chega pela casa. Sem Oracle instalado o card apaga e não
+    // abre nada; com a casa ou o Oracle fora, mostra o motivo no lugar das linhas.
     if (r.ausente || r.ok === false) {
       const assinatura = JSON.stringify(['fora', !!r.ausente, r.erro]);
       if (assinatura === assinaturaActions) return;
@@ -558,7 +558,7 @@
       cardActions.classList.toggle('ausente', !!r.ausente);
       actionsTotal.textContent = '–';
       actionsRotulo.textContent = r.ausente ? 'INSTALAR' : 'FORA DO AR';
-      actionsLinhas.replaceChildren(no('div', 'int-vazio', r.ausente ? 'Oráculo não instalado' : r.erro || 'Oráculo fora do ar'));
+      actionsLinhas.replaceChildren(no('div', 'int-vazio', r.ausente ? 'Oracle não instalado' : r.erro || 'Oracle fora do ar'));
       return;
     }
     cardActions.classList.remove('ausente');
@@ -605,7 +605,7 @@
     let r = null;
     try { r = await ponte.resumoOracle(); } catch { /* fica o que estava */ }
     if (!r) return;
-    // F2 (plano 4b): o resumo vem do Oráculo pela casa; sem ele instalado, o card apaga (ausente)
+    // F2 (plano 4b): o resumo vem do Oracle pela casa; sem ele instalado, o card apaga (ausente)
     const ausente = !!r.ausente;
     const ok = !ausente && r.ok === true;
     const projetos = ok && Array.isArray(r.projetos) ? r.projetos : [];
@@ -623,7 +623,7 @@
       linha.append(no('i', 'pt st-outro'), no('span', 'int-nome', p.nome), no('span', 'int-quando', quando(p.alteradoEm)));
       return linha;
     });
-    const vazio = ausente ? 'Oráculo não instalado' : !ok ? r.erro || 'Oráculo fora do ar' : 'nenhum projeto';
+    const vazio = ausente ? 'Oracle não instalado' : !ok ? r.erro || 'Oracle fora do ar' : 'nenhum projeto';
     $('oracle-linhas').replaceChildren(...(linhas.length ? linhas : [no('div', 'int-vazio', vazio)]));
   }
 
@@ -1210,8 +1210,8 @@
     });
   }
 
-  // o card Actions abre o depósito (a janela do Oráculo) e a ilha recolhe (sem reabrir debaixo do
-  // ponteiro); o cabeçalho do card do Oráculo (olho, nome, números; a máquina embaixo não) abre o painel
+  // o card Actions abre o depósito (a janela do Oracle) e a ilha recolhe (sem reabrir debaixo do
+  // ponteiro); o cabeçalho do card do Oracle (olho, nome, números; a máquina embaixo não) abre o painel
   // dele. Card apagado (agente não instalado) vira o INSTALAR (plano 5c): a ilha recolhe para a escolha da
   // pasta não nascer embaixo dela, o rótulo mostra o andamento e a falha vai para a linha do card. O próximo
   // resumo depois da instalação acende o card sozinho (a casa reinicia e passa a ver o agente).

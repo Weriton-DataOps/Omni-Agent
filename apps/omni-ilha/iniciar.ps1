@@ -11,6 +11,8 @@ $electron = Join-Path $pacote 'dist\electron.exe'
 # No Node 24 o postinstall do electron 33 (extract-zip) morre calado no meio da extracao: o zip ja foi
 # baixado e conferido no cache, mas a dist fica so com o LICENSES. Aqui a extracao termina pelo tar.exe
 # do Windows, igual ao install.js do pacote (dist + path.txt).
+# O tar.exe vai pelo caminho absoluto do System32: o do Git (MSYS) nao abre zip e, em sessao de agente,
+# costuma vir antes no PATH - era "falha ao extrair" com o zip inteiro no cache.
 function Completar-Electron {
   $manifesto = Join-Path $pacote 'package.json'
   if (-not (Test-Path -LiteralPath $manifesto)) {
@@ -23,7 +25,7 @@ function Completar-Electron {
   if (-not $zip) { throw "Electron $versao sem binario e sem $nome no cache: rode 'npm ci' de novo em $PSScriptRoot" }
   $dist = Join-Path $pacote 'dist'
   New-Item -ItemType Directory -Force -Path $dist | Out-Null
-  & tar.exe -xf $zip.FullName -C $dist
+  & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $zip.FullName -C $dist
   if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $electron)) { throw "falha ao extrair $nome em $dist" }
   [IO.File]::WriteAllText((Join-Path $pacote 'path.txt'), 'electron.exe')
 }

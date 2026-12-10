@@ -295,8 +295,13 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .int-cab > span { font-size: 11px; color: var(--dim-2); }
 .int-cab .abre { margin-left: auto; color: var(--dim-3); font-size: 12px; transition: color .12s, translate .12s; }
 .card-actions:hover .abre { color: var(--ink); translate: 1px -1px; }
-/* F2 (plano 4b): agente não instalado apaga o card; no plano 5c o clique nele instala (a seta some: não abre janela) */
-.card.ausente { opacity: .5; }
+/* F2 (plano 4b): agente não instalado esmaece o ícone e o olho; no plano 5c o clique no card instala (a seta some:
+   não abre janela). Nunca o card inteiro: a 50% sobre o poço preto ele vira um buraco escuro, e no do Oracle leva
+   junto a máquina (disco, CPU, RAM), que é do Omni (09/12). O "NÃO INSTALADO" sai: cobria o INSTALAR ao lado */
+.card.ausente .lugar-icone, .card.ausente .or-palco { opacity: .5; }
+.card.ausente #actions-rotulo, .card.ausente #oracle-rotulo { color: var(--azul); }
+.card.ausente .int-vazio { color: var(--dim); }
+.card-oracle.ausente #oracle-estado { display: none; }
 .card-actions.ausente .abre { visibility: hidden; }
 .card-oracle .or-cab { cursor: pointer; }
 .int-saldo { display: flex; align-items: baseline; gap: 5px; margin-top: 4px; }

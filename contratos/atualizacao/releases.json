@@ -507,6 +507,15 @@
         "O chamar e o carteiro conferem o papel contra a lista efetiva escopos ?? [escopo], e a recusa diz os papeis aceitos pela rota.",
         "O token ponte nasce junto com o tela e o visita: PAPEIS ganha ponte, garantirTokensDoAgente devolve o sha256 dele e o instalar --stdin o repassa, de modo que api/<agente>/ponte fique no cofre, autorizado so ao omni e sem o valor sair em texto. E o que a virada E3 do Oraculo esperava."
       ]
+    },
+    {
+      "version": "0.38.0",
+      "changes": [
+        "A casa ganha chave: uma chave explicita e reversivel, por maquina, no nucleo.db. Nasce desligada (linha ausente e desligada) e muda so por comando: `nucleo chaves` lista o catalogo, `nucleo chave --nome <chave>` le e --ligar/--desligar muda, com cada mudanca registrada no _diario por gatilho.",
+        "Com a chave ponte-vigia ligada, o supervisor pede o token api/oraculo/ponte ao cofre a cada subida (uma linha em usos por subida) e passa PONTE_VIGIA=ligar e ORACULO_TOKEN so ao filho do agente oraculo, antes do OMNI_API no env. Token ausente, torto ou cofre fechado: o agente sobe sem vigia, a degradacao fica em servir.ponte-vigia e o servir nao cai. O valor nunca vai ao log.",
+        "O instalador escolhe o mercado e o plugin pelo --json das listagens do claude, nao pelo desenho da lista (o marcador muda com o shell, e no Git Bash ele reinstalava o que ja estava instalado), e JSON que nao parseia e falha do passo; o iniciar.ps1 da ilha extrai o Electron com o tar.exe do System32 pelo caminho absoluto, porque o do MSYS nao abre zip; e o verificar confere tambem o Omni Ilha.lnk da inicializacao, o unico atalho que podia envelhecer calado.",
+        "Na ilha, o card do agente ausente esmaece so o icone e o olho: a maquina (disco, CPU e RAM, que sao do Omni) e o convite a instalar continuam legiveis. E nos textos visiveis o nome do agente e Oracle, tirado do catalogo da ilha e nao do painel do manifesto dele; os nomes tecnicos seguem oraculo."
+      ]
     }
   ]
 }

@@ -94,6 +94,21 @@ CREATE TABLE instalacoes (
   ${VIVO}
 );
 ${gatilhosDeDiario('instalacoes')}`
+  },
+  {
+    versao: 2,
+    nome: 'chaves da casa por maquina',
+    // Interruptor explícito da casa (0.38.0): nasce desligado (linha ausente = desligada) e só muda por
+    // comando do dono. É por máquina, como a instalação: ligar aqui não liga no PC do lado.
+    sql: `CREATE TABLE chaves (
+  id TEXT PRIMARY KEY CHECK (id = maquina || '/' || chave),
+  maquina TEXT NOT NULL CHECK (${maquinaValida('maquina')}),
+  chave TEXT NOT NULL CHECK (${slug('chave')}),
+  ligada INTEGER NOT NULL CHECK (ligada IN (0, 1)),
+  desde TEXT NOT NULL,
+  ${VIVO}
+);
+${gatilhosDeDiario('chaves')}`
   }
 ]
 

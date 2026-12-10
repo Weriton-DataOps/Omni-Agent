@@ -15,10 +15,12 @@ const PRELOAD = join(RAIZ, 'interface', 'actions', 'actions-preload.js')
 const existe = (lista) => (caminho) => lista.includes(caminho)
 const ORACULO = { agente: 'oraculo', versao: '0.3.0', raiz: RAIZ, modulo: 'interface/index.html', preload: 'interface/actions/actions-preload.js', painel: 'Oráculo', divergente: false, estado: 'no-ar' }
 
+// O `painel` do manifesto segue acentuado (é arquivo do repo do Oracle): o rótulo visível sai do
+// catálogo da ilha. Quem prova a regra é o ilha-nome-oracle.test.mjs.
 test('o oraculo instalado monta com caminhos absolutos dentro da raiz', () => {
-  assert.deepEqual(CONHECIDOS, [{ agente: 'oraculo', nome: 'Oráculo' }])
+  assert.deepEqual(CONHECIDOS, [{ agente: 'oraculo', nome: 'Oracle' }])
   assert.deepEqual(montarAgentes([ORACULO], { existe: existe([MODULO, PRELOAD]) }), [{
-    agente: 'oraculo', nome: 'Oráculo', versao: '0.3.0', estado: 'no-ar', instalado: true,
+    agente: 'oraculo', nome: 'Oracle', versao: '0.3.0', estado: 'no-ar', instalado: true,
     modulo: MODULO, preload: PRELOAD, pasta: join(RAIZ, 'interface')
   }])
 })
@@ -43,10 +45,10 @@ test('conhecido ausente vira card de instalar; o que escapa da raiz, some ou div
     { ...ORACULO, modulo: 42 }
   ]
   for (const caso of casos) {
-    assert.deepEqual(montarAgentes([caso], { existe: existe([MODULO, PRELOAD]) }), [{ agente: 'oraculo', nome: 'Oráculo', instalado: false }], JSON.stringify(caso))
+    assert.deepEqual(montarAgentes([caso], { existe: existe([MODULO, PRELOAD]) }), [{ agente: 'oraculo', nome: 'Oracle', instalado: false }], JSON.stringify(caso))
   }
-  assert.deepEqual(montarAgentes([], { existe: existe([]) }), [{ agente: 'oraculo', nome: 'Oráculo', instalado: false }])
-  assert.deepEqual(montarAgentes(null, { existe: existe([]) }), [{ agente: 'oraculo', nome: 'Oráculo', instalado: false }])
+  assert.deepEqual(montarAgentes([], { existe: existe([]) }), [{ agente: 'oraculo', nome: 'Oracle', instalado: false }])
+  assert.deepEqual(montarAgentes(null, { existe: existe([]) }), [{ agente: 'oraculo', nome: 'Oracle', instalado: false }])
 })
 
 test('podeNavegar: só file: dentro da pasta da interface', () => {
@@ -70,5 +72,5 @@ test('podeNavegar: só file: dentro da pasta da interface', () => {
 })
 
 test('outro drive não passa nem quando o arquivo existe', () => {
-  assert.deepEqual(montarAgentes([{ ...ORACULO, modulo: 'D:\\interface\\index.html' }], { existe: () => true }), [{ agente: 'oraculo', nome: 'Oráculo', instalado: false }])
+  assert.deepEqual(montarAgentes([{ ...ORACULO, modulo: 'D:\\interface\\index.html' }], { existe: () => true }), [{ agente: 'oraculo', nome: 'Oracle', instalado: false }])
 })

@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
 import { comBancoDaCasa, registrarDegradacao } from './casa/banco.mjs'
+import { definirChave, lerChave, listarChaves } from './casa/loja-chaves.mjs'
 import {
   NucleoError, lerManifesto, listarInstalados, listarMaquinas, registrarAgente, registrarMaquina, retirarAgente, validarManifesto
 } from './casa/loja-nucleo.mjs'
@@ -20,7 +21,9 @@ const USO = `uso: node runtime/nucleo.mjs <comando> [opções]
   retirar --agente <nome>   (desinstalação nesta máquina)
   listar [--maquina <m>]   (agentes instalados; padrão: esta máquina)
   maquinas
-  maquina   (registra esta máquina)`
+  maquina   (registra esta máquina)
+  chaves   (as chaves da casa nesta máquina, com o estado)
+  chave --nome <chave> [--ligar | --desligar]   (sem --ligar/--desligar, só lê)`
 class UsoError extends Error {}
 
 export function casaDoNucleo(env = process.env) {
@@ -65,6 +68,14 @@ export async function rodarNucleo(argv, { saida = process.stdout, erro = process
       }
       case 'maquinas': { lerOpcoes(resto, {}); escrever(comNucleo((db) => listarMaquinas(db))); return 0 }
       case 'maquina': { lerOpcoes(resto, {}); escrever({ ok: true, ...comNucleo((db) => registrarMaquina(db)) }); return 0 }
+      case 'chaves': { lerOpcoes(resto, {}); escrever(comNucleo((db) => listarChaves(db))); return 0 }
+      // A chave da casa é do dono: quem a usa só lê. Sem --ligar nem --desligar, este comando é leitura.
+      case 'chave': {
+        const o = lerOpcoes(resto, { nome: { type: 'string' }, ligar: { type: 'boolean' }, desligar: { type: 'boolean' } }, ['nome'])
+        if (o.ligar === true && o.desligar === true) throw new UsoError('--ligar e --desligar não cabem juntos')
+        const so_ler = o.ligar !== true && o.desligar !== true
+        escrever({ ok: true, ...comNucleo((db) => (so_ler ? lerChave(db, o.nome) : definirChave(db, o.nome, o.ligar === true))) }); return 0
+      }
       default: throw new UsoError(comando === undefined ? 'falta o comando' : 'comando desconhecido')
     }
   } catch (falha) {

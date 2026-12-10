@@ -11,7 +11,11 @@ const { fileURLToPath } = require('url');
 
 const { NOME } = require('./agente-api.js');
 
-const CONHECIDOS = [{ agente: 'oraculo', nome: 'Oráculo' }];
+// O rótulo visível do agente conhecido é da ilha, não do manifesto dele: o "painel" do agente.json do
+// Oracle ainda vem com a grafia antiga (a acentuada), e o nome é Oracle (correção do Weriton, 09/12).
+// O id técnico, `oraculo`, fica em tudo — pasta, rota, banco e token.
+const CONHECIDOS = [{ agente: 'oraculo', nome: 'Oracle' }];
+const nomeConhecido = (agente) => CONHECIDOS.find((c) => c.agente === agente)?.nome ?? null;
 
 // `alvo` fica dentro de `base` (e não é a própria base).
 function dentro(base, alvo) {
@@ -38,7 +42,7 @@ function montarUm(i, existe) {
   }
   return {
     agente: i.agente,
-    nome: typeof i.painel === 'string' && i.painel ? i.painel : i.agente,
+    nome: nomeConhecido(i.agente) ?? (typeof i.painel === 'string' && i.painel ? i.painel : i.agente),
     versao: i.versao ?? null,
     estado: i.estado ?? null,
     instalado: true,
