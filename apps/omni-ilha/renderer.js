@@ -531,10 +531,14 @@
   // ── card Actions ──────────────────────────────────────────────────────────────────────────────────
   const actionsTotal = document.getElementById('actions-total');
   const actionsRotulo = document.getElementById('actions-rotulo');
+  const actionsAcumulado = document.getElementById('actions-acumulado');
+  const actionsDetalhe = document.getElementById('actions-detalhe');
   const actionsLinhas = document.getElementById('actions-linhas');
   let assinaturaActions = '';
   let pendentesActions = 0;
-  const ROTULO_PEDIDO = { veredito: 'veredito', teste: 'olhar', entrega: 'venceu', 'item-proposto': 'item', conserto: 'conserto' };
+  // as contas e os rótulos das linhas são do actions-card.js (módulo puro, coberto pela suíte); aqui só se
+  // desenha o que ele decide — inclusive o estado da execução da caixa do Rick, que o rótulo do tipo não sabe.
+  const { vistaDeDecisao } = window.actionsCard;
   // a olhada de novidade: com a ilha aberta, a cara vira para o card e volta. Fechada, nada sinaliza
   // (pedido dele, 21/10). Não compete com o cursor dentro da forma (lá quem manda é o ponteiro).
   function novidadeActions() {
@@ -558,6 +562,8 @@
       cardActions.classList.toggle('ausente', !!r.ausente);
       actionsTotal.textContent = '–';
       actionsRotulo.textContent = r.ausente ? 'INSTALAR' : 'FORA DO AR';
+      actionsAcumulado.textContent = '';
+      actionsDetalhe.textContent = '';
       actionsLinhas.replaceChildren(no('div', 'int-vazio', r.ausente ? 'Oracle não instalado' : r.erro || 'Oracle fora do ar'));
       return;
     }
@@ -565,7 +571,7 @@
     // a cada 2 s chega o mesmo resumo: só refaz as linhas quando algo mudou (nem o "há 3 min" muda tão rápido)
     const praVoce = Number(r.praVoce) || 0;
     const recentes = Array.isArray(r.recentes) ? r.recentes : [];
-    const assinatura = JSON.stringify([r.total, praVoce, r.pedidos, recentes.map((p) => [p.titulo, p.status, quando(p.alteradoEm), Date.now() - p.alteradoEm < 3600e3])]);
+    const assinatura = JSON.stringify([r.total, praVoce, r.hoje, r.acumulado, r.fora, r.pedidos, recentes.map((p) => [p.titulo, p.status, quando(p.alteradoEm), Date.now() - p.alteradoEm < 3600e3])]);
     if (assinatura === assinaturaActions) return;
     assinaturaActions = assinatura;
     // decisão pendente acende o card e a cara dá uma olhada de novidade; nada pendente, o card é o depósito
@@ -573,12 +579,19 @@
     pendentesActions = praVoce;
     cardActions.classList.toggle('pede', praVoce > 0);
     if (praVoce > 0) {
-      actionsTotal.textContent = String(praVoce);
-      actionsRotulo.textContent = 'PRA VOCÊ';
-      const linhas = (r.pedidos || []).map((p) => {
+      // o número grande é o que mexeu hoje; o acumulado da fila de decisão fica pequeno ao lado, e o que não
+      // cabe nas 5 linhas vira o "+N no painel" na ponta do saldo (lote 5 do Oracle, 10/12)
+      const vista = vistaDeDecisao(r);
+      actionsTotal.textContent = vista.numero;
+      actionsRotulo.textContent = vista.rotulo;
+      actionsAcumulado.textContent = vista.acumulado;
+      actionsDetalhe.textContent = vista.mais;
+      const linhas = vista.linhas.map((l) => {
         const linha = no('div', 'int-linha');
-        linha.append(no('i', 'pt st-espera pulsa'), no('span', 'int-nome', p.titulo), no('span', 'int-quando', ROTULO_PEDIDO[p.tipo] || ''));
-        linha.lastChild.title = p.texto;
+        const pt = no('i', `pt ${l.tom}`);
+        if (l.pulsa) pt.classList.add('pulsa');
+        linha.append(pt, no('span', 'int-nome', l.nome), no('span', 'int-quando', l.rotulo));
+        linha.title = l.texto;
         return linha;
       });
       actionsLinhas.replaceChildren(...linhas);
@@ -586,6 +599,8 @@
     }
     actionsTotal.textContent = String(r.total);
     actionsRotulo.textContent = r.total === 1 ? 'PONTO' : 'PONTOS';
+    actionsAcumulado.textContent = '';
+    actionsDetalhe.textContent = '';
     const linhas = recentes.map((p, i) => {
       const linha = no('div', 'int-linha');
       const pt = no('i', `pt ${classeStatus(p.status)}`);
