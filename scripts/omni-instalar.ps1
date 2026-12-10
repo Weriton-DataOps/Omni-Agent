@@ -387,9 +387,15 @@ function Achar-Claude {
   return $null
 }
 
-# As listagens do claude marcam cada item com "  > nome"; a linha inteira precisa ser o nome.
-function Listagem-Tem($r, [string]$nome) {
-  foreach ($linha in @($r.saida)) { if ($linha -match ('^\s*>\s*' + [regex]::Escape($nome) + '\s*$')) { return $true } }
+# As listagens do claude vão em JSON com --json: lista de objetos, mercado por "name" e plugin por "id".
+# O desenho de lista do terminal não serve de resposta — o marcador muda com o shell de quem roda (">" no
+# PowerShell, "❯" no Git Bash de uma sessão de agente), e lê-lo já fez o instalador tentar instalar o que
+# estava instalado. JSON que não parseia é falha do passo, não desculpa para instalar por cima.
+function Listagem-Tem($r, [string]$campo, [string]$nome) {
+  $texto = (@($r.saida) -join "`n").Trim()
+  if (-not $texto) { return $false }
+  try { $itens = ConvertFrom-Json $texto } catch { Falhar 'plugin' 'a listagem do claude não veio em JSON' }
+  foreach ($item in @($itens)) { if ($item.$campo -eq $nome) { return $true } }
   return $false
 }
 
@@ -406,11 +412,11 @@ function Rodar-Claude([string]$claude, [string[]]$argumentos) {
 function Instalar-Plugin {
   $claude = Achar-Claude
   if (-not $claude) { Passo 'plugin' $false 'claude não encontrado: instale o Claude Code e rode de novo'; return }
-  $mercados = Rodar-Claude $claude @('plugin', 'marketplace', 'list')
-  if (Listagem-Tem $mercados 'omni-hub') { Rodar-Claude $claude @('plugin', 'marketplace', 'update', 'omni-hub') | Out-Null }
+  $mercados = Rodar-Claude $claude @('plugin', 'marketplace', 'list', '--json')
+  if (Listagem-Tem $mercados 'name' 'omni-hub') { Rodar-Claude $claude @('plugin', 'marketplace', 'update', 'omni-hub') | Out-Null }
   else { Rodar-Claude $claude @('plugin', 'marketplace', 'add', 'https://github.com/Weriton-DataOps/Omni-Agent.git') | Out-Null }
-  $plugins = Rodar-Claude $claude @('plugin', 'list')
-  if (Listagem-Tem $plugins 'omni@omni-hub') {
+  $plugins = Rodar-Claude $claude @('plugin', 'list', '--json')
+  if (Listagem-Tem $plugins 'id' 'omni@omni-hub') {
     Rodar-Claude $claude @('plugin', 'update', 'omni@omni-hub', '--scope', 'user') | Out-Null
     Passo 'plugin' $true 'omni@omni-hub atualizado'
   } else {
@@ -569,11 +575,14 @@ function Verificar-Casa([string]$raiz) {
 }
 
 # Cada atalho que existe precisa chamar o iniciar.ps1 da versão atual; pasta sem atalho não reprova.
+# A pasta de inicialização entra na varredura da ilha também: quem quer a ilha no logon põe um
+# "Omni Ilha.lnk" lá (o instalar não cria esse), e era o único atalho que podia envelhecer calado,
+# apontando para uma versão que a limpeza do instalar apaga.
 function Verificar-Atalhos([string]$raiz) {
   $pastasIlha = if ($PastaAtalhos) { @($PastaAtalhos) } else { @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs')) }
   $inicializar = if ($PastaInicializar) { $PastaInicializar } else { [Environment]::GetFolderPath('Startup') }
   $esperados = @()
-  foreach ($pasta in $pastasIlha) { $esperados += , @((Join-Path $pasta 'Omni Ilha.lnk'), (Join-Path $raiz 'apps\omni-ilha\iniciar.ps1')) }
+  foreach ($pasta in @($pastasIlha) + @($inicializar)) { $esperados += , @((Join-Path $pasta 'Omni Ilha.lnk'), (Join-Path $raiz 'apps\omni-ilha\iniciar.ps1')) }
   $esperados += , @((Join-Path $inicializar 'Omni WhatsApp.lnk'), (Join-Path $raiz 'servicos\whatsapp\omni\iniciar.ps1'))
   $shell = New-Object -ComObject WScript.Shell
   $vistos = 0; $tortos = @()
