@@ -6,6 +6,9 @@
 //   conserta configuração, e a ilha mostra o erro;
 // - qualquer outra queda volta com espera dobrada até o teto; quem ficou de pé o bastante zera a conta;
 // - parar fecha o stdin (o pedido de parada do contrato) e só mata quem passar do prazo.
+// A opção `ambiente` dá, por agente, um punhado de variáveis a mais no env do filho (0.38.0: a vigia
+// da ponte do Oracle). É pedida em cada subida, nunca pode trocar a API do Omni e, se falhar, o agente
+// sobe sem ela: a casa não cai por causa de um extra.
 import { spawn } from 'node:child_process'
 
 export const ESTADOS = Object.freeze(['subindo', 'no-ar', 'esperando', 'recusado', 'manifesto-divergente', 'parando', 'parado'])
@@ -27,7 +30,7 @@ export function partirComando(comando, execPath = process.execPath) {
 const curto = (texto) => String(texto ?? '').replace(/\s+/g, ' ').trim().slice(0, LIMITE_ERRO)
 
 export function criarSupervisor({
-  agentes, omniApi, env = process.env, iniciar = spawn, log = () => {}, aoMudar = null,
+  agentes, omniApi, env = process.env, iniciar = spawn, log = () => {}, aoMudar = null, ambiente = () => ({}),
   baseMs = 1_000, tetoMs = 60_000, estavelMs = 60_000, subidaMs = 15_000, paradaMs = 5_000, relogio = Date.now
 }) {
   // Quem precisa do mapa de portas (o servir.json) ouve aqui: entrou no ar ou saiu dele.
@@ -62,11 +65,20 @@ export function criarSupervisor({
       recusar(v, 'comando vazio no manifesto')
       return
     }
+    // O extra é pedido a cada subida (o segredo de ontem pode não valer hoje) e quem o entrega não
+    // pode derrubar o agente: falhou, sobe sem ele. Vem antes da API no env de propósito: ninguém
+    // troca o OMNI_API nem o token do Omni por este caminho.
+    let extra = {}
+    try {
+      extra = ambiente(v.agente) ?? {}
+    } catch (erro) {
+      log(`${v.agente}: ambiente extra: ${curto(erro?.message ?? erro)}`)
+    }
     let filho
     try {
       filho = iniciar(comando.programa, [...comando.argumentos, 'servir', '--porta', '0'], {
         cwd: v.raiz,
-        env: { ...env, OMNI_API: omniApi.url, OMNI_API_TOKEN: omniApi.token },
+        env: { ...env, ...extra, OMNI_API: omniApi.url, OMNI_API_TOKEN: omniApi.token },
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true
       })

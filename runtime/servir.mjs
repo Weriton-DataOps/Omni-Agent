@@ -17,6 +17,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
+import { criarAmbienteDoAgente } from './casa/ambiente-agente.mjs'
 import { TOKEN, criarApiOmni } from './casa/api-omni.mjs'
 import { comBancoDaCasa, registrarDegradacao } from './casa/banco.mjs'
 import { criarCarteiro, temFila } from './casa/carteiro.mjs'
@@ -24,6 +25,7 @@ import { criarChamador } from './casa/chamar-agente.mjs'
 import { tokenDoAgente } from './casa/credenciais-agente.mjs'
 import { criarPonteDpapi } from './casa/dpapi.mjs'
 import { entregar } from './casa/entregar-sessao.mjs'
+import { lerChave } from './casa/loja-chaves.mjs'
 import { marcarDespacho } from './casa/loja-despachos.mjs'
 import { listarInterfaces, listarServidores } from './casa/loja-nucleo.mjs'
 import { processoVivo, sessoesVivas } from './casa/sessoes-vivas.mjs'
@@ -69,15 +71,22 @@ const MAOS = fileURLToPath(new URL('./maos-actions.mjs', import.meta.url))
 const ID_ARQUIVO = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 
 // Cada token sai do cofre uma vez por agente e papel e fica na memória do servir; falha não fica.
-function criarTokens(casa, env, ponte) {
+// A ponte do DPAPI abre uma vez por processo; cada pedido daqui vira uma linha em `usos`, com o motivo
+// de quem pediu. Só memória: o valor nunca vai a arquivo nem a log.
+function criarCofreDeTokens(casa, env, ponte) {
   let aberta = ponte ?? null
+  return (agente, papel, motivo) => {
+    aberta ??= criarPonteDpapi()
+    return comBancoDaCasa(casa, 'cofre', (db) => tokenDoAgente(db, aberta, agente, papel, motivo), env)
+  }
+}
+
+// O chamar guarda o token por agente e papel: uma abertura por processo do servir.
+function criarTokens(cofre) {
   const guardados = new Map()
   return (agente, papel) => {
     const chave = `${agente}/${papel}`
-    if (!guardados.has(chave)) {
-      aberta ??= criarPonteDpapi()
-      guardados.set(chave, comBancoDaCasa(casa, 'cofre', (db) => tokenDoAgente(db, aberta, agente, papel, `chamar do servir (${papel})`), env))
-    }
+    if (!guardados.has(chave)) guardados.set(chave, cofre(agente, papel, `chamar do servir (${papel})`))
     return guardados.get(chave)
   }
 }
@@ -155,9 +164,10 @@ export async function rodarServir(argv, {
   const tokenAgentes = randomBytes(32).toString('base64url')
   const rotas = new Map(agentes.map((a) => [a.agente, a.rotas ?? []]))
   const noAr = () => (supervisor?.estado() ?? []).filter((e) => e.estado === 'no-ar' && Number.isInteger(e.porta))
+  const cofre = criarCofreDeTokens(casa, env, ponte)
   const chamar = criarChamador({
     servidores: () => noAr().map((e) => ({ agente: e.agente, porta: e.porta, rotas: rotas.get(e.agente) ?? [] })),
-    token: criarTokens(casa, env, ponte)
+    token: criarTokens(cofre)
   })
   const servidor = criarApiOmni({
     casa, token, tokenAgentes, versao: versaoDoOmni(), agentes: () => supervisor?.estado() ?? [], env, chamar,
@@ -207,7 +217,16 @@ export async function rodarServir(argv, {
     for (const agente of carteiro.agentes()) carteiro.tocar(agente)
   }
 
-  supervisor = criarSupervisor({ agentes, omniApi: { url: `http://127.0.0.1:${real}/v1`, token: tokenAgentes }, env, log, aoMudar })
+  // A vigia da ponte (0.38.0) é a chave `ponte-vigia` da casa: desligada, nada muda; ligada, só o filho
+  // do oraculo recebe PONTE_VIGIA e o token do escopo ponte. Chave ilegível ou cofre fechado vira
+  // degradação e o agente sobe sem vigia — a ponte nunca derruba o servir.
+  const ambiente = criarAmbienteDoAgente({
+    chaveLigada: (chave) => comBancoDaCasa(casa, 'nucleo', (db) => lerChave(db, chave).ligada, env),
+    token: (agente, papel) => cofre(agente, papel, 'vigia da ponte no servir'),
+    log,
+    degradar: (operacao, falha) => registrarDegradacao(casa, operacao, falha, env)
+  })
+  supervisor = criarSupervisor({ agentes, omniApi: { url: `http://127.0.0.1:${real}/v1`, token: tokenAgentes }, env, log, aoMudar, ambiente })
   publicar()
   linha({ ok: true, porta: real })
   log(`API no ar em 127.0.0.1:${real}; ${agentes.length} agente(s) para supervisionar${seco ? '; carteiro seco' : ''}`)

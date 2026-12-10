@@ -35,7 +35,8 @@ const minimo = (versao = '0.1.0') => ({ agente: 'exemplo', versao, banco: null, 
 const bancoDoNucleo = (casa) => join(casa, 'casa', 'nucleo.db')
 
 test('uso errado sai com 2, mostra o uso e nunca ecoa o argumento', async () => comCasa(async (casa, env) => {
-  for (const argv of [[], ['sumir'], ['registrar'], ['verificar', '--raiz', ''], ['retirar'], ['listar', '--segredo=valor-que-nao-volta'], ['listar', 'solto']]) {
+  for (const argv of [[], ['sumir'], ['registrar'], ['verificar', '--raiz', ''], ['retirar'], ['listar', '--segredo=valor-que-nao-volta'], ['listar', 'solto'],
+    ['chave'], ['chave', '--nome', ''], ['chave', '--nome', 'ponte-vigia', '--ligar', '--desligar'], ['chaves', '--nome', 'ponte-vigia']]) {
     const r = await rodar(env, argv)
     assert.equal(r.codigo, 2, JSON.stringify(argv))
     assert.match(r.erro.texto, /uso: node runtime\/nucleo\.mjs/)
@@ -117,6 +118,42 @@ test('maquina registra esta máquina e só muda na primeira vez', async () => co
   assert.equal(primeira.codigo, 0)
   assert.deepEqual(ultimaLinha(primeira.saida), { ok: true, maquina: MAQUINA, mudou: true })
   assert.deepEqual(ultimaLinha((await rodar(env, ['maquina'])).saida), { ok: true, maquina: MAQUINA, mudou: false })
+}))
+
+// A chave da casa (0.38.0): nasce desligada, liga e desliga por comando, e a leitura diz o estado.
+test('chaves lista e chave liga, lê e desliga, sempre nesta máquina', async () => comCasa(async (casa, env) => {
+  const lista = await rodar(env, ['chaves'])
+  assert.equal(lista.codigo, 0, lista.erro.texto)
+  const chaves = ultimaLinha(lista.saida)
+  assert.deepEqual(chaves.map((c) => [c.chave, c.ligada, c.desde]), [['ponte-vigia', false, null]])
+  assert.match(chaves[0].descricao, /PONTE_VIGIA/)
+
+  const lida = await rodar(env, ['chave', '--nome', 'ponte-vigia'])
+  assert.equal(lida.codigo, 0, lida.erro.texto)
+  assert.deepEqual(ultimaLinha(lida.saida), { ok: true, chave: 'ponte-vigia', ligada: false, desde: null, descricao: chaves[0].descricao })
+
+  const ligou = await rodar(env, ['chave', '--nome', 'ponte-vigia', '--ligar'])
+  assert.equal(ligou.codigo, 0, ligou.erro.texto)
+  assert.deepEqual(ultimaLinha(ligou.saida), { ok: true, chave: 'ponte-vigia', ligada: true, mudou: true })
+  const depois = ultimaLinha((await rodar(env, ['chave', '--nome', 'ponte-vigia'])).saida)
+  assert.equal(depois.ligada, true)
+  assert.match(depois.desde, /^\d{4}-\d\d-\d\dT/)
+  assert.deepEqual(ultimaLinha((await rodar(env, ['chave', '--nome', 'ponte-vigia', '--ligar'])).saida), { ok: true, chave: 'ponte-vigia', ligada: true, mudou: false })
+
+  const desligou = await rodar(env, ['chave', '--nome', 'ponte-vigia', '--desligar'])
+  assert.deepEqual(ultimaLinha(desligou.saida), { ok: true, chave: 'ponte-vigia', ligada: false, mudou: true })
+  assert.equal(ultimaLinha((await rodar(env, ['chaves'])).saida)[0].ligada, false)
+  assert.match((await rodar(env, ['chave', '--nome', 'ponte-vigia', '--ligar', '--desligar'])).erro.texto, /uso: node runtime\/nucleo\.mjs/)
+}))
+
+test('chave desconhecida é recusa do núcleo, com o uso mostrando os comandos da chave', async () => comCasa(async (casa, env) => {
+  const r = await rodar(env, ['chave', '--nome', 'vigia-de-outra-coisa', '--ligar'])
+  assert.equal(r.codigo, 3)
+  assert.equal(ultimaLinha(r.saida).codigo, 'chave-desconhecida')
+  assert.equal(ultimaLinha(r.saida).ok, false)
+  const uso = (await rodar(env, ['sumir'])).erro.texto
+  assert.match(uso, /chaves/)
+  assert.match(uso, /chave --nome <chave> \[--ligar \| --desligar\]/)
 }))
 
 test('falha inesperada sai com 1 e fica anotada nas degradações', async () => comCasa(async (casa, env) => {

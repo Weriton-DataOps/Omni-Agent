@@ -1,7 +1,8 @@
 // Agente de mentira para os testes do supervisor e do servir. O comportamento vem de AGENTE_FALSO_MODO:
 //   no-ar (padrão) escuta de verdade, anuncia a porta e só sai quando o stdin fecha;
 //   uso sai 2; recusa anuncia {"recusa":true} e sai 1; cai sai 1 sem anunciar; mudo nunca anuncia.
-// AGENTE_FALSO_REGISTRO recebe uma linha por subida (argumentos, OMNI_API, se veio token e a pasta).
+// AGENTE_FALSO_REGISTRO recebe uma linha por subida (argumentos, OMNI_API, se veio token, a pasta e o
+// que a vigia da ponte traria: PONTE_VIGIA e o sha256 do ORACULO_TOKEN, nunca o valor).
 // AGENTE_FALSO_CAMPAINHA: antes de anunciar, toca POST {OMNI_API}/despachos com essa execução.
 // actions: um Oráculo de mentira com a fila do Actions em memória. Antes de anunciar, prova o que o
 // token recebido do Omni alcança (saúde e chamar); cada pedido HTTP vira uma linha em
@@ -13,7 +14,13 @@ import { createServer } from 'node:http'
 const modo = process.env.AGENTE_FALSO_MODO ?? 'no-ar'
 const registro = process.env.AGENTE_FALSO_REGISTRO
 if (registro) {
-  appendFileSync(registro, `${JSON.stringify({ argv: process.argv.slice(2), api: process.env.OMNI_API ?? null, token: Boolean(process.env.OMNI_API_TOKEN), cwd: process.cwd() })}\n`)
+  const oraculoToken = process.env.ORACULO_TOKEN
+  appendFileSync(registro, `${JSON.stringify({
+    argv: process.argv.slice(2), api: process.env.OMNI_API ?? null, token: Boolean(process.env.OMNI_API_TOKEN), cwd: process.cwd(),
+    tokenApi: process.env.OMNI_API_TOKEN ? createHash('sha256').update(process.env.OMNI_API_TOKEN, 'utf8').digest('hex') : null,
+    ponte: process.env.PONTE_VIGIA ?? null,
+    tokenPonte: oraculoToken ? createHash('sha256').update(oraculoToken, 'utf8').digest('hex') : null
+  })}\n`)
 }
 const anunciar = (linha) => process.stdout.write(`${JSON.stringify(linha)}\n`)
 

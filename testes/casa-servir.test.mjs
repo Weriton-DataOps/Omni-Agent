@@ -12,6 +12,7 @@ import { PassThrough } from 'node:stream'
 
 import { comBancoDaCasa } from '../runtime/casa/banco.mjs'
 import { garantirTokensDoAgente } from '../runtime/casa/credenciais-agente.mjs'
+import { definirChave } from '../runtime/casa/loja-chaves.mjs'
 import { registrarAgente } from '../runtime/casa/loja-nucleo.mjs'
 import { arquivoServir } from '../runtime/maos-actions.mjs'
 import { criarGravadorDePedidos, rodarServir } from '../runtime/servir.mjs'
@@ -293,4 +294,86 @@ test('o pedido vira arquivo só com id que não sai da pasta', async (t) => {
     await assert.rejects(gravar(id, 'x', 0), /fora do formato/, id)
   }
   assert.deepEqual(readdirSync(join(pasta, 'pedidos')), ['20261109-120000-abcd-2.md'])
+})
+
+// --- 0.38.0: a vigia da ponte. A chave da casa nasce desligada; ligada, o servir lê api/oraculo/ponte
+// do cofre (com linha em usos) e passa PONTE_VIGIA e ORACULO_TOKEN só ao filho do oraculo. Sem o token,
+// o agente sobe SEM vigia e a falta fica nas degradações: a ponte não derruba o servir. ---
+
+const SEGREDO_DA_PONTE = 'token-da-ponte-que-nunca-aparece-em-log'
+
+async function servirComOraculo(t, { ligada = false, cofre = true } = {}) {
+  const { pasta, env } = pastaTemporaria(t)
+  const registro = join(pasta, 'subidas.jsonl')
+  const ponte = ponteFalsa()
+  const manifesto = {
+    agente: 'oraculo', versao: '0.0.1', banco: null, requer: { node: '>=24' },
+    executor: { comando: 'node testes/fixtures/agente-falso.mjs', modos: ['servir'] }, tarefas: [], credenciais: []
+  }
+  comBancoDaCasa(pasta, 'nucleo', (db) => {
+    registrarAgente(db, JSON.stringify(manifesto), { raiz: RAIZ })
+    if (ligada) definirChave(db, 'ponte-vigia', true)
+  }, env)
+  const shas = cofre
+    ? comBancoDaCasa(pasta, 'cofre', (db) => garantirTokensDoAgente(db, ponte, 'oraculo', { gerar: () => SEGREDO_DA_PONTE }), env)
+    : { ponte: null }
+  const ambiente = { ...env, AGENTE_FALSO_MODO: 'no-ar', AGENTE_FALSO_REGISTRO: registro }
+  const entrada = new PassThrough()
+  let saida = ''
+  let erros = ''
+  const coletor = (anexar) => ({ write: (p) => { anexar(String(p)); return true } })
+  const fim = rodarServir(['--porta', '0'], {
+    env: ambiente, saida: coletor((p) => { saida += p }), erro: coletor((p) => { erros += p }), entrada, ponte
+  })
+  t.after(async () => { entrada.end(); await fim })
+  await ate(() => saida.includes('\n'), 10_000)
+  const { porta } = JSON.parse(saida.slice(0, saida.indexOf('\n')))
+  await ate(async () => (await chamar(porta, 'GET', '/v1/saude', { token: TOKEN })).corpo.agentes[0]?.estado === 'no-ar', 15_000)
+  const subidas = () => (existsSync(registro) ? readFileSync(registro, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [])
+  const usos = () => comBancoDaCasa(pasta, 'cofre', (db) => db.prepare("SELECT nome, motivo, resultado FROM usos WHERE motivo LIKE '%vigia da ponte%'").all(), env)
+  const degradacoes = () => {
+    const arquivo = join(pasta, 'banco', 'degradacoes.jsonl')
+    return existsSync(arquivo) ? readFileSync(arquivo, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []
+  }
+  return { pasta, env: ambiente, porta, shas, subidas, usos, degradacoes, erros: () => erros, parar: async () => { entrada.end(); return fim } }
+}
+
+test('chave desligada: o oraculo sobe sem PONTE_VIGIA e o cofre nem é aberto pela ponte', async (t) => {
+  const c = await servirComOraculo(t)
+  const [subida] = c.subidas()
+  assert.equal(subida.ponte, null, 'nada de vigia com a chave desligada')
+  assert.equal(subida.tokenPonte, null)
+  assert.equal(subida.api, `http://127.0.0.1:${c.porta}/v1`)
+  assert.deepEqual(c.usos(), [], 'chave desligada não abre api/oraculo/ponte')
+  assert.deepEqual(c.degradacoes(), [], 'desligada de propósito não é degradação')
+  assert.equal(await c.parar(), 0)
+})
+
+test('chave ligada: o filho do oraculo recebe PONTE_VIGIA e o token do cofre, com linha em usos e nada no log', async (t) => {
+  const c = await servirComOraculo(t, { ligada: true })
+  const [subida] = c.subidas()
+  assert.equal(subida.ponte, 'ligar')
+  assert.equal(subida.tokenPonte, c.shas.ponte, 'o token é o api/oraculo/ponte do cofre')
+  assert.equal(subida.tokenPonte, sha(SEGREDO_DA_PONTE))
+  assert.notEqual(subida.tokenApi, subida.tokenPonte, 'o token da API do Omni segue sendo outro')
+  const usos = c.usos()
+  assert.equal(usos.length, 1, 'cada abertura do cofre vira uma linha em usos')
+  assert.deepEqual({ nome: usos[0].nome, resultado: usos[0].resultado }, { nome: 'api/oraculo/ponte', resultado: 'entregue' })
+  assert.ok(!c.erros().includes(SEGREDO_DA_PONTE), 'o valor do token nunca vai ao log')
+  assert.match(c.erros(), /oraculo: vigia da ponte ligada/)
+  assert.deepEqual(c.degradacoes(), [])
+  assert.equal(await c.parar(), 0)
+})
+
+test('chave ligada sem o token no cofre: sobe SEM vigia, registra degradação e o servir segue de pé', async (t) => {
+  const c = await servirComOraculo(t, { ligada: true, cofre: false })
+  const [subida] = c.subidas()
+  assert.equal(subida.ponte, null, 'meia-vigia não existe: sem token, sem PONTE_VIGIA')
+  assert.equal(subida.tokenPonte, null)
+  const saude = await chamar(c.porta, 'GET', '/v1/saude', { token: TOKEN })
+  assert.equal(saude.corpo.agentes[0].estado, 'no-ar', 'a falta da ponte não derruba o servir')
+  assert.deepEqual(c.degradacoes().map((d) => d.operacao), ['servir.ponte-vigia'])
+  assert.equal(c.degradacoes()[0].codigo, 'inexistente')
+  assert.match(c.erros(), /oraculo: .*sem vigia/)
+  assert.equal(await c.parar(), 0)
 })
