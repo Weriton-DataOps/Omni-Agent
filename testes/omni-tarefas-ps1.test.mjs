@@ -70,7 +70,8 @@ if (-not $t) { 'null' } else {
   [ordered]@{ execute = $t.Actions[0].Execute; argumentos = $t.Actions[0].Arguments; tipo = $g.CimClass.CimClassName;
     inicio = [string]$g.StartBoundary; intervalo = $g.Repetition.Interval; atrasada = $t.Settings.StartWhenAvailable;
     limite = $t.Settings.ExecutionTimeLimit; instancias = [string]$t.Settings.MultipleInstances;
-    logon = [string]$t.Principal.LogonType; nivel = [string]$t.Principal.RunLevel; resultado = ($t | Get-ScheduledTaskInfo).LastTaskResult } | ConvertTo-Json -Compress
+    logon = [string]$t.Principal.LogonType; nivel = [string]$t.Principal.RunLevel; estado = [string]$t.State;
+    resultado = ($t | Get-ScheduledTaskInfo).LastTaskResult } | ConvertTo-Json -Compress
 }`, { NOME_TAREFA: nome })
   return JSON.parse(r.stdout.trim().split(/\r?\n/).pop())
 }
@@ -114,6 +115,36 @@ test('registrar põe as tarefas dos agentes no agendador, sem disparar, e pula o
   assert.equal(v.json.modo, 'verificar')
   assert.deepEqual(v.json.divergencias, [])
   assert.deepEqual(v.json.puladas, [p.nome('atrasado', 'noturna')])
+})
+
+// A oraculo-vigia ficou Disabled de propósito (a coleta remota espera uma decisão dele) e o instalar das
+// 23:00 a religou: o -Force recria a tarefa inteira, e a recriada nasce habilitada. Quem desliga à mão é o
+// dono da máquina; registrar e verificar respeitam isso, e o verificar diz sem ficar vermelho.
+test('tarefa desligada à mão continua desligada depois de registrar, e o verificar mostra sem ficar vermelho', { skip: !windows }, (t) => {
+  const p = preparar(t)
+  assert.equal(p.tarefas('registrar').status, 0)
+  const vigia = p.nome('sentinela', 'vigia')
+  const visita = p.nome('oraculo', 'actions-visita')
+  powershell('Disable-ScheduledTask -TaskName $env:NOME_TAREFA | Out-Null', { NOME_TAREFA: vigia })
+  assert.equal(lerTarefa(vigia).estado, 'Disabled', 'o Disable à mão valeu')
+
+  const r = p.tarefas('registrar')
+  assert.equal(r.status, 0, r.erro)
+  assert.ok(r.json.registradas.includes(vigia), 'a tarefa foi regravada')
+  assert.deepEqual(r.json.divergencias, [], 'desligada à mão não é divergência')
+
+  const depois = lerTarefa(vigia)
+  assert.equal(depois.estado, 'Disabled', 'registrar não religa o que foi desligado à mão')
+  assert.equal(depois.resultado, NUNCA_RODOU, 'e não houve janela em que o Agendador pudesse disparar')
+  assert.equal(depois.intervalo, 'PT15M', 'o resto da tarefa foi regravado como sempre')
+  assert.equal(lerTarefa(visita).estado, 'Ready', 'a que ninguém desligou segue pronta')
+  assert.deepEqual(r.json.desabilitadas, [vigia], 'o JSON diz quais ficaram desligadas')
+
+  const v = p.tarefas('verificar')
+  assert.equal(v.status, 0, v.erro)
+  assert.equal(v.json.ok, true, 'o verificar não fica vermelho por causa dela')
+  assert.deepEqual(v.json.divergencias, [])
+  assert.deepEqual(v.json.desabilitadas, [vigia])
 })
 
 test('registrar poda só a órfã do lançador do mesmo prefixo e deixa o vigia do WhatsApp', { skip: !windows }, (t) => {

@@ -18,8 +18,8 @@
     "runtime/postgresql-5433/**"
   ],
   "identity": {
-    "version": "0.38.0",
-    "releaseFingerprint": "98374f116fb2523383660850b2b137b28d89e37c0d39f9c7f568510a49a4c1b9",
+    "version": "0.38.1",
+    "releaseFingerprint": "cc457928babd24bbaccf399dc63633b90633c440e5973220feac609ec5f1cbef",
     "releaseAuditScopeStartedAt": "2026-09-09T00:00:00.000Z",
     "required": [
       "version",

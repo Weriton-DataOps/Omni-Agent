@@ -259,7 +259,8 @@ function lerTarefa(nome) {
 if (-not $t) { 'null' } else {
   $i = $t | Get-ScheduledTaskInfo
   [ordered]@{ execute = $t.Actions[0].Execute; argumentos = $t.Actions[0].Arguments; intervalo = $t.Triggers[0].Repetition.Interval;
-    limite = $t.Settings.ExecutionTimeLimit; logon = [string]$t.Principal.LogonType; nivel = [string]$t.Principal.RunLevel; resultado = $i.LastTaskResult } | ConvertTo-Json -Compress
+    limite = $t.Settings.ExecutionTimeLimit; logon = [string]$t.Principal.LogonType; nivel = [string]$t.Principal.RunLevel;
+    estado = [string]$t.State; resultado = $i.LastTaskResult } | ConvertTo-Json -Compress
 }`, { NOME_TAREFA: nome })
   return JSON.parse(r.stdout.trim().split(/\r?\n/).pop())
 }
@@ -312,6 +313,41 @@ test('instalar registra as tarefas dos agentes e o verificar confere', { skip: !
   assert.equal(sumiu.status, 1, sumiu.erro)
   assert.equal(passo(sumiu.json, 'tarefas-agentes')?.ok, false, JSON.stringify(sumiu.json))
   assert.match(passo(sumiu.json, 'tarefas-agentes').detalhe, new RegExp(`${nome}: não existe`))
+})
+
+// A oraculo-vigia estava Disabled de propósito (a coleta remota espera uma decisão dele) e o instalar das
+// 23:00 a religou: o -Force recria a tarefa inteira e a recriada nasce habilitada. Quem desliga à mão é o
+// dono da máquina — instalar de novo não religa, nem a do agente nem o vigia do WhatsApp, e o verificar
+// mostra isso sem ficar vermelho.
+test('instalar não religa tarefa desligada à mão, e o verificar mostra sem ficar vermelho', { skip: !windows }, (t) => {
+  const prefixo = `${PREFIXO_TESTE}${randomBytes(4).toString('hex')}`
+  const doAgente = `${prefixo} - falso - limpeza`
+  const doWhatsApp = `${prefixo} - vigia do WhatsApp`
+  t.after(() => { removerTarefa(doAgente); removerTarefa(doWhatsApp) })
+  const falso = agenteFalso(t, (m) => ({ ...m, tarefas: [{ id: 'limpeza', comando: 'echo limpo', quando: { diaria: '04:00' }, seAtrasada: false }] }))
+  const cintos = cintosFixos(t, prefixo)
+  const comTarefas = ['-Origem', origem.repo, '-Sha', origem.sha, '-Agente', falso, ...BASICO.filter((a) => a !== '-SemTarefas'), ...cintos]
+  const r = instalar(t, ['instalar', ...comTarefas])
+  assert.equal(r.status, 0, r.erro)
+  powershell('Disable-ScheduledTask -TaskName $env:A | Out-Null; Disable-ScheduledTask -TaskName $env:B | Out-Null', { A: doAgente, B: doWhatsApp })
+  assert.deepEqual([lerTarefa(doAgente).estado, lerTarefa(doWhatsApp).estado], ['Disabled', 'Disabled'], 'o Disable à mão valeu')
+
+  const segunda = instalar(t, ['instalar', ...comTarefas], { base: r.base, casa: r.casa })
+  assert.equal(segunda.status, 0, segunda.erro)
+  const depois = [lerTarefa(doAgente), lerTarefa(doWhatsApp)]
+  assert.deepEqual(depois.map((x) => x.estado), ['Disabled', 'Disabled'], 'instalar de novo não religa o que foi desligado à mão')
+  assert.deepEqual(depois.map((x) => x.resultado), [NUNCA_RODOU, NUNCA_RODOU], 'e não houve janela em que o Agendador pudesse disparar')
+  assert.equal(passo(segunda.json, 'tarefas-agentes')?.ok, true, 'desligada à mão não deixa o passo vermelho')
+  assert.match(passo(segunda.json, 'tarefas-agentes').detalhe, new RegExp(`desligada.*${doAgente}`))
+  assert.equal(passo(segunda.json, 'tarefas')?.ok, true, segunda.erro)
+  assert.match(passo(segunda.json, 'tarefas').detalhe, /desligada/)
+
+  const v = instalar(t, ['verificar', ...cintos], { base: r.base, casa: r.casa })
+  assert.equal(v.status, 0, v.erro)
+  assert.equal(passo(v.json, 'tarefas-agentes')?.ok, true, v.erro)
+  assert.match(passo(v.json, 'tarefas-agentes').detalhe, new RegExp(`desligada.*${doAgente}`))
+  assert.equal(passo(v.json, 'tarefas')?.ok, true, v.erro)
+  assert.match(passo(v.json, 'tarefas').detalhe, /desligada/)
 })
 
 // claude falso com as listagens do claude de verdade: o JSON de --json e, sem ele, o desenho de lista
@@ -632,6 +668,68 @@ test('instalar troca o serviço que roda de fora das versões e sobe o da versã
   assert.deepEqual(subidas(dados), [join(pastaDoWhatsapp(r.base, sha), 'omni').toLowerCase()])
   assert.equal(passo(r.json, 'whatsapp-no-ar')?.ok, true)
   assert.equal(passo(r.json, 'chave-admin')?.ok, true)
+})
+
+// O iniciar.ps1 de verdade deixa o serviço e a ponte rodando, e o Start-Process com -Redirect* cria esses
+// filhos herdando os handles de quem chamou: lido por pipeline, o que ficar vivo segura o stdout do
+// instalador — foi assim que o instalar de 09/12 23:00 ficou pendurado depois de subir o WhatsApp (o
+// iniciar.log mostra o serviço e a ponte de pé às 23:00:31). O iniciar falso aqui deixa um node vivo por um
+// minuto, pela mesma porta: o instalar tem de voltar antes de ele morrer.
+const VIDA_DO_FILHO = 60_000
+const comIniciarQueDeixaFilho = (repo) => writeFileSync(join(repo, 'servicos', 'whatsapp', 'omni', 'iniciar.ps1'), [
+  `# iniciar de teste ${randomBytes(4).toString('hex')}`,
+  '$dados = $env:OMNI_INSTALAR_WHATSAPP_DADOS',
+  `[IO.File]::WriteAllText((Join-Path $dados 'filho.mjs'), 'setTimeout(() => {}, ${VIDA_DO_FILHO})')`,
+  "$p = Start-Process -FilePath $env:OMNI_INSTALAR_NODE -ArgumentList ('\"' + (Join-Path $dados 'filho.mjs') + '\"') -WindowStyle Hidden -PassThru" +
+    " -RedirectStandardOutput (Join-Path $dados 'filho.out.log') -RedirectStandardError (Join-Path $dados 'filho.err.log')",
+  "[IO.File]::WriteAllText((Join-Path $dados 'filho.pid'), [string]$p.Id)",
+  "[IO.File]::AppendAllText((Join-Path $dados 'subiu.log'), $PSScriptRoot + [Environment]::NewLine)"
+].join('\r\n') + '\r\n')
+
+test('instalar não fica pendurado no filho que o iniciar do WhatsApp deixa rodando', { skip: !windows }, async (t) => {
+  const { npm } = npmFalso(t)
+  const dados = pastaTemp(t, 'omni-wa-')
+  mkdirSync(join(dados, 'data'))
+  writeFileSync(join(dados, 'data', '.api-key'), `chave-de-teste-${randomBytes(8).toString('hex')}\n`)
+  const sha = await origem.commitar(comIniciarQueDeixaFilho)
+  const abrindo = BASICO.filter((a) => a !== '-SemWhatsApp' && a !== '-NaoAbrir')
+  const r = instalar(t, ['instalar', '-Origem', origem.repo, '-Sha', sha, ...abrindo], { env: { OMNI_INSTALAR_NPM: npm, OMNI_INSTALAR_WHATSAPP_DADOS: dados } })
+  const arquivo = join(dados, 'filho.pid')
+  const filho = existsSync(arquivo) ? Number(readFileSync(arquivo, 'utf8').trim()) : 0
+  try {
+    assert.equal(r.status, 0, r.erro)
+    assert.equal(passo(r.json, 'whatsapp-no-ar')?.ok, true, r.erro)
+    assert.deepEqual(subidas(dados), [join(pastaDoWhatsapp(r.base, sha), 'omni').toLowerCase()])
+    assert.equal(vivo(filho), true, 'o instalar voltou sem esperar o filho que o iniciar deixou rodando')
+  } finally {
+    // O filho morre aqui, e os logs dele saem com ele: o Windows só os solta um instante depois, e os cintos
+    // do t.after saem na ordem inversa — sem esta espera o cinto da pasta de dados cairia em EPERM.
+    if (filho) { try { process.kill(filho) } catch { /* já saiu */ } }
+    for (let i = 0; i < 100; i++) {
+      try { for (const log of ['filho.out.log', 'filho.err.log']) rmSync(join(dados, log), { force: true }); break }
+      catch { await new Promise((pronto) => setTimeout(pronto, 50)) }
+    }
+  }
+})
+
+// Soltar o iniciar sem herança não pode custar o que ele tem a dizer: o código de saída dele continua
+// decidindo o passo, e é por ele que o Weriton descobre que o WhatsApp não subiu.
+const comIniciarQueFalha = (repo) => writeFileSync(join(repo, 'servicos', 'whatsapp', 'omni', 'iniciar.ps1'),
+  `# iniciar de teste ${randomBytes(4).toString('hex')}\r\n` +
+  "[IO.File]::AppendAllText((Join-Path $env:OMNI_INSTALAR_WHATSAPP_DADOS 'subiu.log'), $PSScriptRoot + [Environment]::NewLine)\r\nexit 3\r\n")
+
+test('o iniciar do WhatsApp que falha chega ao passo com o código de saída dele', { skip: !windows }, async (t) => {
+  const { npm } = npmFalso(t)
+  const dados = pastaTemp(t, 'omni-wa-')
+  mkdirSync(join(dados, 'data'))
+  writeFileSync(join(dados, 'data', '.api-key'), `chave-de-teste-${randomBytes(8).toString('hex')}\n`)
+  const sha = await origem.commitar(comIniciarQueFalha)
+  const abrindo = BASICO.filter((a) => a !== '-SemWhatsApp' && a !== '-NaoAbrir')
+  const r = instalar(t, ['instalar', '-Origem', origem.repo, '-Sha', sha, ...abrindo], { env: { OMNI_INSTALAR_NPM: npm, OMNI_INSTALAR_WHATSAPP_DADOS: dados } })
+  assert.equal(r.status, 0, r.erro)
+  assert.deepEqual(subidas(dados), [join(pastaDoWhatsapp(r.base, sha), 'omni').toLowerCase()], 'o iniciar rodou')
+  assert.equal(passo(r.json, 'whatsapp-no-ar')?.ok, false, 'o passo não fica verde quando o iniciar falha')
+  assert.match(passo(r.json, 'whatsapp-no-ar')?.detalhe ?? '', /saiu com 3; detalhe em logs\\iniciar\.log/)
 })
 
 test('exportar e importar repassam ao executor da versão atual e devolvem o JSON dele', { skip: !windows }, (t) => {

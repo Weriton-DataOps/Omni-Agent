@@ -40,7 +40,10 @@ export function criarCarteiro({
       const r = await chamar(agente, 'GET', `/v1/actions/pontos/${ex.slug}`, undefined, VISITA)
       if (r.status === 200) ponto = r.corpo
     }
-    const resposta = ex.destino ? (ex.eventos?.at(-1)?.resposta || '') : ''
+    // O evento vai junto com o texto: a procedência da resposta sai da nota que o agente gravou, não do que
+    // o texto diz de si (montarPedido/origemDaResposta).
+    const eventoResposta = ex.destino ? ex.eventos?.at(-1) : null
+    const resposta = eventoResposta?.resposta || ''
     const vivas = sessoes()
     const mesma = ex.destino && vivas.find((s) => s.nome === ex.destino.nome)
     const destino = mesma
@@ -56,7 +59,7 @@ export function criarCarteiro({
     if (assumida.status === 409) return { estado: 'recusado', detalhe: erroDe(assumida) }
     if (assumida.status !== 200) return { estado: 'falhou', detalhe: `assumir: ${erroDe(assumida)}` }
 
-    const texto = montarPedido(ex, { projeto, ponto, maos, resposta })
+    const texto = montarPedido(ex, { projeto, ponto, maos, resposta, eventoResposta })
     const arquivo = await gravarPedido(id, texto, ex.eventos?.length ?? 0)
     log(`${agente}/${id}: entregando a ${destino.nome} (${destino.motivo})`)
     const r = await entregar(destino.nome, arquivo)

@@ -1,6 +1,6 @@
 {
   "agente": "omni",
-  "versao": "0.38.0",
+  "versao": "0.38.1",
   "banco": "omni.db",
   "migracoes": "runtime/casa/esquemas.mjs",
   "requer": {

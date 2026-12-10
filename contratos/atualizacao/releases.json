@@ -516,6 +516,14 @@
         "O instalador escolhe o mercado e o plugin pelo --json das listagens do claude, nao pelo desenho da lista (o marcador muda com o shell, e no Git Bash ele reinstalava o que ja estava instalado), e JSON que nao parseia e falha do passo; o iniciar.ps1 da ilha extrai o Electron com o tar.exe do System32 pelo caminho absoluto, porque o do MSYS nao abre zip; e o verificar confere tambem o Omni Ilha.lnk da inicializacao, o unico atalho que podia envelhecer calado.",
         "Na ilha, o card do agente ausente esmaece so o icone e o olho: a maquina (disco, CPU e RAM, que sao do Omni) e o convite a instalar continuam legiveis. E nos textos visiveis o nome do agente e Oracle, tirado do catalogo da ilha e nao do painel do manifesto dele; os nomes tecnicos seguem oraculo."
       ]
+    },
+    {
+      "version": "0.38.1",
+      "changes": [
+        "Procedencia do pedido: trabalho e resposta que saem pela tela do Actions dizem que sao do Weriton, e e o que eles sempre foram. Execucao ou resposta que chega pela ponte (issue ou comentario do Rick) sai com cabecalho proprio, limites explicitos (so analise, leitura e trabalho local reversivel; producao, push, PR, deploy, credencial, gasto e mensagem a terceiro pedem o ok direto dele) e o texto de fora dentro de uma cerca que o proprio texto nao consegue fechar. A origem vem da nota do evento, nunca do texto: resposta do Rick numa execucao da tela e do Rick, resposta da tela numa execucao do Rick e do Weriton, e o que for ambiguo e tratado como do Rick.",
+        "Tarefa do Agendador desligada a mao continua desligada depois de instalar ou atualizar: o Register-ScheduledTask -Force recria a tarefa inteira e a recriada nascia Ready (foi assim que a oraculo-vigia religou sozinha em 09/12 as 23:00 e rodou duas vezes sem identidade). Agora ela e registrada ja desabilitada, sem janela em que o Agendador pudesse dispara-la, o verificar mostra 'desligada a mao' sem ficar vermelho, e o JSON do omni-tarefas.ps1 ganhou o campo desabilitadas.",
+        "O instalador solta o iniciar.ps1 do WhatsApp sem herdar handles: o Start-Process -Redirect* do iniciar fazia o servico e a ponte nascerem com os handles herdaveis de quem o chamou, e lidos por pipeline eles penduravam o instalador ate alguem morrer. O passo whatsapp-no-ar agora espera so o iniciar e decide pelo codigo de saida dele; o que ele tem a contar segue em logs\\iniciar.log."
+      ]
     }
   ]
 }
