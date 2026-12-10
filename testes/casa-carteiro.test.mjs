@@ -20,7 +20,9 @@ const execucao = (id, extra = {}) => ({
   eventos: [{ em: 1, estado: 'na fila', nota: 'mandada pela tela do Actions' }], ...extra
 })
 
-function oraculoFalso(execucoes, { mesa = { raiz: 'C:\\U\\Actions', projetos: PROJETOS } } = {}) {
+const MARCA_PONTE = /^\[rick\] issue #\d+ — \S+/
+
+function oraculoFalso(execucoes, { mesa = { raiz: 'C:\\U\\Actions', projetos: PROJETOS }, antigo = false } = {}) {
   const fila = new Map(execucoes.map((e) => [e.id, structuredClone(e)]))
   const chamadas = []
   const naoAchou = { status: 404, corpo: { ok: false, erro: 'não encontrado' } }
@@ -43,6 +45,18 @@ function oraculoFalso(execucoes, { mesa = { raiz: 'C:\\U\\Actions', projetos: PR
     }
     if (metodo === 'POST' && (m = /^\/v1\/actions\/execucoes\/([\w-]+)\/estado$/.exec(rota))) {
       const e = fila.get(m[1])
+      // lote 5, item 2 do Oracle (docs/desenho/2026-12-10-sem-sessao-segue-na-fila.md): "sem sessão" numa
+      // execução nascida na ponte e não importada a devolve à FILA com a marca esperandoSessao e responde
+      // `na fila`; relato repetido é silêncio — nem evento, nem carimbo. `antigo` imita o Oracle de antes.
+      if (!antigo && corpo.estado === 'sem sessão' && !e.importada && MARCA_PONTE.test(String(e.instrucao).split('\n', 1)[0])) {
+        if (!e.esperandoSessao) {
+          e.esperandoSessao = true
+          e.estado = 'na fila'
+          e.eventos.push({ estado: 'na fila', nota: `sem sessão agora: segue na fila até abrir uma sessão (${corpo.nota})` })
+        }
+        return { status: 200, corpo: { ok: true, dados: { id: e.id, estado: e.estado } } }
+      }
+      delete e.esperandoSessao
       e.estado = corpo.estado
       if (corpo.destino !== undefined) e.destino = corpo.destino
       e.eventos.push({ estado: corpo.estado, nota: corpo.nota })
@@ -304,4 +318,103 @@ test('temFila: só o agente que declara o assumir com escopo visita', () => {
   assert.equal(temFila([{ ...assumir, metodo: 'GET' }]), false)
   assert.equal(temFila([]), false)
   assert.equal(temFila(undefined), false)
+})
+
+// ── a espera por sessão (lote 5, item 2 do Oracle, 10/12) ───────────────────────────────────────────────
+// Falta de sessão não é beco: numa execução que nasceu na ponte o agente a devolve à fila com
+// esperandoSessao e responde `estado: "na fila"`. O carteiro tem de ler essa resposta — não é erro, não é
+// terminal —, relatar UMA vez enquanto a espera durar (a varredura é de 60 s) e não guardar nada local que
+// impeça a próxima volta de entregá-la.
+const ISSUE = 'https://github.com/Weriton-DataOps/Actions/issues/4'
+const daPonte = (extra = {}) => execucao(ID, { instrucao: `[rick] issue #4 — ${ISSUE}\nmanda o resumo do dia`, ...extra })
+
+test('sem sessão numa execução da ponte: o agente a devolve à fila, recibo recebido e não falhou', async () => {
+  const o = oraculoFalso([daPonte()])
+  const { carteiro, recibos, entregas, logs } = montar(o, { sessoes: () => [] })
+  await carteiro.tocar('oraculo')
+  assert.equal(entregas.length, 0)
+  const ex = o.fila.get(ID)
+  assert.equal(ex.estado, 'na fila', 'o agente a devolveu à fila; o carteiro não a trata como terminal')
+  assert.deepEqual(recibos, [{ agente: 'oraculo', execucao: ID, estado: 'recebido', detalhe: 'sem sessão agora: segue na fila' }])
+  assert.ok(logs.some((l) => l.includes('segue na fila')), 'o log diz que ela ficou na fila')
+})
+
+test('espera que dura: um relato só, nenhum recibo novo por volta, e a entrega sai quando a sessão abre', async () => {
+  const o = oraculoFalso([daPonte()])
+  let vivas = []
+  const { carteiro, recibos, entregas } = montar(o, { sessoes: () => vivas })
+  await carteiro.tocar('oraculo')
+  await carteiro.tocar('oraculo')
+  await carteiro.tocar('oraculo')
+  assert.equal(o.chamadas.filter((c) => c.rota.endsWith('/estado')).length, 1, 'um relato por espera, não um a cada 60 s')
+  assert.equal(recibos.length, 1, 'o recibo não se repete a cada volta')
+  assert.equal(o.fila.get(ID).eventos.length, 2, 'nenhum evento novo nas voltas seguintes')
+  assert.equal(o.chamadas.filter((c) => c.rota === `/v1/actions/execucoes/${ID}`).length, 3, 'nada local impede a próxima varredura de pegá-la')
+  vivas = SESSOES
+  await carteiro.tocar('oraculo')
+  assert.deepEqual(entregas.map((e) => e.nome), ['station-2'], 'a espera acabou na primeira sessão livre')
+  assert.deepEqual(recibos.at(-1), { agente: 'oraculo', execucao: ID, estado: 'assumido', detalhe: 'entregue a station-2' })
+})
+
+test('espera relatada, entregue e sem sessão de novo: relata outra vez (a marca local não gruda)', async () => {
+  const o = oraculoFalso([daPonte()])
+  let vivas = []
+  const { carteiro, recibos } = montar(o, { sessoes: () => vivas })
+  await carteiro.tocar('oraculo')
+  vivas = SESSOES
+  await carteiro.tocar('oraculo')
+  const ex = o.fila.get(ID)
+  assert.equal(ex.estado, 'enviada')
+  // a sessão caiu e ele reenviou: o agente apaga a marca dele, e o Omni tem de apagar a sua também
+  ex.estado = 'na fila'
+  delete ex.esperandoSessao
+  vivas = []
+  await carteiro.tocar('oraculo')
+  const relatos = o.chamadas.filter((c) => c.rota.endsWith('/estado') && c.corpo?.estado === 'sem sessão')
+  assert.equal(relatos.length, 2, 'a espera nova é relatada de novo')
+  assert.equal(recibos.filter((r) => r.estado === 'recebido').length, 2)
+})
+
+test('agente antigo, que grava "sem sessão" mesmo: recibo falhou, como antes', async () => {
+  const o = oraculoFalso([daPonte()], { antigo: true })
+  const { carteiro, recibos } = montar(o, { sessoes: () => [] })
+  await carteiro.tocar('oraculo')
+  assert.equal(o.fila.get(ID).estado, 'sem sessão')
+  assert.deepEqual(recibos, [{ agente: 'oraculo', execucao: ID, estado: 'falhou', detalhe: 'sem sessão' }])
+})
+
+test('sessão que abre durante a espera faz varrer sem esperar o intervalo da fila', async () => {
+  const o = oraculoFalso([daPonte()])
+  let vivas = []
+  const { carteiro, entregas } = montar(o, { sessoes: () => vivas, intervaloMs: 60_000, intervaloSessoesMs: 10 })
+  carteiro.iniciar()
+  await new Promise((r) => setTimeout(r, 40))
+  assert.equal(entregas.length, 0)
+  vivas = SESSOES
+  await new Promise((r) => setTimeout(r, 80))
+  await carteiro.parar()
+  assert.deepEqual(entregas.map((e) => e.nome), ['station-2'], 'entregou pelo gatilho da sessão, não pelo tique de 60 s')
+})
+
+test('sessão que desocupa também é gatilho: a espera no Omni acaba quando ela fica ociosa', async () => {
+  const o = oraculoFalso([daPonte({ projeto: '' })], { mesa: { raiz: 'C:\\U\\Actions', projetos: [] } })
+  const vivas = [{ nome: 'omni-24', cwd: 'C:\\U\\Omni', status: 'busy', startedAt: 5 }]
+  const { carteiro, entregas } = montar(o, { sessoes: () => vivas, intervaloMs: 60_000, intervaloSessoesMs: 10 })
+  carteiro.iniciar()
+  await new Promise((r) => setTimeout(r, 40))
+  assert.equal(entregas.length, 0, 'sessão ocupada no Omni não recebe execução')
+  vivas[0].status = 'idle'
+  await new Promise((r) => setTimeout(r, 80))
+  await carteiro.parar()
+  assert.deepEqual(entregas.map((e) => e.nome), ['omni-24'], 'desocupou: entregou sem esperar o tique da fila')
+})
+
+test('sem ninguém esperando, o olho nas sessões não fica ligado', async () => {
+  const o = oraculoFalso([])
+  let lidas = 0
+  const { carteiro } = montar(o, { sessoes: () => { lidas += 1; return [] }, intervaloMs: 60_000, intervaloSessoesMs: 10 })
+  carteiro.iniciar()
+  await new Promise((r) => setTimeout(r, 60))
+  await carteiro.parar()
+  assert.equal(lidas, 0, 'fila sem espera não paga leitura de sessão nenhuma')
 })

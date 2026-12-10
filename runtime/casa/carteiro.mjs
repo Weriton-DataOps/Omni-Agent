@@ -14,21 +14,63 @@ export function temFila(rotas) {
 }
 
 const erroDe = (r) => r?.corpo?.erro || `status ${r?.status}`
+// O estado que o agente REALMENTE gravou (envelope { ok, dados } da escrita). É o que diz se a execução
+// voltou à fila ou parou de vez.
+const estadoGravado = (r) => (r?.status === 200 ? String(r?.corpo?.dados?.estado ?? '') : '')
+
+// A espera por sessão (lote 5, item 2 do Oracle, 10/12): relatar "sem sessão" numa execução que nasceu na
+// ponte a devolve à FILA — a resposta vem `na fila`. Não é erro nem fim: a próxima volta a entrega na
+// primeira sessão livre. O que não pode acontecer é um relato (e um comentário na issue) a cada 60 s, nem
+// um recibo "falhou/sem sessão" se repetindo no omni.db por horas.
+const NA_FILA = 'na fila'
+const SEGUE_NA_FILA = 'sem sessão agora: segue na fila'
 
 export function criarCarteiro({
   chamar, agentes, sessoes, entregar, gravarPedido, marcar, maos,
-  pastaActions = '', pastaOmni = '', log = () => {}, intervaloMs = 60_000
+  pastaActions = '', pastaOmni = '', log = () => {}, intervaloMs = 60_000, intervaloSessoesMs = 5_000
 }) {
   const corridas = new Map() // agente -> { promessa, repetir }
+  const espera = new Set() // agente/execução cuja espera por sessão já foi relatada
   let parado = false
   let timer = null
+  let olho = null
+  let retrato = null
+
+  const retratoDasSessoes = () => (sessoes() || []).map((s) => `${s?.nome}|${s?.status}|${s?.cwd}`).sort().join('|')
+
+  // Enquanto alguém espera por sessão, dormir os 60 s inteiros é desperdício: a sessão que abre (ou que
+  // desocupa) é o gatilho natural. O olho só existe durante a espera — fila sem espera não paga leitura de
+  // sessão nenhuma — e nunca é o que faz a entrega acontecer: quem entrega é a varredura, com ou sem ele.
+  function esperar(chave) {
+    espera.add(chave)
+    if (olho || parado) return
+    retrato = retratoDasSessoes()
+    olho = setInterval(() => {
+      if (espera.size === 0) { apagarOlho(); return }
+      const agora = retratoDasSessoes()
+      if (agora === retrato) return
+      retrato = agora
+      varrer()
+    }, intervaloSessoesMs)
+    olho.unref?.()
+  }
+
+  function apagarOlho() {
+    if (olho) { clearInterval(olho); olho = null }
+  }
 
   async function estado(agente, id, corpo) {
     const r = await chamar(agente, 'POST', `/v1/actions/execucoes/${id}/estado`, corpo, VISITA)
     if (r.status !== 200) log(`${agente}/${id}: o estado ${corpo.estado} não foi gravado (${erroDe(r)})`)
+    return r
   }
 
+  // Devolve o recibo da execução, ou null quando não há nada novo a dizer (espera já relatada).
   async function despachar(agente, id, mesa) {
+    const chave = `${agente}/${id}`
+    // a marca da espera vale uma volta: cada rodada decide de novo. Entregue, recusada, falhada ou saída da
+    // fila, ela cai aqui — só a espera que continua a recria, no `esperar` lá embaixo.
+    const jaRelatada = espera.delete(chave)
     const lida = await chamar(agente, 'GET', `/v1/actions/execucoes/${id}`, undefined, VISITA)
     if (lida.status !== 200) return { estado: 'falhou', detalhe: `leitura: ${erroDe(lida)}` }
     const ex = lida.corpo
@@ -50,8 +92,17 @@ export function criarCarteiro({
       ? { ...mesma, motivo: 'a mesma sessão que já está no trabalho' }
       : escolherDestino(vivas, { pastaProjeto: projeto?.pasta || '', pastaActions: mesa.raiz, pastaOmni })
     if (!destino) {
+      // a espera já relatada é silêncio: nem POST (que viraria comentário na issue), nem recibo novo — e
+      // nada disso impede esta mesma rodada, ou a próxima, de entregá-la quando aparecer sessão.
+      if (jaRelatada) { esperar(chave); return null }
       const onde = projeto?.pasta || mesa.raiz
-      await estado(agente, id, { estado: 'sem sessão', nota: `nenhuma sessão do VS Code aberta para receber; abra uma em ${onde} e mande de novo` })
+      const r = await estado(agente, id, { estado: 'sem sessão', nota: `nenhuma sessão do VS Code aberta para receber; abra uma em ${onde}` })
+      if (estadoGravado(r) === NA_FILA) {
+        // o agente a devolveu à fila: o recibo diz que ela está na caixa esperando, não que falhou, e é
+        // gravado uma vez só (cada marca soma uma tentativa no omni.db).
+        esperar(chave)
+        return { estado: 'recebido', detalhe: SEGUE_NA_FILA }
+      }
       return { estado: 'falhou', detalhe: 'sem sessão' }
     }
 
@@ -90,6 +141,7 @@ export function criarCarteiro({
         try { await estado(agente, id, { estado: 'falhou', nota: `carteiro: ${e.message}` }) } catch { /* o agente caiu junto */ }
         recibo = { estado: 'falhou', detalhe: `carteiro: ${e.message}` }
       }
+      if (!recibo) continue
       log(`${agente}/${id}: ${recibo.estado} (${recibo.detalhe})`)
       try { await marcar({ agente, execucao: id, ...recibo }) } catch (e) { log(`${agente}/${id}: recibo não gravado (${e.message})`) }
     }
@@ -129,6 +181,7 @@ export function criarCarteiro({
     async parar() {
       parado = true
       if (timer) { clearInterval(timer); timer = null }
+      apagarOlho()
       await Promise.all([...corridas.values()].map((c) => c.promessa))
     }
   }

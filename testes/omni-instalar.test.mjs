@@ -204,7 +204,7 @@ function npmFalso(t) {
 
 function lerAtalho(arquivo) {
   const r = spawnSync('powershell.exe', ['-NoProfile', '-Command',
-    `$l = (New-Object -ComObject WScript.Shell).CreateShortcut('${arquivo.replaceAll("'", "''")}'); [pscustomobject]@{ alvo = $l.TargetPath; argumentos = $l.Arguments } | ConvertTo-Json -Compress`], { encoding: 'utf8' })
+    `$l = (New-Object -ComObject WScript.Shell).CreateShortcut('${arquivo.replaceAll("'", "''")}'); [pscustomobject]@{ alvo = $l.TargetPath; argumentos = $l.Arguments; pasta = $l.WorkingDirectory; icone = $l.IconLocation } | ConvertTo-Json -Compress`], { encoding: 'utf8' })
   return JSON.parse(r.stdout)
 }
 
@@ -594,6 +594,52 @@ test('atualizar troca a versão atual, repontua os atalhos e guarda só a anteri
   assert.equal(passo(volta.json, 'versao').detalhe, 'já instalada')
   assert.deepEqual([lerAtual(r.base).sha, lerAtual(r.base).anterior], [shaB, shaC])
   assert.deepEqual(pastasDeVersao(r.base), [shaB, shaC].sort())
+})
+
+// A ilha no logon: quem a quer subindo sozinha põe um "Omni Ilha.lnk" na pasta de inicialização à mão — o
+// instalar nunca cria esse, e continua não criando. Mas o que já existe precisa ser reapontado junto com os
+// do Desktop: ele ficava na versão do dia em que foi posto, a poda apaga aquela pasta, e no logon seguinte a
+// ilha não subia. Até 10/12 o conserto era à mão, depois de cada troca.
+test('instalar e atualizar reapontam o "Omni Ilha.lnk" do logon que já existe, e nunca criam um', { skip: !windows }, async (t) => {
+  const { npm } = npmFalso(t)
+  const cintos = cintosFixos(t)
+  const env = { OMNI_INSTALAR_NPM: npm }
+  const shaA = origem.sha
+  const shaB = await origem.commitar((repo) => appendFileSync(join(repo, 'runtime', 'servir.mjs'), '\n// versao de teste logon\n'))
+
+  const r = instalar(t, ['instalar', '-Origem', origem.repo, '-Sha', shaA, ...SEM_ILHA_E_WHATSAPP, ...cintos], { env })
+  assert.equal(r.status, 0, r.erro)
+  const inicializar = cintos[5]
+  assert.deepEqual(readdirSync(inicializar), ['Omni WhatsApp.lnk'], 'pasta sem o atalho da ilha: o instalar não inventa um')
+
+  // Posto à mão, como nesta máquina: conhost sem janela chamando o iniciar.ps1 da versão de hoje.
+  const lnk = join(inicializar, 'Omni Ilha.lnk')
+  const versao = (sha) => realpathSync.native(join(r.base, 'versoes', sha))
+  const ilhaDa = (sha) => join(versao(sha), 'apps', 'omni-ilha')
+  powershell(`$l = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LNK); $l.TargetPath = (Join-Path $env:SystemRoot 'System32\\conhost.exe'); $l.Arguments = '--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $env:ALVO + '"'; $l.Save()`,
+    { LNK: lnk, ALVO: join(ilhaDa(shaA), 'iniciar.ps1') })
+
+  const b = instalar(t, ['atualizar', '-Origem', origem.repo, '-Sha', shaB, ...SEM_ILHA_E_WHATSAPP, ...cintos], { base: r.base, casa: r.casa, env })
+  assert.equal(b.status, 0, b.erro)
+  const logon = lerAtalho(lnk)
+  assert.match(logon.alvo, /\\System32\\conhost\.exe$/i)
+  assert.ok(logon.argumentos.toLowerCase().includes(`"${join(ilhaDa(shaB), 'iniciar.ps1').toLowerCase()}"`), logon.argumentos)
+  assert.equal(logon.pasta.toLowerCase(), ilhaDa(shaB).toLowerCase(), 'a pasta de trabalho vai junto')
+  assert.ok(logon.icone.toLowerCase().startsWith(join(ilhaDa(shaB), 'omni.ico').toLowerCase()), logon.icone)
+  assert.doesNotMatch(logon.argumentos, new RegExp(shaA.slice(0, 12)), 'nada da versão anterior sobra no atalho')
+  assert.deepEqual(readdirSync(inicializar).sort(), ['Omni Ilha.lnk', 'Omni WhatsApp.lnk'], 'reaponta o que existe, sem criar mais nada')
+
+  // E o verificar passa sem conserto à mão: os três atalhos na versão atual.
+  const v = instalar(t, ['verificar', ...cintos], { base: r.base, casa: r.casa, env })
+  assert.equal(v.status, 0, v.erro)
+  assert.equal(passo(v.json, 'atalhos')?.ok, true, JSON.stringify(passo(v.json, 'atalhos')))
+  assert.match(passo(v.json, 'atalhos').detalhe, /^3 na versão atual$/)
+
+  // O modo instalar reaponta igual: a troca de versão não tem dois caminhos.
+  const volta = instalar(t, ['instalar', '-Origem', origem.repo, '-Sha', shaA, ...SEM_ILHA_E_WHATSAPP, ...cintos], { base: r.base, casa: r.casa, env })
+  assert.equal(volta.status, 0, volta.erro)
+  const deVolta = lerAtalho(lnk)
+  assert.ok(deVolta.argumentos.toLowerCase().includes(`"${join(ilhaDa(shaA), 'iniciar.ps1').toLowerCase()}"`), deVolta.argumentos)
 })
 
 // A troca do WhatsApp (plano 6a, T1). O iniciar.ps1 de mentira só anota de onde rodou, na pasta de dados do

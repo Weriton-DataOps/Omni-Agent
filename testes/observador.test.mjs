@@ -386,6 +386,37 @@ test('assinatura v2 estabiliza caminhos variáveis sem expor comando ou segredo'
   assert.equal(first.includes('C:\\tmp'), false)
 })
 
+test('assinatura v2: trecho que só guarda um literal não classifica a falha', () => {
+  // 10/12: três falhas diferentes desta máquina caíram na MESMA assinatura porque o primeiro trecho do
+  // comando era `$s = '<caminho>'` — contrato desatualizado, mutante TAP e atalho fora da versão viraram
+  // a família `$s = <quoted>`, e o que falhou de verdade vinha depois.
+  const base = { tool_name: 'PowerShell', cwd: 'C:\\Users\\wp.santos\\Documents\\Omni-casa-f1', error: 'Exit code 1' }
+  const sig = (command) => assinaturaDiagnosticaFalha({ ...base, tool_input: { command } })
+  const contrato = sig("$s = 'C:\\Temp\\claude\\abc\\scratchpad'\nSet-Location 'C:\\Users\\wp.santos\\Documents\\Omni-casa-f1'\nnpm run check *>&1 | Tee-Object $s\\check.log")
+  const mutante = sig("$s = 'C:\\Temp\\claude\\abc\\mutantes-t3.ps1'; $t = [IO.File]::ReadAllText($s); & $s -Raiz 'C:\\Users\\wp.santos\\Documents\\Omni-casa-f1'")
+  const atalho = sig('$S = "D:\\temp\\claude\\x\\scratchpad"; $V = "C:\\Users\\wp.santos\\AppData\\Local\\omni\\versoes\\06999b5"; powershell -File scripts\\omni-instalar.ps1 verificar')
+  assert.equal(new Set([contrato, mutante, atalho]).size, 3, 'três falhas diferentes, três assinaturas')
+  assert.match(contrato, /family=npm:run:check/, 'a família é o que falhou, não a variável')
+  assert.match(atalho, /family=powershell:file:omni-instalar/)
+})
+
+test('assinatura v2: "=" com comando do lado direito continua sendo o que classifica', () => {
+  const base = { tool_name: 'PowerShell', cwd: 'C:\\p', error: 'Exit code 1' }
+  const familia = (command) => /family=([^|]*)/.exec(assinaturaDiagnosticaFalha({ ...base, tool_input: { command } }))[1]
+  // literal puro é saltado: quem classifica é o comando seguinte
+  assert.equal(familia("$s = 'C:\\x'; node a.mjs"), familia('node a.mjs'))
+  assert.equal(familia('S="C:\\x"\nnode a.mjs'), familia('node a.mjs'))
+  assert.equal(familia('$env:PM2_HOME = \'C:\\ProgramData\\pm2\\home\'; node a.mjs'), familia('node a.mjs'))
+  // comando de verdade atrás de um "=" não é saltado: ele é a falha, não o trecho de depois
+  for (const atribuicao of ['$r = & git status', 'X=$(npm run check)', '$n = (Get-Date)', '$t = [IO.File]::ReadAllText($s)', 'PM2_HOME="/var/pm2" node b.mjs']) {
+    assert.notEqual(familia(`${atribuicao}; node a.mjs`), familia('node a.mjs'), atribuicao)
+  }
+  // e o comando simples continua na família de sempre
+  assert.equal(familia('npm run check'), 'npm:run:check')
+  assert.equal(familia('git status'), 'git:status')
+  assert.equal(familia('Get-Content x.txt'), 'powershell-cmdlet:get-content')
+})
+
 test('assinatura v2 distingue contexto e ferramenta de mensageria', () => {
   const base = {
     tool_name: 'Bash',

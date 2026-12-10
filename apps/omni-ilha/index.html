@@ -279,7 +279,13 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .coluna-cards .int { padding: 9px 14px 8px 64px; }
 /* dois cards na coluna (27/10: o Oracle saiu para a coluna dele): cada um mostra no máximo 3 linhas; o resto vai no title */
 .coluna-cards .int-linhas { overflow: hidden; padding-top: 4px; }
-.coluna-cards .int-linha:nth-child(n+4) { display: none; }
+.coluna-cards .int-linhas:not(#actions-linhas) .int-linha:nth-child(n+4) { display: none; }
+/* o Actions é a exceção (lote 5 do Oracle, 10/12): o resumo manda 5 linhas e o card as mostra, então ele fica
+   um pouco mais alto que o do WhatsApp e as linhas dele são mais justas. A 6ª, se um dia vier, fica de fora. */
+.coluna-cards > .card-actions { flex: 1.2 1 0; }
+#actions-linhas { gap: 1px; }
+#actions-linhas .int-linha { padding: 2px 8px; }
+#actions-linhas .int-linha:nth-child(n+6) { display: none; }
 
 /* card Actions, no molde do card de integração: ícone | cabeçalho, número grande, linhas */
 .card-actions { cursor: pointer; transition: transform .12s, filter .12s; }
@@ -288,6 +294,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 /* decisão esperando por ele: o card acende (só nesse caso; ponto que andou sozinho não acende nada) */
 .card-actions.pede { box-shadow: inset 0 0 0 1px rgba(245, 163, 95, .45), 0 0 18px rgba(245, 163, 95, .18); }
 .card-actions.pede #actions-rotulo { color: var(--ambar); }
+/* o acumulado da fila de decisão, pequeno ao lado do número de hoje: número, não rótulo */
+#actions-acumulado { font: 500 10.5px/1 var(--mono); letter-spacing: 0; color: var(--dim-2); }
 .int { padding: 12px 14px 0 100px; display: flex; flex-direction: column; }
 .int-cab { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .int-cab .bolinha { width: 6px; height: 6px; border-radius: 50%; background: var(--ink); flex: none; }
@@ -676,7 +684,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
                 <div class="lugar-icone" data-icone="actions"></div>
                 <div class="int">
                   <div class="int-cab"><i class="bolinha"></i><b>Actions</b><span>Depósito</span><span class="abre">↗</span></div>
-                  <div class="int-saldo"><span id="actions-total">–</span><i id="actions-rotulo">PONTOS</i></div>
+                  <div class="int-saldo"><span id="actions-total">–</span><i id="actions-acumulado" title="na fila de decisão, sem data"></i><i id="actions-rotulo">PONTOS</i><em id="actions-detalhe" title="o resto das linhas está no painel do Actions"></em></div>
                   <div class="int-linhas" id="actions-linhas"></div>
                 </div>
               </div>
@@ -725,6 +733,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 <script src="nucleo.js"></script>
 <script src="olho.js"></script>
 <script src="cofre-card.js"></script>
+<script src="actions-card.js"></script>
 <script src="renderer.js"></script>
 </body>
 </html>

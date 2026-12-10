@@ -202,9 +202,17 @@ function tokensDoComando(command) {
   return String(command ?? '').match(/"[^"]*"|'[^']*'|[^\s]+/g) ?? []
 }
 
+// Trecho que SÓ guarda um literal numa variável ($s = 'C:\...' no PowerShell, S="..." no bash) não é o
+// comando que falhou. Classificar por ele junta falhas que não têm nada a ver: em 10/12, "contrato
+// desatualizado", "mutante TAP vermelho" e "atalho fora da versão" caíram na mesma família `$s = <quoted>`,
+// com o mesmo Exit code 1, e viraram uma repetição que não existia. Comando do lado direito ($x = & cmd,
+// X=$(cmd), $n = (Get-Date), $t = [IO.File]::ReadAllText(...)) é comando de verdade e continua valendo.
+const SO_ATRIBUI_LITERAL = /^\s*\$?[A-Za-z_][\w:]*\s*=\s*(?:'[^']*'|"[^"]*"|-?\d+(?:\.\d+)?|\$[\w:]+)\s*$/
+
 function segmentoExecutavel(command) {
   const segments = String(command ?? '').split(/&&|\|\||[;\n]/)
   return segments.find((segment) => {
+    if (SO_ATRIBUI_LITERAL.test(segment)) return false
     const executable = nomeExecutavel(tokensDoComando(segment)[0])
     return executable && !['cd', 'chdir', 'set-location', 'pushd', 'popd'].includes(executable)
   }) ?? segments[0] ?? ''

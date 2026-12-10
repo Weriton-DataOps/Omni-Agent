@@ -524,6 +524,15 @@
         "Tarefa do Agendador desligada a mao continua desligada depois de instalar ou atualizar: o Register-ScheduledTask -Force recria a tarefa inteira e a recriada nascia Ready (foi assim que a oraculo-vigia religou sozinha em 09/12 as 23:00 e rodou duas vezes sem identidade). Agora ela e registrada ja desabilitada, sem janela em que o Agendador pudesse dispara-la, o verificar mostra 'desligada a mao' sem ficar vermelho, e o JSON do omni-tarefas.ps1 ganhou o campo desabilitadas.",
         "O instalador solta o iniciar.ps1 do WhatsApp sem herdar handles: o Start-Process -Redirect* do iniciar fazia o servico e a ponte nascerem com os handles herdaveis de quem o chamou, e lidos por pipeline eles penduravam o instalador ate alguem morrer. O passo whatsapp-no-ar agora espera so o iniciar e decide pelo codigo de saida dele; o que ele tem a contar segue em logs\\iniciar.log."
       ]
+    },
+    {
+      "version": "0.38.2",
+      "changes": [
+        "Sem sessao para entrar agora deixou de ser fim de linha: a ponte do Oracle responde \"na fila\" e o carteiro le esse estado na resposta do POST, sem gravar recibo nem marca local que impeca a proxima varredura de pegar a execucao de novo. O relato e um por execucao enquanto a espera durar, nao um a cada 60 s, e a espera ficou curta — o carteiro olha as sessoes vivas a cada 5 s e varre assim que uma abre ou desocupa.",
+        "O card Actions da ilha mostra o que mexeu hoje no numero grande, com o acumulado da fila de decisao pequeno ao lado, e desenha as 5 linhas que o resumo manda, com \"+N no painel\" para o que ficou de fora; ele dizia \"PRA VOCE 102\", que era o deposito inteiro, e 97 daqueles 104 eram vereditos, testes e itens propostos sem data nenhuma. A linha da caixa do Rick passou a mostrar o estado na tela (esperando voce, esperando sessao, andando): o que anda sozinho fica verde e quieto, o que espera por ele pisca. Oracle antigo, sem os campos novos, continua como era.",
+        "O \"Omni Ilha.lnk\" da Inicializacao, que o dono poe a mao, e reapontado pelo instalar e pelo atualizar em vez de envelhecer apontando para uma versao que a poda apaga (a ilha parava de subir no logon e o conserto era a mao depois de cada troca); onde ele nao existe, nada e criado. O calculo da pasta de cada atalho, copiado em tres lugares, virou uma resposta so para quem cria e para quem confere.",
+        "O observador nao anota mais atribuicao de variavel como se fosse execucao: trecho que SO atribui literal (texto entre aspas, numero ou outra variavel) e pulado, e so esse — $x = & comando e X=$(comando) continuam sendo comando."
+      ]
     }
   ]
 }
