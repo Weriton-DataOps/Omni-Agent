@@ -498,10 +498,25 @@ function Trocar-WhatsApp([string]$raiz) {
   return $true
 }
 
+# O iniciar.ps1 deixa o serviço e a ponte rodando, e os cria com Start-Process -Redirect*, que vai pelo
+# CreateProcess com bInheritHandles: eles nascem com os handles herdáveis de quem chamou o iniciar — os nossos.
+# Lido por pipeline (Rodar espera o EOF), isso pendura o instalador até o serviço morrer, e foi o que
+# aconteceu em 09/12 23:00 (o iniciar.log mostra serviço e ponte de pé às 23:00:31 e o instalar seguiu preso).
+# Então aqui o iniciar sai sem nenhum handle nosso: Start-Process sem -Redirect* usa o ShellExecute, que não
+# herda nada. Esperamos só o iniciar.ps1, pelo código de saída; o que ele tem a contar está no iniciar.log.
 function Subir-WhatsApp([string]$raiz) {
-  $r = Rodar 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $raiz 'servicos\whatsapp\omni\iniciar.ps1')) $null
-  $ok = ($r.codigo -eq 0)
-  $detalhe = if ($ok) { 'serviço no ar' } else { 'o iniciar.ps1 saiu com ' + $r.codigo + '; detalhe em logs\iniciar.log' }
+  $ps1 = Join-Path $raiz 'servicos\whatsapp\omni\iniciar.ps1'
+  try {
+    $p = Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -PassThru `
+      -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $ps1 + '"'))
+    $p.WaitForExit()
+    $codigo = $p.ExitCode
+  } catch {
+    Passo 'whatsapp-no-ar' $false ('não deu para rodar o iniciar.ps1: ' + $_.Exception.Message)
+    return
+  }
+  $ok = ($codigo -eq 0)
+  $detalhe = if ($ok) { 'serviço no ar' } else { 'o iniciar.ps1 saiu com ' + $codigo + '; detalhe em logs\iniciar.log' }
   Passo 'whatsapp-no-ar' $ok $detalhe
 }
 
