@@ -1231,3 +1231,81 @@ para um turno próprio, com ponto datado do `omni.db` antes da importação.
   e `--oracle` explícitos, a armadilha 10 + `tar` com caminho absoluto, e o atalho do Startup na
   varredura do instalador.
 - A **vigia da ponte segue DESLIGADA**, esperando o lote 4 do Oracle.
+
+## O lote 0.38.0 — a chave da vigia da ponte, as armadilhas e os cards (09/12/2026, terceiro turno do 6b)
+
+Ordem do dono, pelo `omni-55`: **um PR**, release 0.38.0, com cinco itens, e **parar com a chave da vigia
+desligada**. O que cada item virou.
+
+### 1. A chave da casa que leva a vigia ao `servir` do `oraculo`
+
+O buraco: o Oracle liga a vigia com `PONTE_VIGIA=ligar` + `ORACULO_TOKEN` (escopo ponte) no ambiente do
+`servir` (desenho `docs/desenho/2026-12-09-vigia-da-ponte.md`, no repo dele), e o `subir()` do supervisor
+só passava `OMNI_API` e `OMNI_API_TOKEN`: o token `api/oraculo/ponte`, que está no cofre desde a 0.37.0,
+não chegava ao filho. O token **não** foi para variável do Windows nem para arquivo.
+
+- **`runtime/casa/loja-chaves.mjs` (novo)** — catálogo congelado (`CHAVES`), hoje com uma chave:
+  `ponte-vigia`, padrão **desligada**. Tabela `chaves` no `nucleo.db` (migração `versao: 2`), id
+  `maquina || '/' || chave`, linha ausente = desligada, e cada mudança cai no `_diario` por gatilho.
+  `lerChave` **não grava** (leitura é leitura) e `definirChave` devolve `mudou: false` quando nada muda.
+- **`runtime/nucleo.mjs`** — `nucleo chaves` lista o catálogo com o estado de cada chave;
+  `nucleo chave --nome <x>` lê; `--ligar` / `--desligar` mudam. Os dois juntos é erro de uso (2) e chave
+  fora do catálogo é recusa (3), sem eco do argumento.
+- **`runtime/casa/ambiente-agente.mjs` (novo)** — o ambiente extra de **um** agente e de mais nenhum:
+  fora do `oraculo` devolve `{}`; chave desligada devolve `{}` **sem abrir o cofre**; token fora do
+  formato conta como ausente. Qualquer falha vira degradação `servir.ponte-vigia` e `{}` — a falta da
+  ponte não derruba o `servir`. O valor **nunca** vai ao log: só o `code`/`message`, cortados em 120.
+- **`runtime/casa/supervisor.mjs`** — opção `ambiente`, pedida **a cada subida**, dentro de try/catch (o
+  segredo de ontem pode não valer hoje), e espalhada **antes** de `OMNI_API`/`OMNI_API_TOKEN`: nada troca
+  a API do Omni nem o token dele por este caminho.
+- **`runtime/servir.mjs`** — liga as três pontas: `chaveLigada` lê o `nucleo.db`, `token` pede ao cofre
+  com motivo próprio (`vigia da ponte no servir` — uma linha em `usos` por subida, separada do cache do
+  `chamar`), `degradar` grava em `degradacoes.jsonl`.
+
+### 2. As fontes explícitas: fora, com razão
+
+O contrato do executor só tem `executor.comando` e `executor.modos` (o `VARIAVEL` do validador é de
+`tarefa.variaveis`, do agendador, não do `servir`). Um campo de fontes exigiria mudar o
+`executor/agente.json` **do repo do Oracle**, que não posso tocar, e o validador de todos os agentes.
+Além disso a única fonte que existe hoje, `PONTE_REPO`, já tem por padrão `Weriton-DataOps/Actions` — o
+repo certo — e, se mudar, atravessa por herança do env de quem sobe o `servir`, sem código novo; e
+`ORACULO_API` é proibido vir de fora, porque a vigia o sobrescreve com a porta real. Ficou fora, como o
+dono autorizou ("se não couber simples, deixe fora e diga").
+
+### 3. As três armadilhas
+
+- **Armadilha 10 (a Listagem-Tem e o ❯):** o passo do plugin lia o **desenho** da lista do
+  `claude plugin list`, e o marcador muda com o shell (`>` no PowerShell, `❯` no Git Bash). No Git Bash o
+  instalador concluía que nada estava instalado e tentava instalar em cima. Agora as duas listagens vão
+  com `--json` e a escolha é por campo — mercado por `name`, plugin por `id` —, e JSON que não parseia é
+  **falha do passo**, nunca "não instalado".
+- **Armadilha 7 (tar):** o `iniciar.ps1` da ilha chama o `tar.exe` pelo **caminho absoluto** do System32.
+  Em sessão de agente o PATH traz `C:\Program Files\Git\usr\bin` na frente e o tar do MSYS não abre zip:
+  era "falha ao extrair" com o zip inteiro, baixado e conferido, parado no cache.
+- **O atalho do Startup:** a `Verificar-Atalhos` passou a conferir o `Omni Ilha.lnk` da inicialização, não
+  só o do Desktop e o do menu — era a dívida anotada neste documento (o único atalho que envelhecia calado).
+
+### 4. Os cards da ilha e o nome Oracle
+
+- `ce687f6` do ramo local `fix/ilha-cards` veio por `cherry-pick -x`: o card do agente ausente esmaece só
+  o ícone e o olho, e não o card inteiro. Confirmado contra o `index.html` de agora — os seletores da
+  regra nova (`.lugar-icone`, `.or-palco`, `#actions-rotulo`, `#oracle-rotulo`, `#oracle-estado`,
+  `.card-oracle`) existem nos cards vivos, e o `.int-vazio` é o nó que o `renderer.js` cria.
+- Nos textos visíveis, o nome é **Oracle**. O rótulo do painel passou a sair do catálogo da ilha e não do
+  `painel` do `agente.json` — o manifesto é arquivo do repo do Oracle, segue com a grafia antiga, e era
+  ele que nomeava a janela do painel instalado. Os nomes técnicos ficam todos: id do agente, pasta, rota,
+  banco e token continuam `oraculo`.
+
+### 5. As provas
+
+| prova | resultado |
+| --- | --- |
+| teste vermelho primeiro | lido em cada item: `--json` (`actual: ['plugin marketplace add …','plugin install …']`), tar (`/usr/bin/tar: Cannot connect to D: resolve failed`), atalho (`actual: '2 na versão atual'`), nome (`actual: ['agentes.js','main.js','preload.js','renderer.js']`) |
+| mutantes por asserção | **17/17 mortos**, cada um pela asserção certa: M1 agente, M2 chave desligada, M3 formato do token, M4 token no log, M5 ordem no env, M6 cache do extra, M7 `mudou`, M8 leitura que grava, M9 `--desligar` como leitura, M10 `ambiente` sem chegar ao supervisor, M11 token pelo cache do `chamar`, M12 grafia antiga no catálogo, M13 rótulo saindo do manifesto, M14 catálogo rotulando desconhecido, M15 card apagado inteiro (o defeito de 09/12), M16 "NÃO INSTALADO" cobrindo o INSTALAR, M17 nada marcando o ausente |
+| integridade do release | `testes/integridade-release.test.mjs` 6/6 verde, com o `releaseFingerprint` regravado depois do `build:ts` |
+
+### O estado em que este lote para
+
+A **chave `ponte-vigia` nasce e fica DESLIGADA**: nenhuma linha em `chaves`, nada de `PONTE_VIGIA` nem de
+`ORACULO_TOKEN` no env de ninguém, e o `servir` sobe como antes. Ligar é um comando do dono
+(`nucleo chave --nome ponte-vigia --ligar`), reversível pelo `--desligar`, e o estado se lê sem mudar nada.
