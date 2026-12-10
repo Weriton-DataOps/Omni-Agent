@@ -72,7 +72,7 @@ function actions() {
   // AGENTE_FALSO_FILA: execução já na fila quando o agente sobe (sem campainha).
   if (process.env.AGENTE_FALSO_FILA) {
     const id = process.env.AGENTE_FALSO_FILA
-    execucoes.set(id, { id, estado: 'na fila', instrucao: 'parada desde antes', projeto: null, slug: null, destino: null, eventos: [] })
+    execucoes.set(id, { id, estado: 'na fila', instrucao: 'parada desde antes', projeto: null, slug: 'gaveta', destino: null, eventos: [] })
   }
   const responder =(res, status, corpo) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(corpo)) }
   const servidor = createServer((req, res) => {
@@ -92,7 +92,7 @@ function actions() {
       }
       if (url.pathname === '/v1/actions/execucoes' && req.method === 'POST') {
         const id = process.env.AGENTE_FALSO_EXECUCAO ?? '20261109-120000-abcd'
-        execucoes.set(id, { id, estado: 'na fila', instrucao: corpo?.instrucao ?? '', projeto: null, slug: null, destino: null, eventos: [] })
+        execucoes.set(id, { id, estado: 'na fila', instrucao: corpo?.instrucao ?? '', projeto: null, slug: 'gaveta', destino: null, eventos: [] })
         responder(res, 200, { ok: true, dados: { id } })
         anotar({ campainha: await omni('POST', '/despachos', { agente: 'falso', execucao: id }) })
         return undefined
