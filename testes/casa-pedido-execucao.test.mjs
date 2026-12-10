@@ -6,31 +6,34 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { escolherDestino, montarPedido } from '../runtime/casa/pedido-execucao.mjs'
+import { donoDaExecucao, escolherDestino, montarPedido } from '../runtime/casa/pedido-execucao.mjs'
 import { sessoesVivas } from '../runtime/casa/sessoes-vivas.mjs'
 
-test('destino: sessão da pasta do projeto; senão Actions; senão a ociosa mais nova do Omni', () => {
+test('dono: a pasta do projeto; sem projeto, ponto do Actions é do Actions; o resto não tem dono', () => {
+  const pastaActions = 'C:\\U\\Actions'
+  const projeto = { nome: 'Station', pasta: 'C:\\U\\Station' }
+  assert.equal(donoDaExecucao({ projeto: 'Station' }, { projeto, pastaActions }), 'C:\\U\\Station')
+  assert.equal(donoDaExecucao({ projeto: 'Station', slug: 'ideia' }, { projeto, pastaActions }), 'C:\\U\\Station', 'projeto ganha do ponto')
+  assert.equal(donoDaExecucao({ projeto: 'Lens', slug: 'ideia' }, { projeto: null, pastaActions }), '', 'projeto desconhecido não vira Actions')
+  assert.equal(donoDaExecucao({ projeto: 'Bot' }, { projeto: { nome: 'Bot', pasta: '' }, pastaActions }), '', 'projeto sem pasta não tem dono')
+  assert.equal(donoDaExecucao({ projeto: '', slug: 'ideia' }, { pastaActions }), pastaActions)
+  assert.equal(donoDaExecucao({ projeto: '', slug: '' }, { pastaActions }), '', 'nem projeto nem ponto: ninguém')
+})
+
+test('destino: só sessão da pasta do dono; a de outro projeto nunca serve', () => {
   const S = [
-    { nome: 'omni-a0', cwd: 'C:\\Users\\x\\Omni', status: 'busy', startedAt: 1 },
     { nome: 'omni-24', cwd: 'c:\\users\\x\\omni', status: 'idle', startedAt: 5 },
-    { nome: 'omni-old', cwd: 'C:\\Users\\x\\Omni', status: 'idle', startedAt: 2 },
+    { nome: 'actions-9', cwd: 'C:\\Users\\x\\Actions', status: 'idle', startedAt: 9 },
     { nome: 'station-1', cwd: 'C:\\Users\\x\\Station\\sub', status: 'busy', startedAt: 3 },
     { nome: 'station-2', cwd: 'C:\\Users\\x\\Station', status: 'idle', startedAt: 1 }
   ]
-  const base = { pastaActions: 'C:\\Users\\x\\Actions', pastaOmni: 'C:\\Users\\x\\Omni' }
-  const projeto = escolherDestino(S, { ...base, pastaProjeto: 'C:\\Users\\x\\Station' })
-  assert.equal(projeto.nome, 'station-2', 'ociosa da pasta do projeto primeiro')
-  assert.equal(projeto.motivo, 'sessão aberta na pasta do projeto')
-  assert.equal(escolherDestino([{ nome: 'irma', cwd: 'C:\\Users\\x\\StationNova', status: 'idle', startedAt: 9 }, S[1]], { ...base, pastaProjeto: 'C:\\Users\\x\\Station' }).nome, 'omni-24', 'pasta irmã com prefixo igual não conta')
-  const actions = escolherDestino([...S, { nome: 'actions-9', cwd: 'C:\\Users\\x\\Actions', status: 'busy', startedAt: 0 }], base)
-  assert.equal(actions.nome, 'actions-9')
-  assert.equal(actions.motivo, 'sessão aberta no Actions')
-  const omni = escolherDestino(S, base)
-  assert.equal(omni.nome, 'omni-24', 'a ociosa mais nova do Omni')
-  assert.equal(omni.motivo, 'sessão ociosa mais nova no Omni')
-  assert.equal(escolherDestino(S, { ...base, excluir: ['omni-24'] }).nome, 'omni-old', 'nunca a sessão excluída')
-  assert.equal(escolherDestino(S.filter((s) => s.status === 'busy' && !s.cwd.includes('Station')), base), null, 'Omni ocupado não recebe')
-  assert.equal(escolherDestino(undefined, base), null)
+  const d = escolherDestino(S, 'C:\\Users\\x\\Station')
+  assert.equal(d.nome, 'station-2', 'ociosa da pasta do projeto primeiro')
+  assert.equal(d.motivo, 'sessão aberta na pasta do projeto')
+  assert.equal(escolherDestino(S.slice(0, 3), 'C:\\Users\\x\\Station').nome, 'station-1', 'subpasta conta')
+  assert.equal(escolherDestino([...S.slice(0, 2), { nome: 'irma', cwd: 'C:\\Users\\x\\StationNova', status: 'idle', startedAt: 9 }], 'C:\\Users\\x\\Station'), null, 'projeto fechado espera: nem Actions, nem Omni, nem pasta irmã')
+  assert.equal(escolherDestino(S, ''), null, 'sem dono, ninguém recebe')
+  assert.equal(escolherDestino(undefined, 'C:\\Users\\x\\Station'), null)
 })
 
 test('pedido: instrução, contexto, regras e a devolução pelas mãos do Actions', () => {
@@ -39,7 +42,7 @@ test('pedido: instrução, contexto, regras e a devolução pelas mãos do Actio
   const t = montarPedido(ex, { projeto: pr, ponto: { slug: 'exe', titulo: 'T', proximoPasso: 'rodar', potencial: { nivel: 2, motivo: 'm' } }, maos: 'M.mjs' })
   for (const trecho of [
     'migra o card', '## Projeto: Omni', 'Pasta: C:\\O', 'Fase: f', 'Dor do momento: d', '- Alfa — 01/12/2026',
-    '## Ponto do Actions: T (exe)', 'node "M.mjs" ponto exe', 'Próximo passo registrado: rodar', 'Potencial: ▲▲ — m', 'Sem push',
+    '## Ponto do Actions: T (exe)', 'node "M.mjs" ponto exe', 'Próximo passo registrado: rodar', 'Potencial: ▲▲ — m', 'Sem push', 'não repasse a outra sessão por mensagem',
     'node "M.mjs" execucao 20261022-101010-abcd --estado andando', 'node "M.mjs" execucao 20261022-101010-abcd --estado concluida',
     'node "M.mjs" execucao 20261022-101010-abcd --estado bloqueada', 'node "M.mjs" execucao 20261022-101010-abcd --estado falhou'
   ]) assert.ok(t.includes(trecho), trecho)

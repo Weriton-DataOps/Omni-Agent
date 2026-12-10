@@ -3,7 +3,7 @@
 // entrega por um `claude -p` de vida curta. Tudo pelo `chamar`, com o token de visita. Cada execução
 // termina num recibo (assumido, recusado ou falhou) que vira a linha do despacho no omni.db.
 import { aceitaPapel, rotaDeclarada } from './chamar-agente.mjs'
-import { escolherDestino, montarPedido } from './pedido-execucao.mjs'
+import { donoDaExecucao, escolherDestino, montarPedido } from './pedido-execucao.mjs'
 
 const AMOSTRA_ASSUMIR = '/v1/actions/execucoes/20261109-120000-abcd/assumir'
 const VISITA = { papel: 'visita' }
@@ -27,7 +27,7 @@ const SEGUE_NA_FILA = 'sem sessão agora: segue na fila'
 
 export function criarCarteiro({
   chamar, agentes, sessoes, entregar, gravarPedido, marcar, maos,
-  pastaActions = '', pastaOmni = '', log = () => {}, intervaloMs = 60_000, intervaloSessoesMs = 5_000
+  pastaActions = '', log = () => {}, intervaloMs = 60_000, intervaloSessoesMs = 5_000
 }) {
   const corridas = new Map() // agente -> { promessa, repetir }
   const espera = new Set() // agente/execução cuja espera por sessão já foi relatada
@@ -87,16 +87,21 @@ export function criarCarteiro({
     const eventoResposta = ex.destino ? ex.eventos?.at(-1) : null
     const resposta = eventoResposta?.resposta || ''
     const vivas = sessoes()
+    const dono = donoDaExecucao(ex, { projeto, pastaActions: mesa.raiz })
     const mesma = ex.destino && vivas.find((s) => s.nome === ex.destino.nome)
     const destino = mesma
       ? { ...mesma, motivo: 'a mesma sessão que já está no trabalho' }
-      : escolherDestino(vivas, { pastaProjeto: projeto?.pasta || '', pastaActions: mesa.raiz, pastaOmni })
+      : escolherDestino(vivas, dono)
     if (!destino) {
       // a espera já relatada é silêncio: nem POST (que viraria comentário na issue), nem recibo novo — e
       // nada disso impede esta mesma rodada, ou a próxima, de entregá-la quando aparecer sessão.
       if (jaRelatada) { esperar(chave); return null }
-      const onde = projeto?.pasta || mesa.raiz
-      const r = await estado(agente, id, { estado: 'sem sessão', nota: `nenhuma sessão do VS Code aberta para receber; abra uma em ${onde}` })
+      const falta = dono
+        ? `nenhuma sessão do VS Code aberta para receber; abra uma em ${dono}`
+        : ex.projeto
+          ? `o projeto ${ex.projeto} não tem pasta cadastrada; sem dono, não vai para sessão nenhuma`
+          : 'a demanda não diz de qual projeto é; sem dono, não vai para sessão nenhuma'
+      const r = await estado(agente, id, { estado: 'sem sessão', nota: falta })
       if (estadoGravado(r) === NA_FILA) {
         // o agente a devolveu à fila: o recibo diz que ela está na caixa esperando, não que falhou, e é
         // gravado uma vez só (cada marca soma uma tentativa no omni.db).
