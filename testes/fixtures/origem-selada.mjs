@@ -14,6 +14,7 @@ const AVULSOS = [
   'package.json',
   'apps/omni-ilha/package.json',
   'apps/omni-ilha/iniciar.ps1',
+  'apps/omni-ilha/omni.ico', // o atalho da ilha só ganha ícone se o .ico estiver na versão instalada
   'servicos/whatsapp/package.json',
   'servicos/whatsapp/omni/iniciar.ps1',
   'servicos/whatsapp/omni/vigia-servico.vbs',

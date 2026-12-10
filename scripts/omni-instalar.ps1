@@ -301,6 +301,17 @@ function Rodar-Npm([string]$passo, [string]$pasta, [string[]]$argumentos) {
   if ($r.codigo -ne 0) { Falhar $passo ('npm ' + ($argumentos -join ' ') + ' saiu com ' + $r.codigo) }
 }
 
+# As pastas dos atalhos: as de verdade do Windows, ou as que o teste manda (nenhum teste encosta na Área de
+# Trabalho nem na Inicialização reais). Quem cria e quem confere leem a mesma resposta.
+function Pastas-DeAtalho {
+  if ($PastaAtalhos) { return @($PastaAtalhos) }
+  return @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))
+}
+function Pasta-Inicializar {
+  if ($PastaInicializar) { return $PastaInicializar }
+  return [Environment]::GetFolderPath('Startup')
+}
+
 # Mesmo molde do atalho do WhatsApp que já roda nesta casa: conhost sem janela chamando o PowerShell.
 function Criar-Atalho([string]$pasta, [string]$nome, [string]$ps1, [string]$icone) {
   [IO.Directory]::CreateDirectory($pasta) | Out-Null
@@ -320,8 +331,17 @@ function Preparar-Ilha([string]$raiz) {
   # O postinstall do Electron morre calado no Node 24; o -SoPreparar termina a extração pelo cache.
   $r = Rodar 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $ilha 'iniciar.ps1'), '-SoPreparar') $null
   if ($r.codigo -ne 0) { Falhar 'ilha' ('o Electron da ilha não ficou pronto (saída ' + $r.codigo + ')') }
-  $pastas = if ($PastaAtalhos) { @($PastaAtalhos) } else { @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs')) }
-  $criados = foreach ($pasta in $pastas) { Criar-Atalho $pasta 'Omni Ilha' (Join-Path $ilha 'iniciar.ps1') (Join-Path $ilha 'omni.ico') }
+  $ps1 = Join-Path $ilha 'iniciar.ps1'
+  $icone = Join-Path $ilha 'omni.ico'
+  $criados = foreach ($pasta in (Pastas-DeAtalho)) { Criar-Atalho $pasta 'Omni Ilha' $ps1 $icone }
+  # A ilha no logon é escolha do dono: ele põe um "Omni Ilha.lnk" na Inicialização à mão, e o instalar nunca
+  # cria esse. O que já está lá, porém, envelhecia apontando para uma versão que a poda apaga, e a ilha
+  # parava de subir no logon (conserto à mão depois de cada troca, até 10/12). Existe, reaponta; não existe,
+  # não inventa.
+  $inicializar = Pasta-Inicializar
+  if (Test-Path -LiteralPath (Join-Path $inicializar 'Omni Ilha.lnk')) {
+    $criados = @($criados) + (Criar-Atalho $inicializar 'Omni Ilha' $ps1 $icone)
+  }
   Passo 'ilha' $true ('Electron pronto; atalho em ' + (@($criados) -join ', '))
 }
 
@@ -329,8 +349,7 @@ function Preparar-WhatsApp([string]$raiz) {
   $servico = Join-Path $raiz 'servicos\whatsapp'
   Rodar-Npm 'whatsapp' $servico @('ci')
   Rodar-Npm 'whatsapp' $servico @('run', 'build')
-  $pasta = if ($PastaInicializar) { $PastaInicializar } else { [Environment]::GetFolderPath('Startup') }
-  $criado = Criar-Atalho $pasta 'Omni WhatsApp' (Join-Path $servico 'omni\iniciar.ps1') $null
+  $criado = Criar-Atalho (Pasta-Inicializar) 'Omni WhatsApp' (Join-Path $servico 'omni\iniciar.ps1') $null
   Passo 'whatsapp' $true ('serviço compilado; sobe no logon por ' + $criado)
 }
 
@@ -605,13 +624,11 @@ function Verificar-Casa([string]$raiz) {
 
 # Cada atalho que existe precisa chamar o iniciar.ps1 da versão atual; pasta sem atalho não reprova.
 # A pasta de inicialização entra na varredura da ilha também: quem quer a ilha no logon põe um
-# "Omni Ilha.lnk" lá (o instalar não cria esse), e era o único atalho que podia envelhecer calado,
-# apontando para uma versão que a limpeza do instalar apaga.
+# "Omni Ilha.lnk" lá à mão (o instalar não cria esse, só reaponta o que encontra).
 function Verificar-Atalhos([string]$raiz) {
-  $pastasIlha = if ($PastaAtalhos) { @($PastaAtalhos) } else { @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs')) }
-  $inicializar = if ($PastaInicializar) { $PastaInicializar } else { [Environment]::GetFolderPath('Startup') }
+  $inicializar = Pasta-Inicializar
   $esperados = @()
-  foreach ($pasta in @($pastasIlha) + @($inicializar)) { $esperados += , @((Join-Path $pasta 'Omni Ilha.lnk'), (Join-Path $raiz 'apps\omni-ilha\iniciar.ps1')) }
+  foreach ($pasta in @(Pastas-DeAtalho) + @($inicializar)) { $esperados += , @((Join-Path $pasta 'Omni Ilha.lnk'), (Join-Path $raiz 'apps\omni-ilha\iniciar.ps1')) }
   $esperados += , @((Join-Path $inicializar 'Omni WhatsApp.lnk'), (Join-Path $raiz 'servicos\whatsapp\omni\iniciar.ps1'))
   $shell = New-Object -ComObject WScript.Shell
   $vistos = 0; $tortos = @()
