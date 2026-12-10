@@ -334,7 +334,7 @@ ipcMain.handle('whatsapp', (evento) => (daIlha(evento) ? lerWhatsapp(processos()
 const janelasAgente = new Map(); // agente → { janela, agente: o montado da agentes.js }
 const donoDaJanela = new Map(); // webContents.id → agente
 const abrindo = new Set();
-// O depósito Actions é uma página dentro do painel do Oráculo (antes era a janela local desta pasta).
+// O depósito Actions é uma página dentro do painel do Oracle (antes era a janela local desta pasta).
 const PAGINA_ACTIONS = 'actions/actions.html';
 
 // Uma página dentro da pasta da interface do agente, ou null se sai dela ou não existe.
@@ -452,7 +452,7 @@ ipcMain.on('abrir-overcore', (evento) => {
   abrirOvercore();
 });
 ipcMain.handle('overcore:resumo', (evento) => (daIlha(evento) ? resumoOvercore() : null));
-// os cards do Oráculo e do Actions: o resumo vem do Oráculo pela casa ({ ausente: true } sem ele instalado)
+// os cards do Oracle e do Actions: o resumo vem do Oracle pela casa ({ ausente: true } sem ele instalado)
 ipcMain.handle('oracle:resumo', (evento) => (daIlha(evento) ? (paineis ? paineis.resumo('oraculo', '/v1/oraculo/resumo') : SEM_CASA) : null));
 ipcMain.handle('actions:resumo', (evento) => (daIlha(evento) ? (paineis ? paineis.resumo('oraculo', '/v1/actions/resumo') : SEM_CASA) : null));
 // ── botão INSTALAR do card apagado (F2, plano 5c): ele escolhe a pasta do agente, instalar-agente.js chama o

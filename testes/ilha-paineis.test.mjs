@@ -99,7 +99,7 @@ test('agente que recusa ou cai: o card volta ok false com o erro dele, nunca o c
     'GET /v1/agentes': { status: 200, corpo: { ok: true, agentes: [ORACULO] } },
     'POST /v1/agentes/oraculo/chamar': { status: 200, corpo: { status: 200, corpo: 'texto' } }
   })
-  assert.deepEqual(await criarPaineis({ chamar: mudo.chamar, existe }).resumo('oraculo', '/v1/actions/resumo'), { ok: false, erro: 'Oráculo fora do ar' })
+  assert.deepEqual(await criarPaineis({ chamar: mudo.chamar, existe }).resumo('oraculo', '/v1/actions/resumo'), { ok: false, erro: 'Oracle fora do ar' })
 })
 
 test('lista torta da casa não monta nada além dos conhecidos ausentes', async () => {
