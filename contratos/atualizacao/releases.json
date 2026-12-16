@@ -539,6 +539,12 @@
       "changes": [
         "Demanda do Actions so vai para a sessao aberta na pasta do projeto dela. Sem projeto, com projeto que o Actions nao conhece, ou com a sessao do dono fechada, ela espera na fila e diz por que: nao cai mais na sessao do Actions nem na do Omni. O pedido que a sessao recebe passou a mandar devolver o que nao for da pasta dela, sem repassar a outra sessao por mensagem."
       ]
+    },
+    {
+      "version": "0.38.4",
+      "changes": [
+        "O carteiro entrega a sessao pela identidade dela, nao pelo nome: rele o nome na hora de entregar e, se ele mudou no meio, tenta mais uma vez com o novo. Sessao que fecha antes de receber devolve a execucao a fila em vez de falhar, sessao recem-aberta espera 15 segundos assentar, e a resposta de uma demanda acha a mesma sessao mesmo depois de renomeada."
+      ]
     }
   ]
 }
