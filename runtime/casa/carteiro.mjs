@@ -25,24 +25,54 @@ const estadoGravado = (r) => (r?.status === 200 ? String(r?.corpo?.dados?.estado
 const NA_FILA = 'na fila'
 const SEGUE_NA_FILA = 'sem sessão agora: segue na fila'
 
+// O nome de uma sessão é rótulo e muda (16/12: "omni-54" virou outro nome 5 s depois de abrir, e a entrega
+// feita por ele falhou de vez). Quem identifica é o sessionId; o nome só serve lido na hora de usar. O pid
+// desempata a mesma conversa aberta em duas janelas. Retrato sem sessionId ainda casa pelo nome.
+function acharSessao(vivas, alvo) {
+  if (!alvo?.sessionId) return vivas.find((s) => s.nome === alvo?.nome) ?? null
+  const mesmas = vivas.filter((s) => s.sessionId === alvo.sessionId)
+  return mesmas.find((s) => s.pid === alvo.pid) ?? mesmas[0] ?? null
+}
+
+// A resposta que ainda não chegou a sessão nenhuma. Normalmente é o último evento; quando a sessão some
+// entre o assumir e a entrega, sobram depois dela o "assumida por" e a volta à fila, e ela continua valendo.
+// Se houve esse sumiço, só vale como resposta se o pedido original já tinha sido entregue a alguém.
+function respostaPendente(eventos) {
+  let sumiu = false
+  for (const ev of [...(eventos ?? [])].reverse()) {
+    if (ev?.resposta) return !sumiu || eventos.some((e) => /^entregue a /.test(e?.nota ?? '')) ? ev : null
+    if (ev?.estado === 'enviada' && /^assumida por /.test(ev.nota ?? '')) sumiu = true
+    else if (ev?.estado !== NA_FILA && ev?.estado !== 'sem sessão') return null
+  }
+  return null
+}
+
 export function criarCarteiro({
   chamar, agentes, sessoes, entregar, gravarPedido, marcar, maos,
-  pastaActions = '', log = () => {}, intervaloMs = 60_000, intervaloSessoesMs = 5_000
+  pastaActions = '', log = () => {}, intervaloMs = 60_000, intervaloSessoesMs = 5_000,
+  agora = Date.now, assentarMs = 15_000
 }) {
   const corridas = new Map() // agente -> { promessa, repetir }
-  const espera = new Set() // agente/execução cuja espera por sessão já foi relatada
+  const espera = new Map() // agente/execução que espera por sessão -> a espera já foi relatada?
   let parado = false
   let timer = null
   let olho = null
   let retrato = null
 
-  const retratoDasSessoes = () => (sessoes() || []).map((s) => `${s?.nome}|${s?.status}|${s?.cwd}`).sort().join('|')
+  // Sessão recém-aberta ainda está carregando e trocando de nome: espera assentar. Relógio que andou para
+  // trás (idade negativa) não segura ninguém.
+  function assentada(s) {
+    const idade = agora() - (s?.startedAt || 0)
+    return idade < 0 || idade >= assentarMs
+  }
+
+  const retratoDasSessoes = () => (sessoes() || []).map((s) => `${s?.nome}|${s?.status}|${s?.cwd}|${assentada(s)}`).sort().join('|')
 
   // Enquanto alguém espera por sessão, dormir os 60 s inteiros é desperdício: a sessão que abre (ou que
   // desocupa) é o gatilho natural. O olho só existe durante a espera — fila sem espera não paga leitura de
   // sessão nenhuma — e nunca é o que faz a entrega acontecer: quem entrega é a varredura, com ou sem ele.
-  function esperar(chave) {
-    espera.add(chave)
+  function esperar(chave, relatada = true) {
+    espera.set(chave, relatada)
     if (olho || parado) return
     retrato = retratoDasSessoes()
     olho = setInterval(() => {
@@ -65,12 +95,39 @@ export function criarCarteiro({
     return r
   }
 
+  // Falta de sessão, antes ou depois de assumir: o agente decide se a execução volta à fila.
+  async function relatarEspera(agente, id, chave, falta) {
+    const r = await estado(agente, id, { estado: 'sem sessão', nota: falta })
+    if (estadoGravado(r) === NA_FILA) {
+      // o agente a devolveu à fila: o recibo diz que ela está na caixa esperando, não que falhou, e é
+      // gravado uma vez só (cada marca soma uma tentativa no omni.db).
+      esperar(chave)
+      return { estado: 'recebido', detalhe: SEGUE_NA_FILA }
+    }
+    return { estado: 'falhou', detalhe: 'sem sessão' }
+  }
+
+  // Entrega à sessão escolhida pelo nome que ela tem AGORA. Recusada e com outro nome: mais uma tentativa,
+  // e só uma. Só repete o que o mensageiro disse que não enviou (FALHOU): prazo estourado pode ter saído.
+  async function entregarPelaIdentidade(alvo, arquivo) {
+    const primeira = acharSessao(sessoes() || [], alvo)
+    if (!primeira) return { sumiu: true }
+    const r = await entregar(primeira.nome, arquivo)
+    if (r.ok || !/FALHOU/.test(r.motivo ?? '')) return { ...r, nome: primeira.nome }
+    const segunda = acharSessao(sessoes() || [], alvo)
+    if (!segunda) return { sumiu: true }
+    if (segunda.nome === primeira.nome) return { ...r, nome: primeira.nome }
+    log(`${primeira.nome} agora se chama ${segunda.nome}: entregando de novo`)
+    return { ...await entregar(segunda.nome, arquivo), nome: segunda.nome }
+  }
+
   // Devolve o recibo da execução, ou null quando não há nada novo a dizer (espera já relatada).
   async function despachar(agente, id, mesa) {
     const chave = `${agente}/${id}`
     // a marca da espera vale uma volta: cada rodada decide de novo. Entregue, recusada, falhada ou saída da
     // fila, ela cai aqui — só a espera que continua a recria, no `esperar` lá embaixo.
-    const jaRelatada = espera.delete(chave)
+    const jaRelatada = espera.get(chave) === true
+    espera.delete(chave)
     const lida = await chamar(agente, 'GET', `/v1/actions/execucoes/${id}`, undefined, VISITA)
     if (lida.status !== 200) return { estado: 'falhou', detalhe: `leitura: ${erroDe(lida)}` }
     const ex = lida.corpo
@@ -84,14 +141,19 @@ export function criarCarteiro({
     }
     // O evento vai junto com o texto: a procedência da resposta sai da nota que o agente gravou, não do que
     // o texto diz de si (montarPedido/origemDaResposta).
-    const eventoResposta = ex.destino ? ex.eventos?.at(-1) : null
+    const eventoResposta = ex.destino ? respostaPendente(ex.eventos) : null
     const resposta = eventoResposta?.resposta || ''
-    const vivas = sessoes()
+    const vivas = sessoes() || []
     const dono = donoDaExecucao(ex, { projeto, pastaActions: mesa.raiz })
-    const mesma = ex.destino && vivas.find((s) => s.nome === ex.destino.nome)
+    const mesma = ex.destino && acharSessao(vivas, ex.destino)
     const destino = mesma
       ? { ...mesma, motivo: 'a mesma sessão que já está no trabalho' }
-      : escolherDestino(vivas, dono)
+      : escolherDestino(vivas.filter(assentada), dono)
+    if (mesma ? !assentada(mesma) : !destino && escolherDestino(vivas, dono)) {
+      // a sessão certa acabou de abrir: é questão de segundos, não falta de sessão. Nada é relatado.
+      esperar(chave, jaRelatada)
+      return null
+    }
     if (!destino) {
       // a espera já relatada é silêncio: nem POST (que viraria comentário na issue), nem recibo novo — e
       // nada disso impede esta mesma rodada, ou a próxima, de entregá-la quando aparecer sessão.
@@ -101,14 +163,7 @@ export function criarCarteiro({
         : ex.projeto
           ? `o projeto ${ex.projeto} não tem pasta cadastrada; sem dono, não vai para sessão nenhuma`
           : 'a demanda não diz de qual projeto é; sem dono, não vai para sessão nenhuma'
-      const r = await estado(agente, id, { estado: 'sem sessão', nota: falta })
-      if (estadoGravado(r) === NA_FILA) {
-        // o agente a devolveu à fila: o recibo diz que ela está na caixa esperando, não que falhou, e é
-        // gravado uma vez só (cada marca soma uma tentativa no omni.db).
-        esperar(chave)
-        return { estado: 'recebido', detalhe: SEGUE_NA_FILA }
-      }
-      return { estado: 'falhou', detalhe: 'sem sessão' }
+      return relatarEspera(agente, id, chave, falta)
     }
 
     const assumida = await chamar(agente, 'POST', `/v1/actions/execucoes/${id}/assumir`, { sessao: destino.nome }, VISITA)
@@ -118,12 +173,17 @@ export function criarCarteiro({
     const texto = montarPedido(ex, { projeto, ponto, maos, resposta, eventoResposta })
     const arquivo = await gravarPedido(id, texto, ex.eventos?.length ?? 0)
     log(`${agente}/${id}: entregando a ${destino.nome} (${destino.motivo})`)
-    const r = await entregar(destino.nome, arquivo)
+    const r = await entregarPelaIdentidade(destino, arquivo)
+    if (r.sumiu) return relatarEspera(agente, id, chave, `a sessão ${destino.nome} fechou antes de receber`)
     if (r.ok) {
-      await estado(agente, id, { estado: 'enviada', nota: `entregue a ${destino.nome} (${destino.motivo})`, destino: { nome: destino.nome, cwd: destino.cwd, motivo: destino.motivo } })
-      return { estado: 'assumido', detalhe: `entregue a ${destino.nome}` }
+      await estado(agente, id, {
+        estado: 'enviada',
+        nota: `entregue a ${r.nome} (${destino.motivo})`,
+        destino: { nome: r.nome, cwd: destino.cwd, motivo: destino.motivo, ...(destino.sessionId ? { sessionId: destino.sessionId } : {}) }
+      })
+      return { estado: 'assumido', detalhe: `entregue a ${r.nome}` }
     }
-    await estado(agente, id, { estado: 'falhou', nota: `a entrega para ${destino.nome} falhou: ${r.motivo}` })
+    await estado(agente, id, { estado: 'falhou', nota: `a entrega para ${r.nome} falhou: ${r.motivo}` })
     return { estado: 'falhou', detalhe: r.motivo }
   }
 
