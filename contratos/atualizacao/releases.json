@@ -545,6 +545,12 @@
       "changes": [
         "O carteiro entrega a sessao pela identidade dela, nao pelo nome: rele o nome na hora de entregar e, se ele mudou no meio, tenta mais uma vez com o novo. Sessao que fecha antes de receber devolve a execucao a fila em vez de falhar, sessao recem-aberta espera 15 segundos assentar, e a resposta de uma demanda acha a mesma sessao mesmo depois de renomeada."
       ]
+    },
+    {
+      "version": "0.38.5",
+      "changes": [
+        "Mensagem da conversa dos agentes no Actions chega a sessao como texto de fora, cercada e com quem assinou, e a devolucao explica que a nota de conclusao e a resposta publicada. So e pedido do Weriton o que prova ter saido da tela do Actions: marca desconhecida ou origem muda vira texto de fora, que nao autoriza nada."
+      ]
     }
   ]
 }
