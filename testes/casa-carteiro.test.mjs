@@ -420,3 +420,169 @@ test('sem ninguém esperando, o olho nas sessões não fica ligado', async () =>
   await carteiro.parar()
   assert.equal(lidas, 0, 'fila sem espera não paga leitura de sessão nenhuma')
 })
+
+// ── o nome da sessão muda (16/12) ───────────────────────────────────────────────────────────────────────
+// Às 08:51:29 uma sessão nasceu "omni-54", às 08:51:34 foi renomeada e às 08:52 a entrega para "omni-54"
+// falhou de vez. O nome é rótulo: quem identifica a sessão é o sessionId, e o nome se lê na hora de usar.
+const sessao = (extra = {}) => ({ sessionId: 's-1', pid: 10, nome: 'station-54', cwd: 'C:\\U\\Station', status: 'idle', startedAt: 1, ...extra })
+const RECUSA = { ok: false, motivo: 'FALHOU: não existe sessão alcançável chamada "station-54"' }
+
+test('renomeada entre a escolha e a entrega: entrega pelo nome atual e guarda o sessionId no destino', async () => {
+  const o = oraculoFalso([daPonte()])
+  let vivas = [sessao()]
+  const { carteiro, entregas, recibos } = montar(o, {
+    sessoes: () => vivas,
+    gravarPedido: (id) => { vivas = [sessao({ nome: 'Funil de vendas' })]; return `P:\\${id}.md` }
+  })
+  await carteiro.tocar('oraculo')
+  assert.deepEqual(entregas.map((e) => e.nome), ['Funil de vendas'])
+  assert.deepEqual(o.fila.get(ID).destino, { nome: 'Funil de vendas', cwd: 'C:\\U\\Station', motivo: 'sessão aberta na pasta do projeto', sessionId: 's-1' })
+  assert.equal(recibos.at(-1).detalhe, 'entregue a Funil de vendas')
+})
+
+test('renomeada durante a entrega: relê e tenta uma vez com o nome novo', async () => {
+  const o = oraculoFalso([daPonte()])
+  let vivas = [sessao()]
+  const nomes = []
+  const { carteiro, recibos } = montar(o, {
+    sessoes: () => vivas,
+    entregar: async (nome) => {
+      nomes.push(nome)
+      if (nome === 'station-54') { vivas = [sessao({ nome: 'Funil de vendas' })]; return RECUSA }
+      return { ok: true }
+    }
+  })
+  await carteiro.tocar('oraculo')
+  assert.deepEqual(nomes, ['station-54', 'Funil de vendas'])
+  assert.equal(o.fila.get(ID).estado, 'enviada')
+  assert.equal(recibos.at(-1).estado, 'assumido')
+})
+
+test('nome que muda sem parar: são duas tentativas, não um laço', async () => {
+  const o = oraculoFalso([daPonte()])
+  let n = 0
+  const nomes = []
+  const { carteiro } = montar(o, {
+    sessoes: () => [sessao({ nome: `nome-${n}` })],
+    entregar: async (nome) => { nomes.push(nome); n += 1; return RECUSA }
+  })
+  await carteiro.tocar('oraculo')
+  assert.deepEqual(nomes, ['nome-0', 'nome-1'])
+  assert.equal(o.fila.get(ID).estado, 'falhou')
+})
+
+test('entrega que pode ter saído (estourou o prazo) não é repetida, mesmo com nome novo', async () => {
+  const o = oraculoFalso([daPonte()])
+  let vivas = [sessao()]
+  const nomes = []
+  const { carteiro } = montar(o, {
+    sessoes: () => vivas,
+    entregar: async (nome) => { nomes.push(nome); vivas = [sessao({ nome: 'Funil' })]; return { ok: false, motivo: 'a entrega passou de 600000 ms' } }
+  })
+  await carteiro.tocar('oraculo')
+  assert.deepEqual(nomes, ['station-54'], 'uma segunda entrega podia sair em dobro')
+  assert.equal(o.fila.get(ID).estado, 'falhou')
+})
+
+test('sessão que some durante a entrega: a execução volta à fila e vai para a próxima que abrir', async () => {
+  const o = oraculoFalso([daPonte()])
+  let vivas = [sessao()]
+  const nomes = []
+  const { carteiro, recibos } = montar(o, {
+    sessoes: () => vivas,
+    entregar: async (nome) => { nomes.push(nome); if (nome === 'station-54') { vivas = []; return RECUSA } return { ok: true } }
+  })
+  await carteiro.tocar('oraculo')
+  assert.equal(o.fila.get(ID).estado, 'na fila', 'sumiço é falta de sessão, não falha')
+  assert.deepEqual(recibos.at(-1), { agente: 'oraculo', execucao: ID, estado: 'recebido', detalhe: 'sem sessão agora: segue na fila' })
+  vivas = [sessao({ sessionId: 's-2', nome: 'station-60' })]
+  await carteiro.tocar('oraculo')
+  assert.deepEqual(nomes, ['station-54', 'station-60'])
+  assert.equal(o.fila.get(ID).estado, 'enviada')
+})
+
+test('sessão que some antes da entrega: nem tenta, volta à fila', async () => {
+  const o = oraculoFalso([daPonte()])
+  let vivas = [sessao()]
+  const { carteiro, entregas } = montar(o, { sessoes: () => vivas, gravarPedido: (id) => { vivas = []; return `P:\\${id}.md` } })
+  await carteiro.tocar('oraculo')
+  assert.deepEqual(entregas, [])
+  assert.equal(o.fila.get(ID).estado, 'na fila')
+})
+
+test('resposta cuja sessão some na entrega continua sendo resposta na volta seguinte', async () => {
+  const o = oraculoFalso([daPonte({
+    destino: { nome: 'station-54', cwd: 'C:\\U\\Station', sessionId: 's-1' },
+    eventos: [
+      { estado: 'enviada', nota: 'entregue a station-54 (x)' }, { estado: 'bloqueada', nota: 'qual dia?' },
+      { estado: 'na fila', nota: 'resposta pela ponte (comentário na issue): o de ontem', resposta: 'o de ontem' }
+    ]
+  })])
+  let vivas = [sessao()]
+  const { carteiro, pedidos, entregas } = montar(o, {
+    sessoes: () => vivas,
+    entregar: async (nome, arquivo) => { if (nome === 'station-54') { vivas = []; return RECUSA } entregas.push({ nome, arquivo }); return { ok: true } }
+  })
+  await carteiro.tocar('oraculo')
+  vivas = [sessao({ sessionId: 's-2', nome: 'station-60' })]
+  await carteiro.tocar('oraculo')
+  assert.equal(entregas.length, 1)
+  assert.match(pedidos.get(entregas[0].arquivo), /^Resposta vinda de fora[\s\S]*o de ontem/)
+  // entregue, ela não é reapresentada como resposta se a execução voltar à fila sem resposta nova
+  const ex = o.fila.get(ID)
+  ex.estado = 'na fila'
+  ex.eventos.push({ estado: 'na fila', nota: 'reenviada pela tela' })
+  await carteiro.tocar('oraculo')
+  assert.doesNotMatch(pedidos.get(entregas.at(-1).arquivo), /o de ontem/)
+})
+
+test('a mesma sessão é reconhecida pelo sessionId depois do renome, e nome igual de outra não engana', async () => {
+  const resposta = { eventos: [{ estado: 'na fila', nota: 'resposta do Weriton: x', resposta: 'x' }] }
+  const o = oraculoFalso([execucao(ID, { destino: { nome: 'omni-24', sessionId: 's-9' }, ...resposta })])
+  const { carteiro, entregas } = montar(o, {
+    sessoes: () => [
+      sessao({ sessionId: 's-3', nome: 'omni-24', cwd: 'C:\\U\\Omni' }),
+      sessao({ sessionId: 's-9', nome: 'Conversa da ponte', cwd: 'C:\\U\\Omni' }),
+      sessao()
+    ]
+  })
+  await carteiro.tocar('oraculo')
+  assert.deepEqual(entregas.map((e) => e.nome), ['Conversa da ponte'])
+  assert.equal(o.fila.get(ID).destino.motivo, 'a mesma sessão que já está no trabalho')
+})
+
+test('sessão recém-aberta espera assentar: nada é relatado, e a entrega sai sozinha depois', async () => {
+  const o = oraculoFalso([daPonte()])
+  let hora = 1_000_000
+  const { carteiro, entregas, recibos } = montar(o, {
+    sessoes: () => [sessao({ startedAt: 1_000_000 - 14_000 })], agora: () => hora, intervaloMs: 60_000, intervaloSessoesMs: 10
+  })
+  carteiro.iniciar()
+  await new Promise((r) => setTimeout(r, 40))
+  assert.deepEqual(entregas, [])
+  assert.deepEqual(recibos, [])
+  assert.equal(rotasDe(o).some((r) => r.startsWith('POST')), false, 'espera de segundos não vira comentário na issue')
+  hora += 1_000
+  await new Promise((r) => setTimeout(r, 80))
+  await carteiro.parar()
+  assert.deepEqual(entregas.map((e) => e.nome), ['station-54'])
+})
+
+test('recém-aberta que fecha antes de assentar: aí sim a falta de sessão é relatada', async () => {
+  const o = oraculoFalso([daPonte()])
+  let vivas = [sessao({ startedAt: 1_000_000 })]
+  const { carteiro } = montar(o, { sessoes: () => vivas, agora: () => 1_000_000 })
+  await carteiro.tocar('oraculo')
+  vivas = []
+  await carteiro.tocar('oraculo')
+  assert.equal(o.chamadas.filter((c) => c.rota.endsWith('/estado')).length, 1)
+})
+
+test('com uma assentada na pasta, a recém-aberta não segura a entrega', async () => {
+  const o = oraculoFalso([daPonte()])
+  const { carteiro, entregas } = montar(o, {
+    sessoes: () => [sessao({ sessionId: 's-2', nome: 'nova', startedAt: 1_000_000 }), sessao({ status: 'busy' })], agora: () => 1_000_000
+  })
+  await carteiro.tocar('oraculo')
+  assert.deepEqual(entregas.map((e) => e.nome), ['station-54'])
+})
