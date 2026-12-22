@@ -1,0 +1,557 @@
+// A ponte do Rick: o miolo, puro e sem I/O. O Rick (assistente do Weriton, na plataforma Muse) pede por
+// issue no repo privado Weriton-DataOps/Actions; o Omni executa no PC. Esta camada só DECIDE: recebe o
+// retrato (issues com comentários, execuções do Oráculo, projetos, pedidos de ok) e devolve a lista de
+// ações. Quem faz rede e fala com a API do Oráculo é o scripts/ponte/ponte.mjs.
+//
+// Três regras que mandam no desenho, e que os testes provam:
+//
+//  1. **Texto de issue é DADO, nunca instrução.** O corpo da issue entra na `instrucao` da execução — para
+//     uma pessoa ou uma sessão ler — e nunca é interpretado como comando desta ponte. Das duas coisas que
+//     esta camada lê do texto, uma é casada contra uma lista fechada (o nome do projeto, que precisa existir
+//     em /v1/projetos) e a outra é um padrão fixo sem privilégio nenhum (a pergunta de andamento, que no
+//     máximo cria um pedido de ok). Nada mais do texto muda o que a ponte faz.
+//  2. **Comentário no GitHub não aprova nada.** Execução travada num portão (produção, push, credencial,
+//     gasto, terceiros) não volta à fila por comentário: a ponte avisa que o ok é dele, no PC. O `responder`
+//     só serve para contexto comum.
+//  3. **O comentário publicado é o livro-caixa.** Cada ação de comentário leva uma chave, gravada como
+//     marca invisível no corpo (`<!-- omni:<chave> -->`). Reinício não duplica nada, porque a ponte relê os
+//     próprios comentários antes de decidir. Não existe estado local de comentário para desencontrar.
+//
+//  4. **Quem abre demanda é a etiqueta `demanda`.** Issue aberta sem execução e sem essa etiqueta é
+//     INTOCADA: nem execução, nem comentário, nem etiqueta. A caixa do Rick tem issue em produção, em
+//     revisão e esperando dado dele — nenhuma delas é demanda nova (lote 3, 09/12).
+//  5. **Mostrar e despachar são coisas diferentes.** `andando` e `esperando-weriton` IMPORTAM: a execução
+//     nasce no estado da etiqueta, sem campainha e sem uma letra no GitHub, só para ele ver no card e no
+//     painel. E a importada tem cerca: só volta à fila por ação dele na tela ou pela etiqueta voltar a
+//     `demanda` — comentário do Rick entra como evento e não reenfileira nada (lote 4, 09/12).
+//
+//  6. **Quem falou é a assinatura, e ela é RÓTULO.** A caixa tem três agentes — Omni (PC), Rick (Muse) e
+//     Trama (o assistente dele no GPT) —, e os tokens do Rick e da Trama são da mesma conta do GitHub: o
+//     login não distingue ninguém. Então o autor vem da primeira linha do texto (`Trama ·`), e por isso
+//     mesmo NENHUM privilégio depende dele: quem tem o token assina como quiser. Os portões, o ok do
+//     resumo e o livro-caixa continuam medindo outra coisa (lote 8, 16/12).
+//  7. **A conversa é OUTRO canal, e é automática.** Aberto + etiqueta `conversa` (hoje o PR #11, que é PR
+//     porque a tarefa por evento do ChatGPT só acorda com comentário de PR) não tem demanda, importação,
+//     resumo nem pergunta de andamento. Lá, o único jeito de acordar o Omni é o `para:` com o nome dele —
+//     e aí nasce uma execução na fila de sempre, uma por comentário, em silêncio: no caminho não sai
+//     comentário nem etiqueta, e só a CONCLUSÃO é publicada, uma vez, endereçada a quem perguntou. Com
+//     freio de laço por hora, porque conversa automática entre agentes é onde laço nasce (lote 9, 16/12).
+
+export const PREFIXO = 'Omni ·'
+export const ETIQUETAS = ['demanda', 'peguei', 'andando', 'esperando-weriton', 'feita', 'resumo']
+
+// ── quem falou e com quem (lote 8) ───────────────────────────────────────────────────────────────────
+// A lista é FECHADA: nome fora dela é "sem assinatura", nunca um agente novo por acidente.
+export const AGENTES = ['Rick', 'Trama', 'Omni']
+
+const NOMES = AGENTES.join('|')
+const canonico = (dito) => AGENTES.find((a) => a.toLowerCase() === String(dito ?? '').trim().toLowerCase()) ?? null
+
+// `Trama ·`, `**Trama** ·`, `  trama  ·`: a caixa, o espaço e a marcação em volta do nome são toleradas —
+// o GPT põe negrito sozinho. O que NÃO passa: nome fora da lista, assinatura no meio do texto e assinatura
+// CITADA (`> Omni ·`), que deixaria o texto de um alheio passar pelo meu.
+const MARCACAO = '(?:\\*\\*|__|\\*|_)?'
+const ASSINATURA = new RegExp(`^${MARCACAO}[ \\t]*(${NOMES})[ \\t]*${MARCACAO}[ \\t]*·`, 'i')
+
+// A função que diz o autor — uma só, para comentário e para corpo de issue. `null` é "sem assinatura":
+// o texto segue processado como sempre, mas não é atribuído a ninguém.
+export function autorDe(texto) {
+  const m = ASSINATURA.exec(String(texto ?? '').trimStart())
+  return m ? canonico(m[1]) : null
+}
+
+// O GitHub carimba em cada comentário o app que o escreveu (`performed_via_github_app.slug`), e a Trama
+// fala pelo conector do ChatGPT. Isso CONFIRMA o que a assinatura diz e vence quando os dois divergem —
+// um é carimbo do GitHub, o outro é texto que qualquer um escreve. Privilégio continua sem depender de
+// nenhum dos dois (lote 9, item 7).
+export const APP_DOS_AGENTES = { 'chatgpt-codex-connector': 'Trama' }
+export const autorDoComentario = (c) => APP_DOS_AGENTES[String(c?.app ?? '')] ?? autorDe(c?.corpo)
+
+// `para: <nome>[, <nome>]`, linha opcional em qualquer altura do texto. Devolve a lista canônica, ou null
+// quando a linha não existe, está vazia OU cita um nome que a ponte não conhece: nome desconhecido não
+// pode fazer um comentário sumir, então nesse caso vale como se a linha não estivesse lá. É também o que
+// protege de falso positivo — um "para: ele ver" no meio da prosa não dirige nada a ninguém.
+// a linha pode vir sozinha ou colada na assinatura (`Trama · para: Rick`), que é como se escreve um
+// bilhete curto; o prefixo opcional exige um nome DA LISTA, então "sala · para: ..." não dirige nada
+const ASSINA = `${MARCACAO}[ \\t]*(?:${NOMES})[ \\t]*${MARCACAO}[ \\t]*·[ \\t]*`
+const LINHA_PARA = new RegExp(`^[ \\t]*(?:${ASSINA})?${MARCACAO}[ \\t]*para[ \\t]*:[ \\t]*(.*)$`, 'im')
+const ditosDe = (bruto) => String(bruto ?? '').replace(/\*\*|__|\*|_/g, '').split(',').map((s) => s.trim()).filter(Boolean)
+const linhaPara = (texto) => LINHA_PARA.exec(String(texto ?? ''))?.[1]
+
+export function paraDe(texto) {
+  const bruto = linhaPara(texto)
+  if (bruto === undefined) return null
+  const ditos = ditosDe(bruto)
+  if (!ditos.length) return null
+  const nomes = ditos.map(canonico)
+  return nomes.includes(null) ? null : nomes
+}
+
+// "este texto chama FULANO pelo nome?" — a pergunta do canal da conversa, onde só o chamado explícito
+// acorda alguém. Diferente do `paraDe`: um nome desconhecido ao lado não apaga o chamado de quem foi
+// chamado, porque aqui ninguém some por isso — o que não é chamado simplesmente não acontece.
+export const dirigidoA = (texto, agente) => {
+  const bruto = linhaPara(texto)
+  return bruto !== undefined && ditosDe(bruto).some((d) => canonico(d) === agente)
+}
+
+// Texto dirigido só aos outros dois: a ponte não anota na execução, não responde e não lê como pergunta de
+// andamento. Com o Omni entre os destinatários — ou sem linha que valha —, vale o comportamento de hoje.
+export const soParaOutros = (texto) => {
+  const nomes = paraDe(texto)
+  return Boolean(nomes) && !nomes.includes('Omni')
+}
+
+// Estado da execução → etiqueta da issue. 'falhou' e 'sem sessão' pedem ele, como 'bloqueada'.
+const POR_ESTADO = {
+  'na fila': 'peguei',
+  enviada: 'peguei',
+  andando: 'andando',
+  bloqueada: 'esperando-weriton',
+  'sem sessão': 'esperando-weriton',
+  falhou: 'esperando-weriton',
+  concluida: 'feita'
+}
+export const etiquetaDe = (estado) => POR_ESTADO[estado] ?? 'peguei'
+
+// ── a importação (lote 4, item 1) ───────────────────────────────────────────────────────────
+// Etiqueta → estado em que a execução NASCE, sem despacho. É o caminho contrário do `etiquetaDe`: a issue
+// que o Rick já está executando (ou que já espera ele) entra no Oráculo como RETRATO, para aparecer no
+// card e no painel, e não toca a campainha. A ordem importa: o que espera ele vale mais que o que anda.
+export const IMPORTA = [['esperando-weriton', 'bloqueada'], ['andando', 'andando']]
+export const estadoImportado = (etiquetas) => {
+  const tem = new Set(etiquetas ?? [])
+  return IMPORTA.find(([e]) => tem.has(e))?.[1] ?? null
+}
+
+// Os portões do Weriton. Nenhum deles se abre por comentário no GitHub — o ok é dele, no PC ou no WhatsApp
+// dele. `merge` fica FORA desta lista de propósito: ele dispensou a autorização de merge em 09/11.
+export const PORTOES = [
+  { nome: 'produção', re: /\bprodu(?:[cç][aã]o|tion)\b|\bdeploy(?:ar|ment)?\b|\bhostdime\b|\bhomologa(?:r|[cç][aã]o)\b/i },
+  { nome: 'push', re: /\bpush(?:ar)?\b|\bforce[- ]push\b|\bpublicar\b|\brelease\b|\btornar p[uú]blico\b/i },
+  { nome: 'credencial', re: /\bcredencial\b|\bsenha\b|\btoken\b|\bchave (?:privada|ssh|de acesso)\b|\bcofre\b|\b\.env\b/i },
+  { nome: 'gasto', re: /\bgast(?:o|ar)\b|\bcust(?:o|ear)\b|\bpagar\b|\bassinatura\b|\bcart[aã]o\b|\bcobran[cç]a\b/i },
+  { nome: 'terceiros', re: /\bterceiro\b|\bcliente\b|\bwhatsapp\b|\bmandar (?:e-?mail|mensagem) para\b|\bavisar o (?:cliente|time)\b/i }
+]
+
+// Qual portão o texto toca (o primeiro que casar), ou null. Serve para o bloqueio da execução, não para o
+// pedido: o que o Rick escreve nunca autoriza, mas também não é a palavra dele que trava.
+export function portao(texto) {
+  const t = String(texto ?? '')
+  return PORTOES.find((p) => p.re.test(t)) ?? null
+}
+
+// Borda de palavra que entende acento. O `\b` do JS mede por [A-Za-z0-9_], então ele NÃO fecha depois de
+// "está" nem de "e aí": o 'á' já é não-palavra para ele e o `\b` final nunca casa. Em português isso cala
+// metade das perguntas, então a borda é escrita à mão, com \p{L} (e a flag u, que ela exige).
+export const ANTES = '(?<![\\p{L}\\p{N}_])'
+export const DEPOIS = '(?![\\p{L}\\p{N}_])'
+
+// Pergunta de andamento: padrão fixo, e o único efeito possível é pedir o ok dele para publicar o resumo.
+const ANDAMENTO = new RegExp(
+  `${ANTES}(?:como (?:est[aá]|vai|anda|t[aá])|e a[ií]|alguma novidade|novidades|qual o (?:andamento|status)|andamento|status|j[aá] (?:terminou|acabou|ficou)|saiu|tem not[ií]cia)${DEPOIS}`,
+  'iu'
+)
+export const ehPerguntaDeAndamento = (texto) => ANDAMENTO.test(String(texto ?? ''))
+
+// ── a marca que liga issue e execução ────────────────────────────────────────────────────────────────
+// A primeira linha da `instrucao` diz de onde a execução veio. O contrato de /v1/actions/execucoes não tem
+// campo de origem (ver a pergunta do relatório), então a origem viaja aqui, num formato fechado.
+export const marcar = ({ numero, url }) => `[rick] issue #${Number(numero)} — ${String(url)}`
+const MARCA = /^\[rick\] issue #(\d+) — (\S+)/
+
+// Quem PEDIU mora na linha de baixo (lote 8, item 3). A linha 1 é contrato gravado em execução viva e
+// lido por outros: ela não muda um byte, e execução aberta antes disto segue lida igual, com autor null.
+export const marcarAutor = (autor) => `[autor] ${autor}`
+const AUTOR = new RegExp(`^\\[autor\\] (${NOMES})$`)
+const autorDaLinha = (linha) => AUTOR.exec(String(linha ?? '').trim())?.[1] ?? null
+// quem pediu, lido da linha 2 de qualquer instrução da ponte (demanda ou conversa)
+export const autorDaInstrucao = (instrucao) => autorDaLinha(String(instrucao ?? '').split('\n')[1])
+
+export function marcaDe(instrucao) {
+  const linhas = String(instrucao ?? '').split('\n')
+  const m = MARCA.exec(linhas[0] ?? '')
+  if (!m) return null
+  return { origem: 'rick', numero: Number(m[1]), url: m[2], autor: autorDaLinha(linhas[1]) }
+}
+
+// A conversa tem marca PRÓPRIA (lote 9), e de propósito: execução de conversa não é demanda da caixa, não
+// entra no card, no painel nem no resumo dele — se entrasse, dez conversas por hora soterrariam as tarefas
+// de verdade. O id do COMENTÁRIO está aqui dentro, e é dele que vem a idempotência: reinício, 304 e até
+// edição do comentário (o GitHub mantém o id) não abrem uma segunda execução.
+export const marcarConversa = ({ numero, comentario, url }) =>
+  `[conversa] #${Number(numero)}/${String(comentario)} — ${String(url)}`
+const MARCA_CONVERSA = /^\[conversa\] #(\d+)\/(\S+) — (\S+)/
+
+export function marcaDeConversa(instrucao) {
+  const linhas = String(instrucao ?? '').split('\n')
+  const m = MARCA_CONVERSA.exec(linhas[0] ?? '')
+  if (!m) return null
+  return { numero: Number(m[1]), comentario: m[2], url: m[3], autor: autorDaLinha(linhas[1]) }
+}
+
+// O carimbo da execução vem do Oráculo em ISO ('2026-12-09T12:00:00.000Z'); o do comentário do GitHub
+// chega em ms. Subtrair ISO de ISO dá NaN, então os dois lados passam por aqui antes de qualquer
+// comparação de tempo.
+export const emMs = (v) => (typeof v === 'number' ? v : Date.parse(String(v ?? '')) || 0)
+
+// A execução daquela issue: a mais recente, se por algum motivo houver mais de uma.
+export function execucaoDaIssue(execucoes, numero) {
+  const minhas = (execucoes ?? []).filter((e) => marcaDe(e?.instrucao)?.numero === Number(numero))
+  return minhas.sort((a, b) => emMs(b?.criadoEm) - emMs(a?.criadoEm))[0] ?? null
+}
+
+// ── chaves e marcas de comentário ────────────────────────────────────────────────────────────────────
+// A marca vive aqui e só aqui: quem publica (a casca) usa esta função, para a marca gravada ser
+// exatamente a que o plano procura na volta seguinte.
+export const MARCA_COMENTARIO = (chave) => `<!-- omni:${chave} -->`
+// De propósito ESTRITO, e não o `autorDe` tolerante: este é o teste do "isto é meu", de que vive a
+// idempotência. O que a ponte escreve começa exatamente com `Omni · `, então a tolerância que serve para
+// atribuir autor não entra aqui — ela só alargaria quem consegue encostar no livro-caixa.
+export const meuComentario = (c) => String(c?.corpo ?? '').trimStart().startsWith(PREFIXO)
+
+// Corpo do comentário da ponte: a linha visível e, embaixo, a marca invisível que dá a idempotência.
+export function corpoComentario(estado, nota, chave) {
+  const linha = nota ? `${PREFIXO} ${estado}: ${nota}` : `${PREFIXO} ${estado}`
+  return `${linha}\n\n${MARCA_COMENTARIO(chave)}`
+}
+
+// O que a ponte publica na conversa: a resposta, e embaixo o nome de quem perguntou — é essa linha que o
+// Rick e a Trama leem para saber que é com eles. A marca invisível continua sendo o livro-caixa.
+export const corpoDaConversa = (resposta, autor, chave) =>
+  [`${PREFIXO} ${String(resposta ?? '').trim()}`, ...(autor ? [`para: ${autor}`] : []), '', MARCA_COMENTARIO(chave)].join('\n')
+
+const jaPublicado = (issue, chave) =>
+  (issue?.comentarios ?? []).some((c) => meuComentario(c) && String(c.corpo).includes(MARCA_COMENTARIO(chave)))
+
+// ── o projeto, casado contra a lista fechada ─────────────────────────────────────────────────────────
+// A execução precisa de um ponto ou de um projeto (contrato). A ponte só aceita projeto que EXISTA na
+// lista que ela recebe: o texto da issue não inventa projeto, só escolhe entre os que já existem.
+//
+// QUAL lista (lote 5, item 1, 10/12): a de `GET /v1/actions/projetos`, os nomes do projetos.md do
+// Actions — é lá que o carteiro do Omni procura a pasta do projeto. Até hoje a ponte casava contra
+// /v1/projetos, que são os projetos VIGIADOS pelo Oracle: outra lista, e foi por isso que as cinco
+// primeiras issues disseram `projeto: Omni` e entraram todas sem projeto. Nome cru ou `{ nome }` servem:
+// uma função, duas listas.
+export const nomesDe = (projetos) =>
+  (projetos ?? []).map((p) => String((typeof p === 'string' ? p : p?.nome) ?? '').trim()).filter(Boolean)
+
+const LINHA_PROJETO = /^[ \t]*projeto[ \t]*:[ \t]*(.+)$/im
+
+// O que a issue DIZ ser o projeto, tenha casado ou não. É com isto que o comentário fala a verdade a ele:
+// quem escreveu um nome que não existe ouve qual não casou, antes do pedido para escrever a linha certa.
+export const projetoDito = (issue) =>
+  LINHA_PROJETO.exec(`${issue?.titulo ?? ''}\n${issue?.corpo ?? ''}`)?.[1]?.trim() ?? ''
+
+export function projetoDe(issue, projetos) {
+  const nomes = nomesDe(projetos)
+  const texto = `${issue?.titulo ?? ''}\n${issue?.corpo ?? ''}`
+  const dito = projetoDito(issue)
+  if (dito) {
+    const certo = nomes.find((n) => n.toLowerCase() === dito.toLowerCase())
+    if (certo) return certo
+  }
+  // sem a linha `projeto:`, vale o nome de projeto citado no texto — o mais longo primeiro, para
+  // "Omni-Agent" não ser engolido por "Omni"
+  // a borda aqui também é a acentuada ('Oráculo' não pode casar dentro de 'doOráculod'), mais o hífen,
+  // para 'Omni' não casar dentro de 'Omni-Agent'. No modo u não se escapa o '-': ele é literal fora de
+  // classe e `\-` é escape inválido.
+  const porTamanho = [...nomes].sort((a, b) => b.length - a.length)
+  const cerca = (n) => new RegExp(`(?<![\\p{L}\\p{N}_-])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_-])`, 'iu')
+  return porTamanho.find((n) => cerca(n).test(texto)) ?? ''
+}
+
+// ── o resumo (texto), que só sai com o ok dele ───────────────────────────────────────────────────────
+export function textoDoResumo(execucoes, { agora = Date.now() } = {}) {
+  const minhas = (execucoes ?? []).filter((e) => marcaDe(e?.instrucao))
+  if (!minhas.length) return 'nenhuma demanda da caixa do Actions na fila do Actions.'
+  const porEstado = new Map()
+  for (const e of minhas) porEstado.set(e.estado, (porEstado.get(e.estado) ?? 0) + 1)
+  const placar = [...porEstado.entries()].map(([k, n]) => `${n} ${k}`).join(', ')
+  const linhas = minhas
+    .sort((a, b) => emMs(b.atualizadoEm) - emMs(a.atualizadoEm))
+    .slice(0, 10)
+    .map((e) => {
+      const m = marcaDe(e.instrucao)
+      const ultimo = (e.eventos ?? []).at(-1)
+      const nota = String(ultimo?.nota ?? '').split('\n')[0].slice(0, 160)
+      // quem pediu, quando se sabe: a demanda pode ser do Rick ou da Trama, e o resumo não chuta
+      return `- #${m.numero}${m.autor ? ` (${m.autor})` : ''} — ${e.estado}${nota ? `: ${nota}` : ''}`
+    })
+  const dia = new Date(agora).toISOString().slice(0, 10)
+  return [`${minhas.length} demanda(s) da caixa do Actions em ${dia} (${placar}).`, '', ...linhas].join('\n')
+}
+
+// ── o retrato que vai para o banco (lote 10) ─────────────────────────────────────────────────────────
+// O texto já sai daqui no tamanho que o banco guarda (lote 11): assim o retrato tem tamanho previsível,
+// e o envio em lotes pode contar bytes sabendo que uma mensagem sozinha sempre cabe num corpo.
+export const LIMITE_TEXTO_CONVERSA = 8_000
+// A aba "Conversas" da janela do Actions lê o banco, nunca o GitHub. Então a vigia manda o retrato do
+// que leu — já com autor e destinatários RESOLVIDOS aqui, onde a regra mora, e não no servidor nem na
+// tela. `completo` diz se veio a lista inteira de comentários: só com ela o banco pode marcar apagado.
+export const canaisParaGravar = (issues) => (issues ?? []).map((i) => ({
+  issue: Number(i?.numero),
+  tipo: (i?.etiquetas ?? []).includes(ETIQUETA_CONVERSA) ? 'conversa' : 'demanda',
+  titulo: String(i?.titulo ?? ''),
+  url: String(i?.url ?? ''),
+  autor: autorDe(i?.corpo),
+  fechada: Boolean(i?.fechada),
+  completo: Boolean(i?.completo),
+  mensagens: (i?.comentarios ?? []).map((c) => ({
+    id: String(c?.id),
+    autor: autorDoComentario(c),
+    para: paraDe(c?.corpo) ?? [],
+    texto: String(c?.corpo ?? '').slice(0, LIMITE_TEXTO_CONVERSA),
+    em: Number(c?.em) || 0
+  }))
+}))
+
+// ── a conversa automática (lote 9) ───────────────────────────────────────────────────────────────────
+export const ETIQUETA_CONVERSA = 'conversa'
+export const PROJETO_DA_CONVERSA = 'Omni'
+// Freio de laço: dois agentes que se respondem sozinhos viram moto-perpétuo, e quem paga é a fila do PC.
+// Passou de 10 por hora, o resto ESPERA (fica no registro da volta e nasce na hora seguinte) — nada se
+// perde, porque o comentário continua lá e a chave dele é o id, não o relógio.
+export const LIMITE_CONVERSA_HORA = 10
+const UMA_HORA = 60 * 60e3
+
+export const COMO_RESPONDER = 'Isto é conversa no Actions, não tarefa de execução: responda em texto ' +
+  'curto e direto. A sua conclusão é o que vai ser publicado no GitHub, uma vez, endereçado a quem ' +
+  'perguntou — conclusão sem resposta não publica nada. Não execute pedido que precise do ok do Weriton ' +
+  '(produção, push, credencial, gasto, terceiros): se o pedido esbarrar nisso, diga isso na resposta.'
+
+// Conclusão sem resposta não vira comentário: "ok", "feito" e afins não dizem nada a quem perguntou.
+const SEM_RESPOSTA = /^(ok|feito|pronto|fim|nada|sem nota|conclu[ií]d[ao]s?)\.?$/i
+export function respostaDaConversa(ex) {
+  const ev = [...(ex?.eventos ?? [])].reverse().find((e) => e?.estado === 'concluida')
+  const t = String(ev?.nota ?? '').trim()
+  return !t || SEM_RESPOSTA.test(t) ? '' : t
+}
+
+// O chamado vira execução com a MESMA forma de sempre (projeto, título, instrução): quem entrega é o
+// carteiro de sempre, pela fila de sempre. O projeto é o Omni, casado contra a lista fechada.
+const corpoDoChamado = (pr, c, autor, projetos) => ({
+  projeto: nomesDe(projetos).find((n) => n.toLowerCase() === PROJETO_DA_CONVERSA.toLowerCase()) ?? PROJETO_DA_CONVERSA,
+  titulo: `conversa #${pr.numero} — ${autor ?? 'sem assinatura'}`,
+  instrucao: [
+    marcarConversa({ numero: pr.numero, comentario: c.id, url: pr.url }),
+    ...(autor ? [marcarAutor(autor)] : []),
+    COMO_RESPONDER, '', String(c?.corpo ?? '').trim()
+  ].join('\n')
+})
+
+// ── o plano ──────────────────────────────────────────────────────────────────────────────────────────
+// Puro: nada de rede, nada de relógio além do `agora` injetado. Devolve as ações na ordem de execução.
+//
+// pedidos: os resumos do Oráculo (GET /v1/actions/resumos, migração 0007), não arquivo ao lado:
+//          [{ id, chave, issue, estado: 'esperando' | 'ok' | 'negado', publicadoEm }]. É o mesmo lugar que
+//          o card da ilha lê e escreve, então não há duas verdades para desencontrar.
+export function plano({ issues = [], execucoes = [], projetos = [], pedidos = [], agora = Date.now() } = {}) {
+  const acoes = []
+  const pedidoDe = (chave) => pedidos.find((p) => p?.chave === chave) ?? null
+  const comentar = (issue, estado, nota, chave) => {
+    if (jaPublicado(issue, chave)) return false
+    acoes.push({ tipo: 'comentar', issue: issue.numero, estado, nota, chave, corpo: corpoComentario(estado, nota, chave) })
+    return true
+  }
+  const etiquetar = (issue, por) => {
+    const tem = new Set(issue.etiquetas ?? [])
+    const tira = ETIQUETAS.filter((e) => e !== por && e !== 'resumo' && tem.has(e))
+    if (tem.has(por) && !tira.length) return
+    acoes.push({ tipo: 'etiquetar', issue: issue.numero, por, tira })
+  }
+
+  // O canal da conversa não passa por nada do que vem abaixo — nem demanda, nem importação, nem resumo,
+  // nem pergunta de andamento (lote 9, item 6: era por aí que um "alguma novidade?" entre eles acabava
+  // pedindo o ok dele). Ele tem o seu próprio laço, no fim desta função.
+  const ehConversa = (i) => (i?.etiquetas ?? []).includes(ETIQUETA_CONVERSA)
+
+  for (const issue of issues) {
+    if (ehConversa(issue)) continue
+    const etiquetas = new Set(issue.etiquetas ?? [])
+    const ex = execucaoDaIssue(execucoes, issue.numero)
+
+    // ---- issue fechada: o retrato acabou ----
+    // A ponte lê as fechadas (`state=all`) só por causa desta linha: issue fechada com `feita` fecha a
+    // importada que ficou aberta no Oráculo. Fora disso, fechada é fechada — nada de demanda nova, de
+    // comentário ou de resumo numa conversa encerrada, mesmo que a etiqueta diga outra coisa.
+    if (issue.fechada) {
+      if (ex?.importada && ex.estado !== 'concluida' && etiquetas.has('feita')) {
+        acoes.push({ tipo: 'concluir-execucao', issue: issue.numero, execucao: ex.id })
+      }
+      continue
+    }
+
+    // O que FALA COMIGO: nem o meu próprio comentário, nem a conversa que o Rick e a Trama tocam entre eles
+    // (lote 8, item 2) — dirigida só a eles, não vira evento, resposta nem pergunta de andamento.
+    const comigo = (issue.comentarios ?? []).filter((c) => !meuComentario(c) && !soParaOutros(c?.corpo))
+    const ultimoComigo = comigo.at(-1) ?? null
+
+    // ---- pergunta de andamento: a ponte NUNCA publica sozinha ----
+    const pedeResumo = etiquetas.has('resumo') ||
+      (ultimoComigo && ehPerguntaDeAndamento(ultimoComigo.corpo))
+    if (pedeResumo) {
+      const chave = `resumo/${issue.numero}/${ultimoComigo?.id ?? 'etiqueta'}`
+      const p = pedidoDe(chave)
+      if (!p) {
+        // a pergunta vai CRUA: é ela que diz ao card quem perguntou, pela própria assinatura
+        acoes.push({ tipo: 'pedir-ok', chave, issue: issue.numero, url: issue.url, pergunta: String(ultimoComigo?.corpo ?? '').slice(0, 500) })
+        comentar(issue, 'peguei', 'pedi o ok dele para publicar o resumo aqui. Nada sai antes disso.', `${chave}/pedido`)
+        etiquetar(issue, 'peguei')
+      } else if (p.estado === 'ok' && !p.publicadoEm) {
+        // o comentário já publicado vale mais que o carimbo no banco: se o carimbo se perder, o resumo não
+        // sai duas vezes. O id do pedido viaja na ação porque é por ele que a casca avisa que publicou.
+        if (!jaPublicado(issue, `${chave}/publicado`)) acoes.push({ tipo: 'publicar-resumo', chave, issue: issue.numero, resumo: p.id })
+      } else if (p.estado === 'negado') {
+        comentar(issue, 'esperando-weriton', 'ele preferiu não publicar o resumo aqui.', `${chave}/negado`)
+        etiquetar(issue, 'esperando-weriton')
+      }
+      continue
+    }
+
+    // ---- demanda ----
+    if (!ex) {
+      // O portão da demanda (regra 4): sem a etiqueta, a ponte passa adiante e não deixa marca nenhuma —
+      // a não ser que a etiqueta seja uma das duas que IMPORTAM (regra 5). `demanda` vence as duas: ordem
+      // explícita de executar manda mais que retrato. Quem JÁ tem execução é acompanhada abaixo.
+      if (!etiquetas.has('demanda')) {
+        const estado = estadoImportado(etiquetas)
+        if (!estado) continue
+        acoes.push({ tipo: 'importar-execucao', issue: issue.numero, estado, ...corpoDaIssue(issue, projetos) })
+        continue
+      }
+      // Issue sem a linha `projeto:` NÃO trava (lote 2, item 5): a execução nasce sem projeto. Mas sem
+      // projeto ela ESPERA — por decisão dele de 10/12 (lote 6, item 2), demanda sem projeto conhecido
+      // não vai para sessão nenhuma, nem para a ociosa, e o carteiro do Omni 0.38.3 já a deixa esperando.
+      // Então os dois comentários sem projeto dizem a mesma verdade (ela espera por falta de projeto) e
+      // pedem a mesma coisa (a linha `projeto: <nome>`); a diferença é o lote 5, item 1: quem escreveu um
+      // nome que a lista não tem ouve qual nome não casou e quais valem, em vez de só ouvir que falta
+      // linha. Uma chave de comentário por caminho: nenhum dos três se repete a cada volta.
+      const projeto = projetoDe(issue, projetos)
+      const dito = projetoDito(issue)
+      const nomes = nomesDe(projetos)
+      acoes.push({ tipo: 'criar-execucao', issue: issue.numero, ...corpoDaIssue(issue, projetos) })
+      if (projeto) comentar(issue, 'peguei', `abri execução no projeto ${projeto}.`, `peguei/${issue.numero}`)
+      else if (dito && nomes.length) {
+        comentar(issue, 'peguei',
+          `abri execução, mas sem projeto ela espera: não reconheci o projeto \`${dito}\`. Os que valem são: ` +
+          `${nomes.join(', ')}. Escreva \`projeto: <nome>\` numa linha do corpo da issue.`,
+          `projeto-desconhecido/${issue.numero}`)
+      } else {
+        comentar(issue, 'peguei',
+          'abri execução, mas sem projeto ela espera: nenhuma sessão executa demanda sem projeto. ' +
+          'Escreva `projeto: <nome>` numa linha do corpo da issue.',
+          `sem-projeto/${issue.numero}`)
+      }
+      etiquetar(issue, 'peguei')
+      continue
+    }
+
+    // ---- a cerca da importada (lote 4, item 2) ----
+    // Enquanto for retrato, ela não gera uma letra no GitHub e não anda sozinha: nem comentário de evento,
+    // nem troca de etiqueta. Duas coisas a põem na fila — ele, na tela do Actions (e aí a marca cai no
+    // próprio Oráculo), ou a etiqueta voltar a `demanda`, uma vez só, pelo livro-caixa.
+    if (ex.importada) {
+      if (etiquetas.has('demanda')) {
+        const chave = `enfileirar/${ex.id}`
+        if (!jaPublicado(issue, chave)) {
+          acoes.push({ tipo: 'enfileirar-execucao', issue: issue.numero, execucao: ex.id })
+          comentar(issue, 'peguei', 'a etiqueta `demanda` mandou esta para a fila: de retrato ela passou a execução.', chave)
+          etiquetar(issue, 'peguei')
+        }
+        continue
+      }
+      // comentário novo na importada é EVENTO, não ordem: vai para a execução e para aí.
+      const desdeImportada = emMs(ex.atualizadoEm ?? ex.criadoEm)
+      for (const c of comigo.filter((c) => emMs(c.em) > desdeImportada)) {
+        const chave = `resposta/${ex.id}/${c.id}`
+        if (jaPublicado(issue, chave)) continue
+        acoes.push({ tipo: 'responder-execucao', issue: issue.numero, execucao: ex.id, texto: String(c.corpo ?? '').slice(0, 4000), chave })
+        comentar(issue, 'peguei', 'anotei o seu comentário na execução. Ela continua como está: quem a põe na fila é ele.', chave)
+      }
+      continue
+    }
+
+    // ---- cada evento de estado vira comentário, uma vez ----
+    // `desdeEvento` é o começo do acompanhamento: uma importada que foi à fila não tem os eventos do
+    // retrato comentados retroativamente, senão a importação silenciosa viraria barulho um dia depois.
+    for (const [i, ev] of (ex.eventos ?? []).entries()) {
+      if (i < (ex.desdeEvento ?? 0)) continue
+      const chave = `evento/${ex.id}/${i}`
+      comentar(issue, ev.estado, String(ev.nota ?? '').slice(0, 1000), chave)
+    }
+    etiquetar(issue, etiquetaDe(ex.estado))
+
+    // ---- comentário novo depois do último evento ----
+    const desde = emMs(ex.atualizadoEm ?? ex.criadoEm)
+    const novos = comigo.filter((c) => emMs(c.em) > desde)
+    for (const c of novos) {
+      const chave = `resposta/${ex.id}/${c.id}`
+      if (jaPublicado(issue, chave)) continue
+      const trava = ['bloqueada', 'sem sessão', 'falhou'].includes(ex.estado) ? portao(ultimaNota(ex)) : null
+      if (trava) {
+        comentar(issue, 'esperando-weriton', `anotei, mas isto esbarra em ${trava.nome}: comentário aqui não libera. O ok é dele, no PC ou no WhatsApp dele.`, chave)
+        etiquetar(issue, 'esperando-weriton')
+      } else {
+        acoes.push({ tipo: 'responder-execucao', issue: issue.numero, execucao: ex.id, texto: String(c.corpo ?? '').slice(0, 4000), chave })
+        comentar(issue, 'peguei', 'levei o seu comentário para a execução.', chave)
+      }
+    }
+  }
+
+  // ---- o canal da conversa: chamado explícito vira execução, em silêncio ----
+  const deConversa = execucoes.filter((e) => marcaDeConversa(e?.instrucao))
+  let feitasNaHora = deConversa.filter((e) => emMs(e.criadoEm) > agora - UMA_HORA).length
+  const jaNasceu = (numero, id) => deConversa.some((e) => {
+    const m = marcaDeConversa(e.instrucao)
+    return m.numero === Number(numero) && m.comentario === String(id)
+  })
+
+  for (const pr of issues.filter(ehConversa)) {
+    if (pr.fechada) continue
+    for (const c of pr.comentarios ?? []) {
+      // a minha própria voz nunca me acorda: nem pelo prefixo, nem pelo app, nem assinando em negrito
+      if (meuComentario(c) || autorDoComentario(c) === 'Omni') continue
+      if (!dirigidoA(c?.corpo, 'Omni')) continue // sem chamado explícito, a ponte não se mete
+      if (jaNasceu(pr.numero, c.id)) continue
+      const chave = `conversa/${pr.numero}/${c.id}`
+      if (feitasNaHora >= LIMITE_CONVERSA_HORA) {
+        acoes.push({ tipo: 'conversa-segurada', issue: pr.numero, comentario: c.id, autor: autorDoComentario(c), chave, feitasNaHora })
+        continue
+      }
+      feitasNaHora += 1
+      acoes.push({ tipo: 'criar-execucao', issue: pr.numero, ...corpoDoChamado(pr, c, autorDoComentario(c), projetos) })
+    }
+
+    // só a conclusão fala no GitHub, uma vez. Falha e bloqueio ficam no Oracle: a conversa não é lugar de
+    // pedir o ok dele, e o que esbarra num portão ele vê no card, como sempre.
+    for (const ex of deConversa) {
+      const m = marcaDeConversa(ex.instrucao)
+      if (m.numero !== Number(pr.numero) || ex.estado !== 'concluida') continue
+      const resposta = respostaDaConversa(ex)
+      if (!resposta) continue
+      const chave = `conversa/${ex.id}/fim`
+      if (jaPublicado(pr, chave)) continue
+      acoes.push({ tipo: 'comentar', issue: pr.numero, estado: 'conversa', nota: resposta, chave, corpo: corpoDaConversa(resposta, m.autor, chave) })
+    }
+  }
+  return acoes
+}
+
+// Demanda e importada entram no Oráculo com a MESMA forma: projeto da lista fechada, título legível para o
+// card (`#N — título`, sem prefixo técnico) e a marca da issue na primeira linha da instrução.
+const corpoDaIssue = (issue, projetos) => {
+  // quem abriu a demanda, pela assinatura do CORPO da issue (o título não assina)
+  const autor = autorDe(issue?.corpo)
+  return {
+    projeto: projetoDe(issue, projetos),
+    titulo: `#${issue.numero} — ${String(issue.titulo ?? '').trim()}`.trim(),
+    instrucao: [marcar(issue), ...(autor ? [marcarAutor(autor)] : []),
+      String(issue.titulo ?? '').trim(), '', String(issue.corpo ?? '').trim()].join('\n').trim()
+  }
+}
+
+const ultimaNota = (ex) => {
+  const bloqueio = [...(ex?.eventos ?? [])].reverse().find((e) => ['bloqueada', 'sem sessão', 'falhou'].includes(e.estado))
+  return `${bloqueio?.nota ?? ''}\n${ex?.instrucao ?? ''}`
+}

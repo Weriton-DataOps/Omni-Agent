@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Omni — o WhatsApp da visita do Actions. O depósito (pontos, mesa, projetos, execuções) mora no Oráculo
-// desde a F2 (plano 5c) e é mexido pelo omni-actions.mjs dele; aqui ficam só os limites do WhatsApp,
-// que não dependem da boa vontade da visita:
+// Omni — o WhatsApp da visita do Actions. O depósito (pontos, mesa, projetos, execuções) é do módulo Actions
+// nativo do Omni (22/12/2026) e é mexido pelas mãos dele, runtime/maos-actions.mjs; aqui ficam só os limites
+// do WhatsApp, que não dependem da boa vontade da visita:
 //   - no máximo 2 avisos de decisão madura por dia; 1 pedido de risco por visita
 //   - aprovação vale uma vez, para o mesmo commit e comando
 // Uso: node scripts/omni-actions.mjs <comando> [argumentos]   (saída em JSON)
@@ -39,7 +39,7 @@ const comandoDoPedido = () => {
 const sair = (obj, codigo = 0) => { console.log(JSON.stringify(obj, null, 1)); process.exit(codigo) }
 const falhar = (erro) => sair({ ok: false, erro: String(erro?.message || erro) }, 1)
 
-// cota do dia (o mesmo cota.json que o Oráculo usa para as propostas): zera quando a data muda
+// cota do dia dos avisos (visitas/cota.json no depósito): zera quando a data muda
 const doisDigitos = (n) => String(n).padStart(2, '0')
 function hoje() {
   const d = new Date()
@@ -63,7 +63,7 @@ const zap = () => import(new URL('../servicos/whatsapp/omni/aprovacoes.mjs', imp
 const cfg = () => import(new URL('../servicos/whatsapp/omni/config.mjs', import.meta.url))
 
 try {
-  if (DEPOSITO.has(cmd)) throw new Error('comando do depósito: use o omni-actions.mjs do Oráculo')
+  if (DEPOSITO.has(cmd)) throw new Error('comando do depósito: use runtime/maos-actions.mjs do Omni')
   switch (cmd) {
     case 'avisar': {
       seco()

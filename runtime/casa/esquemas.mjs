@@ -325,8 +325,175 @@ CREATE INDEX usos_por_credencial ON usos (credencial_id, em);`
   }
 ]
 
+// actions.db (22/12/2026): o Actions é módulo nativo do Omni. As tabelas são as do Actions no oraculo.db
+// do Oracle (migrações 0001 a 0008 dele), já na forma final e sem o que era do Oracle (o registro de
+// projetos, o state/ e as credenciais da API dele): a cópia de dados (runtime/actions/migrar.mjs) passa
+// linha a linha, coluna a coluna. O texto integral de cada arquivo mora em documentos; as colunas de
+// pontos, vereditos, historico e entregas são derivadas dele. Tabelas com underscore são de serviço: não
+// vão ao _diario.
+export const MIGRACOES_ACTIONS = [
+  {
+    versao: 1,
+    nome: 'actions nativo do omni',
+    sql: `${DIARIO}
+${PROJECOES}
+${IMPORTACOES}
+CREATE TABLE documentos (
+  id TEXT PRIMARY KEY,
+  formato TEXT NOT NULL CHECK (formato IN ('md', 'yaml', 'json', 'texto')),
+  conteudo TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  ${VIVO},
+  interno INTEGER NOT NULL DEFAULT 0 CHECK (interno IN (0, 1)),
+  mtime_ms REAL
+);
+${gatilhosDeDiario('documentos')}
+CREATE TABLE pontos (
+  id TEXT PRIMARY KEY,
+  titulo TEXT NOT NULL,
+  status TEXT,
+  aberto_em TEXT NOT NULL,
+  origem TEXT,
+  material TEXT,
+  estagio TEXT,
+  prazo_veredito TEXT,
+  proximo_passo TEXT,
+  potencial_nivel INTEGER,
+  potencial_motivo TEXT,
+  projeto_ligado TEXT,
+  proposta_veredito TEXT,
+  pra_voce TEXT,
+  documento_id TEXT NOT NULL REFERENCES documentos (id),
+  ${VIVO}
+);
+${gatilhosDeDiario('pontos')}
+CREATE TABLE vereditos (
+  id TEXT PRIMARY KEY,
+  ponto_id TEXT NOT NULL REFERENCES pontos (id),
+  tipo TEXT NOT NULL CHECK (tipo IN ('projeto', 'entra', 'arquivado', 'dormente')),
+  projeto TEXT,
+  ate TEXT,
+  motivo TEXT,
+  texto TEXT NOT NULL,
+  decidido_por TEXT NOT NULL CHECK (decidido_por = 'weriton'),
+  canal TEXT NOT NULL CHECK (canal IN ('tela', 'importacao')),
+  ${VIVO}
+);
+CREATE UNIQUE INDEX vereditos_um_vivo_por_ponto ON vereditos (ponto_id) WHERE apagado_em IS NULL;
+${gatilhosDeDiario('vereditos')}
+CREATE TABLE historico (
+  id TEXT PRIMARY KEY,
+  ponto_id TEXT NOT NULL REFERENCES pontos (id),
+  ordem INTEGER NOT NULL,
+  data TEXT NOT NULL,
+  texto TEXT NOT NULL,
+  ${VIVO}
+);
+CREATE UNIQUE INDEX historico_ordem_viva ON historico (ponto_id, ordem) WHERE apagado_em IS NULL;
+${gatilhosDeDiario('historico')}
+CREATE TABLE projetos_actions (
+  id TEXT PRIMARY KEY,
+  nome TEXT NOT NULL,
+  ordem INTEGER NOT NULL,
+  pasta TEXT,
+  fase TEXT,
+  dor TEXT,
+  plano_origem TEXT,
+  ideias TEXT NOT NULL DEFAULT '[]',
+  ${VIVO}
+);
+${gatilhosDeDiario('projetos_actions')}
+CREATE TABLE entregas (
+  id TEXT PRIMARY KEY,
+  projeto_actions_id TEXT NOT NULL REFERENCES projetos_actions (id),
+  ordem INTEGER NOT NULL,
+  titulo TEXT NOT NULL,
+  data TEXT,
+  feito INTEGER NOT NULL DEFAULT 0 CHECK (feito IN (0, 1)),
+  proposto INTEGER NOT NULL DEFAULT 0 CHECK (proposto IN (0, 1)),
+  linha TEXT NOT NULL,
+  ${VIVO}
+);
+CREATE UNIQUE INDEX entregas_ordem_viva ON entregas (projeto_actions_id, ordem) WHERE apagado_em IS NULL;
+${gatilhosDeDiario('entregas')}
+CREATE TABLE visitas (
+  id TEXT PRIMARY KEY,
+  motivo TEXT,
+  situacao TEXT,
+  resumo TEXT,
+  documento_id TEXT NOT NULL REFERENCES documentos (id),
+  ${VIVO}
+);
+${gatilhosDeDiario('visitas')}
+CREATE TABLE execucoes (
+  id TEXT PRIMARY KEY,
+  slug TEXT,
+  projeto TEXT,
+  titulo TEXT,
+  instrucao TEXT,
+  estado TEXT,
+  destino TEXT,
+  eventos TEXT NOT NULL DEFAULT '[]',
+  documento_id TEXT NOT NULL REFERENCES documentos (id),
+  ${VIVO}
+);
+${gatilhosDeDiario('execucoes')}
+CREATE TABLE anexos (
+  id TEXT PRIMARY KEY,
+  caminho TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  ponto_id TEXT REFERENCES pontos (id),
+  ${VIVO}
+);
+CREATE UNIQUE INDEX anexos_caminho_vivo ON anexos (caminho) WHERE apagado_em IS NULL;
+${gatilhosDeDiario('anexos')}
+CREATE TABLE _cotas (
+  dia TEXT NOT NULL,
+  tipo TEXT NOT NULL,
+  usados INTEGER NOT NULL CHECK (usados >= 0),
+  PRIMARY KEY (dia, tipo)
+);
+CREATE TABLE _resumos_ponte (
+  id TEXT PRIMARY KEY CHECK (length(id) = 20),
+  chave TEXT NOT NULL UNIQUE,
+  issue INTEGER NOT NULL CHECK (issue > 0),
+  url TEXT NOT NULL,
+  pergunta TEXT NOT NULL,
+  estado TEXT NOT NULL CHECK (estado IN ('esperando', 'ok', 'negado')),
+  motivo TEXT,
+  pedido_em INTEGER NOT NULL,
+  decidido_em INTEGER,
+  publicado_em INTEGER
+);
+CREATE INDEX _resumos_ponte_estado ON _resumos_ponte (estado, pedido_em);
+CREATE TABLE _conversas_canais (
+  issue INTEGER PRIMARY KEY CHECK (issue > 0),
+  tipo TEXT NOT NULL CHECK (tipo IN ('conversa', 'demanda')),
+  titulo TEXT NOT NULL,
+  url TEXT NOT NULL,
+  autor TEXT,
+  fechada INTEGER NOT NULL DEFAULT 0 CHECK (fechada IN (0, 1)),
+  visto_em INTEGER NOT NULL
+);
+CREATE TABLE _conversas (
+  id TEXT PRIMARY KEY,
+  issue INTEGER NOT NULL REFERENCES _conversas_canais (issue) ON DELETE CASCADE,
+  autor TEXT,
+  para TEXT NOT NULL DEFAULT '',
+  texto TEXT NOT NULL,
+  em INTEGER NOT NULL,
+  editado_em INTEGER,
+  apagado_em INTEGER
+);
+CREATE INDEX _conversas_canal ON _conversas (issue, em);`
+  }
+]
+
 export const BANCOS = Object.freeze({
   nucleo: Object.freeze({ arquivo: 'nucleo.db', migracoes: MIGRACOES_NUCLEO }),
   omni: Object.freeze({ arquivo: 'omni.db', migracoes: MIGRACOES_OMNI }),
-  cofre: Object.freeze({ arquivo: 'cofre.db', migracoes: MIGRACOES_COFRE })
+  cofre: Object.freeze({ arquivo: 'cofre.db', migracoes: MIGRACOES_COFRE }),
+  actions: Object.freeze({ arquivo: 'actions.db', migracoes: MIGRACOES_ACTIONS })
 })

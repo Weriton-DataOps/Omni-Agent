@@ -11,13 +11,20 @@
 // Plano 4a, T9: o chamar fala com os agentes no ar com os tokens do cofre (abertos uma vez por agente e
 // papel); a campainha e a entrada de um agente no ar acordam o carteiro; o servir.json na pasta do banco
 // diz às mãos do Actions onde cada agente escuta. OMNI_CARTEIRO=seco grava o pedido e não entrega.
+// 22/12/2026, o Actions nativo: as rotas /v1/actions/* são do próprio Omni (runtime/actions/rotas.mjs, no
+// actions.db da casa); o depósito é reconciliado na subida; a fila de execuções do Actions é a do carteiro
+// com o nome `actions`, falada no próprio processo; e a vigia da ponte do GitHub é filha DESTE servir, com
+// a chave `ponte-vigia` ligada e um terceiro token, do escopo ponte, que nasce aqui e só vive na memória.
+// O Oracle e o Overcore continuam sendo agentes supervisionados como qualquer outro, nunca donos do Actions.
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-import { criarAmbienteDoAgente } from './casa/ambiente-agente.mjs'
+import { raizDoActions } from './actions/banco.mjs'
+import { vigiaDaPonte } from './actions/ponte/vigia.mjs'
+import { criarActions } from './actions/rotas.mjs'
 import { TOKEN, criarApiOmni } from './casa/api-omni.mjs'
 import { comBancoDaCasa, registrarDegradacao } from './casa/banco.mjs'
 import { criarCarteiro, temFila } from './casa/carteiro.mjs'
@@ -69,6 +76,9 @@ function escutar(servidor, porta) {
 
 const MAOS = fileURLToPath(new URL('./maos-actions.mjs', import.meta.url))
 const ID_ARQUIVO = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+// O nome da fila nativa no carteiro e nos recibos do omni.db (despachos.agente).
+export const FILA_DO_ACTIONS = 'actions'
+const CHAVE_DA_PONTE = 'ponte-vigia'
 
 // Cada token sai do cofre uma vez por agente e papel e fica na memória do servir; falha não fica.
 // A ponte do DPAPI abre uma vez por processo; cada pedido daqui vira uma linha em `usos`, com o motivo
@@ -117,7 +127,7 @@ function gravarJson(arquivo, objeto) {
 
 export async function rodarServir(argv, {
   env = process.env, saida = process.stdout, erro = process.stderr, entrada = process.stdin, casa = casaDoNucleo(env),
-  ponte = null, sessoes = () => sessoesVivas(), vivo = processoVivo
+  ponte = null, sessoes = () => sessoesVivas(), vivo = processoVivo, vigiar = vigiaDaPonte
 } = {}) {
   const linha = (objeto) => saida.write(`${JSON.stringify(objeto)}\n`)
   const log = (texto) => erro.write(`[omni servir] ${texto}\n`)
@@ -162,6 +172,7 @@ export async function rodarServir(argv, {
   let supervisor = null
   let carteiro = null
   const tokenAgentes = randomBytes(32).toString('base64url')
+  const tokenPonte = randomBytes(32).toString('base64url')
   const rotas = new Map(agentes.map((a) => [a.agente, a.rotas ?? []]))
   const noAr = () => (supervisor?.estado() ?? []).filter((e) => e.estado === 'no-ar' && Number.isInteger(e.porta))
   const cofre = criarCofreDeTokens(casa, env, ponte)
@@ -169,8 +180,27 @@ export async function rodarServir(argv, {
     servidores: () => noAr().map((e) => ({ agente: e.agente, porta: e.porta, rotas: rotas.get(e.agente) ?? [] })),
     token: criarTokens(cofre)
   })
+
+  // O Actions nativo: o banco é o actions.db da casa e o depósito é o OMNI_ACTIONS (ou Documentos\Actions).
+  // A subida reconcilia o disco com o banco; falha aqui é degradação, não queda: a API sobe mesmo assim.
+  const raizActions = raizDoActions(env)
+  const actions = criarActions({ casa, env, raiz: raizActions, aoDespachar: () => { carteiro?.tocar(FILA_DO_ACTIONS) } })
+  try {
+    mkdirSync(raizActions, { recursive: true })
+    const r = actions.reconciliar()
+    log(`Actions reconciliado em ${raizActions}: ${r.ingeridos} ingeridos, ${r.projetados} projetados, ${r.ilegiveis} ilegíveis, ${r.defasados} defasados; anexos: ${r.anexos.novos} novos, ${r.anexos.mudados} mudados`)
+  } catch (falha) {
+    registrarDegradacao(casa, 'servir.actions-reconciliar', falha, env)
+    log('o Actions não reconciliou na subida (ver degradacoes.jsonl); as rotas seguem no ar')
+  }
+  // O carteiro fala com a fila nativa no próprio processo, com o escopo que pediu; com os outros agentes
+  // (fila declarada no manifesto deles, se houver), pelo chamar de sempre.
+  const chamarDoCarteiro = (agente, metodo, rota, corpo, opcoes = {}) => (agente === FILA_DO_ACTIONS
+    ? Promise.resolve(actions.atender(metodo, rota, corpo, opcoes.papel ?? 'tela'))
+    : chamar(agente, metodo, rota, corpo, opcoes))
+
   const servidor = criarApiOmni({
-    casa, token, tokenAgentes, versao: versaoDoOmni(), agentes: () => supervisor?.estado() ?? [], env, chamar,
+    casa, token, tokenAgentes, tokenPonte, actions, versao: versaoDoOmni(), agentes: () => supervisor?.estado() ?? [], env, chamar,
     // A ilha monta os painéis por aqui (plano 4b): o estado vem do supervisor, a porta do agente fica fora.
     interfaces: () => {
       const estados = supervisor?.estado() ?? []
@@ -192,8 +222,11 @@ export async function rodarServir(argv, {
   const seco = env.OMNI_CARTEIRO === 'seco'
   const pastaPedidos = join(casa, 'actions', 'pedidos')
   carteiro = criarCarteiro({
-    chamar,
-    agentes: () => noAr().filter((e) => temFila(rotas.get(e.agente))).map((e) => e.agente),
+    chamar: chamarDoCarteiro,
+    // a fila nativa do Actions sempre; a de outro agente só se o manifesto dele ainda declarar uma (é
+    // adaptador opcional: com o agente ausente, nada muda para o Actions)
+    agentes: () => [FILA_DO_ACTIONS, ...noAr().filter((e) => e.agente !== FILA_DO_ACTIONS && temFila(rotas.get(e.agente))).map((e) => e.agente)],
+    pastaActions: raizActions,
     sessoes,
     entregar: seco
       ? async (nome, arquivo) => { log(`carteiro seco: ${arquivo} gravado para ${nome}, sem entrega`); return { ok: true } }
@@ -206,7 +239,7 @@ export async function rodarServir(argv, {
 
   const publicar = () => {
     try {
-      gravarJson(servirJson, { pid: process.pid, porta: real, agentes: noAr().map((e) => ({ agente: e.agente, porta: e.porta })) })
+      gravarJson(servirJson, { pid: process.pid, porta: real, actions: raizActions, agentes: noAr().map((e) => ({ agente: e.agente, porta: e.porta })) })
     } catch (falha) {
       registrarDegradacao(casa, 'servir.json', falha, env)
     }
@@ -217,21 +250,26 @@ export async function rodarServir(argv, {
     for (const agente of carteiro.agentes()) carteiro.tocar(agente)
   }
 
-  // A vigia da ponte (0.38.0) é a chave `ponte-vigia` da casa: desligada, nada muda; ligada, só o filho
-  // do oraculo recebe PONTE_VIGIA e o token do escopo ponte. Chave ilegível ou cofre fechado vira
-  // degradação e o agente sobe sem vigia — a ponte nunca derruba o servir.
-  const ambiente = criarAmbienteDoAgente({
-    chaveLigada: (chave) => comBancoDaCasa(casa, 'nucleo', (db) => lerChave(db, chave).ligada, env),
-    token: (agente, papel) => cofre(agente, papel, 'vigia da ponte no servir'),
-    log,
-    degradar: (operacao, falha) => registrarDegradacao(casa, operacao, falha, env)
-  })
-  supervisor = criarSupervisor({ agentes, omniApi: { url: `http://127.0.0.1:${real}/v1`, token: tokenAgentes }, env, log, aoMudar, ambiente })
+  supervisor = criarSupervisor({ agentes, omniApi: { url: `http://127.0.0.1:${real}/v1`, token: tokenAgentes }, env, log, aoMudar })
   publicar()
   linha({ ok: true, porta: real })
   log(`API no ar em 127.0.0.1:${real}; ${agentes.length} agente(s) para supervisionar${seco ? '; carteiro seco' : ''}`)
   supervisor.iniciar()
   carteiro.iniciar()
+
+  // A vigia da ponte do GitHub é do Actions, e o Actions é do Omni: com a chave `ponte-vigia` ligada, ela
+  // sobe como filha deste servir, na porta que ele abriu, com o token do escopo ponte que nasceu aqui (nada
+  // de cofre: o token morre com o servir). Chave ilegível ou vigia que não sobe vira degradação — a ponte
+  // nunca derruba o servir. Nenhum outro agente recebe a vigia.
+  let vigia = null
+  try {
+    const ligada = comBancoDaCasa(casa, 'nucleo', (db) => lerChave(db, CHAVE_DA_PONTE).ligada, env)
+    vigia = vigiar({ ligada, token: tokenPonte, env, porta: real, log })
+    log(vigia ? 'vigia da ponte do Actions de pé' : 'vigia da ponte do Actions desligada (chave ponte-vigia)')
+  } catch (falha) {
+    registrarDegradacao(casa, 'servir.ponte-vigia', falha, env)
+    log(`sem vigia da ponte (${String(falha?.code ?? falha?.message ?? falha).slice(0, 120)})`)
+  }
 
   await new Promise((resolver) => {
     entrada.once('end', resolver)
@@ -239,6 +277,8 @@ export async function rodarServir(argv, {
     entrada.resume()
   })
   log('stdin fechou: parando')
+  // a vigia sai primeiro, com a porta ainda aberta: ela não leva ECONNREFUSED na saída
+  try { await vigia?.parar() } catch { /* a vigia já tinha caído */ }
   await carteiro.parar()
   // O parar ainda avisa as saídas (e regrava o servir.json); só depois dele o arquivo some.
   await supervisor.parar()

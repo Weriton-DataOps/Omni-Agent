@@ -140,7 +140,7 @@ test('--seco põe a visita numa cópia do Actions e avisa o roteiro', async (t) 
   // o servir do agente está preso à raiz com que subiu (o Actions de verdade): a seco, a visita fica sem mãos
   assert.equal('ORACULO_API' in v.env, false, 'a seco, sem a porta do agente')
   assert.equal('ORACULO_TOKEN' in v.env, false, 'a seco, sem o token visita')
-  assert.ok(v.ordem.includes('As mãos do oraculo ficam desligadas'), v.ordem.slice(0, 200))
+  assert.ok(v.ordem.includes('As mãos do Actions ficam desligadas'), v.ordem.slice(0, 200))
   const usos = comBancoDaCasa(p.pasta, 'cofre', (db) => db.prepare("SELECT motivo FROM usos WHERE motivo LIKE 'tarefa%'").all(), p.env)
   assert.equal(usos.length, 0, 'a seco, o token visita nem é lido')
   assert.ok(existsSync(join(seca, 'visitas', `${VISITA}.md`)))
