@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { lerSegredo, NOMES } from './cofre.mjs'
+import { minutosDoPrazo, PRAZO_PADRAO_MS, prazoLocal } from './prazo-voz.mjs'
 
 // OMNI_WHATSAPP_BASE só existe para provas com serviço falso; em produção fica o padrão.
 export const BASE = process.env.OMNI_WHATSAPP_BASE || 'http://127.0.0.1:2785'
@@ -126,17 +127,18 @@ async function vozComSegundaChance(acao, entrada, tipo, tom) {
 const PYTHON_LOCAL = join(process.env.LOCALAPPDATA || '', 'omni', 'voz-local', 'venv', 'Scripts', 'python.exe')
 export function transcreverLocal(entrada) {
   if (!existsSync(PYTHON_LOCAL)) return Promise.reject(new Error('transcrição local não instalada (%LOCALAPPDATA%\\omni\\voz-local)'))
-  return rodarVoz(PYTHON_LOCAL, [fileURLToPath(new URL('./transcrever-local.py', import.meta.url))], entrada, 'transcrever')
+  return rodarVoz(PYTHON_LOCAL, [fileURLToPath(new URL('./transcrever-local.py', import.meta.url))], entrada, 'transcrever', prazoLocal(entrada))
 }
 function vozUmaVez(acao, entrada, tipo, tom) {
   const script = fileURLToPath(new URL('./voz.ps1', import.meta.url))
   return rodarVoz('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Acao', acao, '-Tipo', tipo, '-Tom', tom], entrada, acao)
 }
-function rodarVoz(programa, argumentos, entrada, acao) {
+function rodarVoz(programa, argumentos, entrada, acao, prazo = PRAZO_PADRAO_MS) {
   return new Promise((resolve, reject) => {
     const p = spawn(programa, argumentos, { windowsHide: true })
     let saida = ''
-    const limite = setTimeout(() => { p.kill(); reject(new Error('a voz passou de 3 minutos')) }, 180_000)
+    const quem = programa === PYTHON_LOCAL ? 'a transcrição local' : 'a OpenAI'
+    const limite = setTimeout(() => { p.kill(); reject(new Error(`${quem} não terminou em ${minutosDoPrazo(prazo)} min de processamento`)) }, prazo)
     p.stdout.on('data', d => { saida += d })
     p.on('error', e => { clearTimeout(limite); reject(e) })
     p.on('close', () => {
