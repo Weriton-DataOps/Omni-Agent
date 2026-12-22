@@ -1,0 +1,333 @@
+{
+  "o_que": "medição uniforme dos três protótipos, uma página por vez, mesma janela e roteiro",
+  "maquina": {
+    "cpu": "Intel(R) Core(TM) i5-10500H CPU @ 2.50GHz",
+    "nucleosLogicos": 12,
+    "gpu": "NVIDIA GeForce GTX 1650",
+    "electron": "33.4.11"
+  },
+  "condicao": "show:false + offscreen:true + setFrameRate(60), 400x400, DPR 1; aquecimento 3 s; repouso 15 s (normal, sem mouse); ativo 20 s (mouse em oito 60 Hz por sendInputEvent, estados normal/pensando/falando/erro 5 s cada)",
+  "leitura": "cpuPctDeUmNucleo = delta cumulativeCPUUsage / relógio; 100 = um núcleo lógico (a máquina tem 12). juiz-vazio.html dá o custo fixo do offscreen (cópia de cada quadro para a CPU), que se desconta dos outros.",
+  "rodadas": [
+    [
+      {
+        "pagina": "juiz-vazio.html",
+        "repouso": {
+          "segundos": 15,
+          "quadrosPintados": 901,
+          "fps": 60,
+          "cpuPctDeUmNucleo": {
+            "render": 6.34,
+            "gpu": 14.21,
+            "browser": 7.9,
+            "outros": 0.08,
+            "total": 28.53
+          },
+          "memMB": {
+            "renderWS": 70.7,
+            "renderPrivado": 25.6,
+            "gpuWS": 99.4
+          }
+        },
+        "ativo": {
+          "segundos": 20,
+          "quadrosPintados": 1201,
+          "fps": 60,
+          "cpuPctDeUmNucleo": {
+            "render": 6.8,
+            "gpu": 12.68,
+            "browser": 7.87,
+            "outros": 0,
+            "total": 27.35
+          },
+          "memMB": {
+            "renderWS": 73.5,
+            "renderPrivado": 28.1,
+            "gpuWS": 99.9
+          }
+        },
+        "erros": [
+          "%cElectron Security Warning (Insecure Content-Security-Policy) font-weight: bold; This renderer process has either no Content Security\n  Policy set or a policy with \"unsafe-eval\" enabled. This exposes users of\n  this app to unnecessary security risks.\n\nFor more information and help, consult\nhttps://electronjs.org/docs/tutorial/security.\nThis warning will not show up\nonce the app is packaged."
+        ]
+      },
+      {
+        "pagina": "b1.html",
+        "repouso": {
+          "segundos": 15,
+          "quadrosPintados": 901,
+          "fps": 60,
+          "cpuPctDeUmNucleo": {
+            "render": 10.81,
+            "gpu": 22.14,
+            "browser": 6.64,
+            "outros": 0,
+            "total": 39.59
+          },
+          "memMB": {
+            "renderWS": 98.9,
+            "renderPrivado": 39.3,
+            "gpuWS": 112.7
+          }
+        },
+        "ativo": {
+          "segundos": 20,
+          "quadrosPintados": 1201,
+          "fps": 60,
+          "cpuPctDeUmNucleo": {
+            "render": 12.83,
+            "gpu": 23.8,
+            "browser": 8.1,
+            "outros": 0.01,
+            "total": 44.74
+          },
+          "memMB": {
+            "renderWS": 106.1,
+            "renderPrivado": 45.6,
+            "gpuWS": 112.9
+          }
+        },
+        "erros": [
+          "%cElectron Security Warning (Insecure Content-Security-Policy) font-weight: bold; This renderer process has either no Content Security\n  Policy set or a policy with \"unsafe-eval\" enabled. This exposes users of\n  this app to unnecessary security risks.\n\nFor more information and help, consult\nhttps://electronjs.org/docs/tutorial/security.\nThis warning will not show up\nonce the app is packaged."
+        ]
+      },
+      {
+        "pagina": "b2.html",
+        "repouso": {
+          "segundos": 15,
+          "quadrosPintados": 900,
+          "fps": 60,
+          "cpuPctDeUmNucleo": {
+            "render": 6.87,
+            "gpu": 12.98,
+            "browser": 7.31,
+            "outros": 0,
+            "total": 27.16
+          },
+          "memMB": {
+            "renderWS": 96.2,
+            "renderPrivado": 32.1,
+            "gpuWS": 123.4
+          }
+        },
+        "ativo": {
+          "segundos": 20,
+          "quadrosPintados": 1200,
+          "fps": 60,
+          "cpuPctDeUmNucleo": {
+            "render": 8.28,
+            "gpu": 12.98,
+            "browser": 8.79,
+            "outros": 0,
+            "total": 30.05
+          },
+          "memMB": {
+            "renderWS": 69.9,
+            "renderPrivado": 33.4,
+            "gpuWS": 89.2
+          }
+        },
+        "erros": [
+          "%cElectron Security Warning (Insecure Content-Security-Policy) font-weight: bold; This renderer process has either no Content Security\n  Policy set or a policy with \"unsafe-eval\" enabled. This exposes users of\n  this app to unnecessary security risks.\n\nFor more information and help, consult\nhttps://electronjs.org/docs/tutorial/security.\nThis warning will not show up\nonce the app is packaged."
+        ]
+      },
+      {
+        "pagina": "b3.html",
+        "repouso": {
+          "segundos": 15,
+          "quadrosPintados": 901,
+          "fps": 60,
+          "cpuPctDeUmNucleo": {
+            "render": 12.59,
+            "gpu": 23.88,
+            "browser": 7.58,
+            "outros": 0.01,
+            "total": 44.06
+          },
+          "memMB": {
+            "renderWS": 91.5,
+            "renderPrivado": 36.5,
+            "gpuWS": 91.7
+          }
+        },
+        "ativo": {
+          "segundos": 20,
+          "quadrosPintados": 1200,
+          "fps": 60,
+          "cpuPctDeUmNucleo": {
+            "render": 13.74,
+            "gpu": 23.13,
+            "browser": 8.21,
+            "outros": 0,
+            "total": 45.08
+          },
+          "memMB": {
+            "renderWS": 93.7,
+            "renderPrivado": 38,
+            "gpuWS": 87.1
+          }
+        },
+        "erros": []
+      }
+    ],
+    [
+      {
+        "pagina": "b3.html",
+        "repouso": {
+          "segundos": 15,
+          "quadrosPintados": 901,
+          "fps": 60,
+          "cpuPctDeUmNucleo": {
+            "render": 12.79,
+            "gpu": 23.64,
+            "browser": 7.62,
+            "outros": 0,
+            "total": 44.05
+          },
+          "memMB": {
+            "renderWS": 94.7,
+            "renderPrivado": 39.2,
+            "gpuWS": 84.4
+          }
+        },
+        "ativo": {
+          "segundos": 20,
+          "quadrosPintados": 1201,
+          "fps": 60,
+          "cpuPctDeUmNucleo": {
+            "render": 14.25,
+            "gpu": 23.37,
+            "browser": 8.62,
+            "outros": 0,
+            "total": 46.24
+          },
+          "memMB": {
+            "renderWS": 96.6,
+            "renderPrivado": 40.2,
+            "gpuWS": 85.8
+          }
+        },
+        "erros": []
+      },
+      {
+        "pagina": "b2.html",
+        "repouso": {
+          "segundos": 15,
+          "quadrosPintados": 901,
+          "fps": 60,
+          "cpuPctDeUmNucleo": {
+            "render": 7.4,
+            "gpu": 14,
+            "browser": 7.92,
+            "outros": 0,
+            "total": 29.32
+          },
+          "memMB": {
+            "renderWS": 88.2,
+            "renderPrivado": 32.7,
+            "gpuWS": 87
+          }
+        },
+        "ativo": {
+          "segundos": 20,
+          "quadrosPintados": 1200,
+          "fps": 60,
+          "cpuPctDeUmNucleo": {
+            "render": 8.63,
+            "gpu": 13.47,
+            "browser": 8.85,
+            "outros": 0,
+            "total": 30.95
+          },
+          "memMB": {
+            "renderWS": 89,
+            "renderPrivado": 34.3,
+            "gpuWS": 86.8
+          }
+        },
+        "erros": [
+          "%cElectron Security Warning (Insecure Content-Security-Policy) font-weight: bold; This renderer process has either no Content Security\n  Policy set or a policy with \"unsafe-eval\" enabled. This exposes users of\n  this app to unnecessary security risks.\n\nFor more information and help, consult\nhttps://electronjs.org/docs/tutorial/security.\nThis warning will not show up\nonce the app is packaged."
+        ]
+      },
+      {
+        "pagina": "b1.html",
+        "repouso": {
+          "segundos": 15,
+          "quadrosPintados": 901,
+          "fps": 60,
+          "cpuPctDeUmNucleo": {
+            "render": 11.52,
+            "gpu": 23.38,
+            "browser": 7.24,
+            "outros": 0,
+            "total": 42.14
+          },
+          "memMB": {
+            "renderWS": 97.3,
+            "renderPrivado": 42.5,
+            "gpuWS": 84.4
+          }
+        },
+        "ativo": {
+          "segundos": 20,
+          "quadrosPintados": 1201,
+          "fps": 60,
+          "cpuPctDeUmNucleo": {
+            "render": 14.36,
+            "gpu": 26.57,
+            "browser": 8.9,
+            "outros": 0.21,
+            "total": 50.04
+          },
+          "memMB": {
+            "renderWS": 103.7,
+            "renderPrivado": 49.5,
+            "gpuWS": 71.5
+          }
+        },
+        "erros": [
+          "%cElectron Security Warning (Insecure Content-Security-Policy) font-weight: bold; This renderer process has either no Content Security\n  Policy set or a policy with \"unsafe-eval\" enabled. This exposes users of\n  this app to unnecessary security risks.\n\nFor more information and help, consult\nhttps://electronjs.org/docs/tutorial/security.\nThis warning will not show up\nonce the app is packaged."
+        ]
+      },
+      {
+        "pagina": "juiz-vazio.html",
+        "repouso": {
+          "segundos": 15,
+          "quadrosPintados": 900,
+          "fps": 60,
+          "cpuPctDeUmNucleo": {
+            "render": 6.45,
+            "gpu": 13.47,
+            "browser": 7.61,
+            "outros": 0.01,
+            "total": 27.54
+          },
+          "memMB": {
+            "renderWS": 75.5,
+            "renderPrivado": 26.6,
+            "gpuWS": 72.3
+          }
+        },
+        "ativo": {
+          "segundos": 20,
+          "quadrosPintados": 1201,
+          "fps": 60,
+          "cpuPctDeUmNucleo": {
+            "render": 7.21,
+            "gpu": 12.92,
+            "browser": 8.25,
+            "outros": 0.01,
+            "total": 28.39
+          },
+          "memMB": {
+            "renderWS": 78.3,
+            "renderPrivado": 29.1,
+            "gpuWS": 73.4
+          }
+        },
+        "erros": [
+          "%cElectron Security Warning (Insecure Content-Security-Policy) font-weight: bold; This renderer process has either no Content Security\n  Policy set or a policy with \"unsafe-eval\" enabled. This exposes users of\n  this app to unnecessary security risks.\n\nFor more information and help, consult\nhttps://electronjs.org/docs/tutorial/security.\nThis warning will not show up\nonce the app is packaged."
+        ]
+      }
+    ]
+  ]
+}

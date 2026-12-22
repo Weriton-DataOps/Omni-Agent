@@ -1,0 +1,6 @@
+[0:v]fps=30,scale=448:448:flags=lanczos,setsar=1,drawtext=fontfile='C\:/Windows/Fonts/arialbd.ttf':text='B2 atual':fontcolor=white:fontsize=20:box=1:boxcolor=black@0.6:boxborderw=7:x=(w-text_w)/2:y=h-text_h-12[a];
+[1:v]fps=30,scale=448:448:flags=lanczos,setsar=1,drawtext=fontfile='C\:/Windows/Fonts/arialbd.ttf':text='A  fluxo 2 fases':fontcolor=white:fontsize=20:box=1:boxcolor=black@0.6:boxborderw=7:x=(w-text_w)/2:y=h-text_h-12[b];
+[2:v]fps=30,scale=448:448:flags=lanczos,setsar=1,drawtext=fontfile='C\:/Windows/Fonts/arialbd.ttf':text='B  rastro ping-pong':fontcolor=white:fontsize=20:box=1:boxcolor=black@0.6:boxborderw=7:x=(w-text_w)/2:y=h-text_h-12[c];
+[3:v]fps=30,scale=448:448:flags=lanczos,setsar=1,drawtext=fontfile='C\:/Windows/Fonts/arialbd.ttf':text='C  linguas procedurais':fontcolor=white:fontsize=20:box=1:boxcolor=black@0.6:boxborderw=7:x=(w-text_w)/2:y=h-text_h-12[d];
+[4:v]fps=30,scale=448:448:flags=lanczos,setsar=1,drawtext=fontfile='C\:/Windows/Fonts/arialbd.ttf':text='D  mechas articuladas':fontcolor=white:fontsize=20:box=1:boxcolor=black@0.6:boxborderw=7:x=(w-text_w)/2:y=h-text_h-12[e];
+[a][b][c][d][e]hstack=inputs=5,drawtext=fontfile='C\:/Windows/Fonts/arialbd.ttf':text='%{eif\:t\:d\:1}.%{eif\:mod(t*10\,10)\:d} s':fontcolor=white@0.8:fontsize=18:x=10:y=10,format=yuv420p

@@ -1,0 +1,39 @@
+{
+  "maquina": "GTX 1650 + i5-10500H (notebook do Weriton)",
+  "gpuRelatada": "ANGLE (NVIDIA, NVIDIA GeForce GTX 1650 (0x00001F9D) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+  "janela": "400x400 escondida (show:false), DPR 1, offscreen:true + setFrameRate(60), laço requestAnimationFrame, roteiro rodando (cabeça girando)",
+  "segundos": 20,
+  "modo": "sem gl.finish (custo de CPU para emitir o quadro; GPU assíncrona)",
+  "quadros": 1209,
+  "fpsMedido": 60.45,
+  "desenhoMs": {
+    "media": 0.026,
+    "p95": 0.1,
+    "max": 0.2
+  },
+  "cpuPctRender": {
+    "media": 0.413,
+    "max": 0.518
+  },
+  "cpuPctGpuProcesso": {
+    "media": 0.741
+  },
+  "cpuPctBrowser": {
+    "media": 0.396
+  },
+  "cpuPctDeUmNucleoPorTempoAcumulado": {
+    "render": 4.958,
+    "Utility": 0.033,
+    "GPU": 8.895,
+    "Browser": 4.757
+  },
+  "memoriaMB": {
+    "renderWorkingSet": 89.947,
+    "renderPrivado": 31.438,
+    "gpuProcessoWorkingSet": 120.242
+  },
+  "observacao": "mesmo método do b2-gravar.js medir: cumulativeCPUUsage / relógio (100 = um núcleo lógico; o i5-10500H tem 12).",
+  "erros": [
+    "%cElectron Security Warning (Insecure Content-Security-Policy) font-weight: bold; This renderer process has either no Content Security\n  Policy set or a policy with \"unsafe-eval\" enabled. This exposes users of\n  this app to unnecessary security risks.\n\nFor more information and help, consult\nhttps://electronjs.org/docs/tutorial/security.\nThis warning will not show up\nonce the app is packaged."
+  ]
+}

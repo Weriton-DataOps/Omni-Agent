@@ -1,0 +1,7 @@
+Redraw the FIRST reference image at higher resolution: the same view, the same exact pose and head angle, the same silhouette, the same framing and position in the square (same size, chin at the same place), same style. It is a full RIGHT PROFILE: the head is turned 90 degrees and the blank face points to the RIGHT edge of the image; the cyan sigil is seen edge-on on the front edge of the forehead; one small ear is visible on the side of the head; the hair flows up and back toward the left. Do NOT turn the head to a different angle, do NOT change the pose; only add clean detail and crisp edges.
+
+The SECOND reference image is only a style and design guide (colors, glossy black obsidian surface, cel-shaded smoke hair, cyan sigil design); ignore its pose.
+
+Character: head only, no neck, no body. Smooth, slender, glossy black obsidian head, slightly pointed chin, soft blue rim light. NO eyes, NO mouth, NO nose, completely blank face. Thin glowing neon cyan sigil on the forehead: thin ring with a vertical line through it extending above the ring, small dot on top. Ears SMALL, flat against the head, discreet tiny point. Hair of rising smoke / nebula flames in deep blue, mid blue and near-white, cel-shaded with flat tones, a few small four-pointed white stars. Serious, mysterious, NOT cute, NOT chibi.
+
+Background: perfectly flat solid dark color #141518, no gradient, no vignette, no shadow. No text, no frame.

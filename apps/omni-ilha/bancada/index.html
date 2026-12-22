@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Bancada do sigilo</title>
+<style>
+/* Bancada para desenhar o ícone da ilha junto com o Weriton: cada variante aparece em tamanho real,
+   pendurada num topo de tela falso (igual à ilha recolhida), e ampliada 5× ao lado. Abre direto no
+   navegador, sem build: dá F5 e vê. Os tokens repetem os do index.html da ilha. */
+:root {
+  --fundo: #101115;
+  --poco: #07090f;
+  --poco-2: #0b0e17;
+  --massa: #1b2030;
+  --massa-luz: #232a3d;
+  --fio: rgba(255, 255, 255, .055);
+  --tinta: #e8ebf6;
+  --tinta-2: #9aa3c2;
+  --tinta-3: #636c8c;
+  --petroleo: #2f6bff;
+  --orelha: 10px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--fundo); color: var(--tinta); }
+body { font: 400 13px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; padding: 20px 24px 40px; }
+h1 { font-size: 15px; font-weight: 600; margin: 0 0 2px; letter-spacing: .01em; }
+.sub { color: var(--tinta-3); margin: 0 0 16px; font-size: 12px; }
+
+.controles { display: flex; flex-wrap: wrap; gap: 18px 26px; align-items: center; margin-bottom: 18px; color: var(--tinta-2); font-size: 12px; }
+.controles label { display: flex; align-items: center; gap: 8px; }
+.controles input[type=range] { width: 120px; accent-color: var(--petroleo); }
+.controles output { width: 34px; color: var(--tinta); font-variant-numeric: tabular-nums; }
+
+.grade { display: grid; grid-template-columns: repeat(auto-fill, minmax(600px, 1fr)); gap: 16px; }
+.cartao { background: var(--poco-2); border-radius: 16px; padding: 14px 16px 16px; box-shadow: 0 0 0 1px var(--fio); }
+.cartao h2 { font-size: 13px; font-weight: 600; margin: 0; }
+.cartao h2 small { color: var(--tinta-3); font-weight: 400; margin-left: 6px; font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
+.cartao p { margin: 2px 0 12px; color: var(--tinta-3); font-size: 12px; min-height: 2.9em; }
+.cena { display: flex; gap: 14px; align-items: flex-start; }
+
+/* topo de tela falso: um pedaço de papel de parede com a ilha pendurada em y = 0 */
+.tela {
+  position: relative; width: 150px; height: 96px; flex: none; border-radius: 6px; overflow: hidden;
+  background: linear-gradient(160deg, #2b3a55 0%, #3c5a73 45%, #6b7f8f 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .06);
+}
+.tela.clara { background: linear-gradient(160deg, #dfe7ef 0%, #c9d6e2 60%, #aebfce 100%); }
+.tela .rotulo { position: absolute; bottom: 4px; left: 6px; font-size: 10px; color: rgba(255, 255, 255, .55); }
+.tela.clara .rotulo { color: rgba(0, 0, 0, .45); }
+
+/* a ilha recolhida, com as mesmas medidas do main.js: 44 px de largura visível, orelhas de 10 px */
+.ilha {
+  position: absolute; top: 0; left: 50%; transform: translateX(-50%);
+  width: 44px; height: 40px;
+  background: radial-gradient(120% 140% at 50% -20%, var(--poco-2) 0%, var(--poco) 70%);
+  border-radius: 0 0 20px 20px;
+  box-shadow:
+    0 0 0 1px var(--fio),
+    inset 0 10px 18px -6px rgba(0, 0, 0, .85),
+    inset 0 -1px 0 rgba(255, 255, 255, .06),
+    inset 0 -8px 14px -10px rgba(0, 0, 0, .9),
+    0 8px 14px -6px rgba(0, 0, 0, .55);
+}
+.ilha::before, .ilha::after { content: ""; position: absolute; top: 0; width: var(--orelha); height: var(--orelha); }
+.ilha::before { left: calc(-1 * var(--orelha)); background: radial-gradient(circle at 0 100%, transparent calc(var(--orelha) - .5px), var(--poco-2) var(--orelha)); }
+.ilha::after { right: calc(-1 * var(--orelha)); background: radial-gradient(circle at 100% 100%, transparent calc(var(--orelha) - .5px), var(--poco-2) var(--orelha)); }
+.ilha canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+
+/* lupa 5×: o mesmo desenho, sem o fundo da tela, para julgar o detalhe */
+.lupa { position: relative; width: 220px; height: 200px; flex: none; border-radius: 0 0 40px 40px; overflow: hidden;
+  background: radial-gradient(120% 140% at 50% -20%, var(--poco-2) 0%, var(--poco) 70%);
+  box-shadow: 0 0 0 1px var(--fio), inset 0 30px 50px -20px rgba(0, 0, 0, .85); }
+.lupa canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.lupa .mira { position: absolute; inset: 0; pointer-events: none; display: none;
+  background: linear-gradient(var(--petroleo), var(--petroleo)) 50% 0 / 1px 100% no-repeat,
+              linear-gradient(var(--petroleo), var(--petroleo)) 0 50% / 100% 1px no-repeat; opacity: .35; }
+body.mira .lupa .mira { display: block; }
+.erro { color: #f87171; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>Bancada do sigilo do Omni</h1>
+<p class="sub">Cada cartão mostra a ilha recolhida em tamanho real (papel de parede escuro e claro) e a lupa 5×. Passe o mouse sobre um cartão para "acordar" a chama, como o hover faz na ilha.</p>
+
+<div class="controles">
+  <label>chama acesa <input id="energia" type="range" min="0" max="1" step="0.05" value="0"><output for="energia"></output></label>
+  <label>densidade <input id="densidade" type="range" min="0" max="2" step="0.05" value="1"><output for="densidade"></output></label>
+  <label>tamanho do sigilo <input id="escala" type="range" min="0.6" max="1.3" step="0.02" value="1"><output for="escala"></output></label>
+  <label>cor <input id="cor" type="color" value="#2f6bff"></label>
+  <label><input id="mira" type="checkbox"> mira de centro</label>
+</div>
+
+<div class="grade" id="grade"></div>
+
+<script src="chama/chama-omni-dados.js"></script>
+<script src="nucleo.js"></script>
+<script src="variantes/r-referencia.js"></script>
+<script src="variantes/x-rascunho-rapido.js"></script>
+<script src="variantes/f-arte-viva.js"></script>
+<script src="variantes/g-chama-procedural.js"></script>
+<script src="variantes/h-arte-e-filamentos.js"></script>
+<script src="bancada.js"></script>
+</body>
+</html>

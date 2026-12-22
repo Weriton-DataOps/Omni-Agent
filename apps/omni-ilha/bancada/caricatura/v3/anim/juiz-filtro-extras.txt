@@ -1,0 +1,4 @@
+[0:v]select='eq(n\,30)+eq(n\,105)+eq(n\,200)',scale=384:384,tile=3x1[a];
+[1:v]select='eq(n\,30)+eq(n\,105)+eq(n\,200)',scale=384:384,tile=3x1[b];
+[2:v]select='eq(n\,30)+eq(n\,105)+eq(n\,200)',scale=384:384,tile=3x1[c];
+[a][b][c]vstack=inputs=3

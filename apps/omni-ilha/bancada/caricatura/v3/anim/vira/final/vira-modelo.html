@@ -1,0 +1,490 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Omni virando</title>
+<style>
+  :root { --fundo: #141518; --texto: #8a93a6; }
+  html, body { margin: 0; height: 100%; background: var(--fundo); color: var(--texto); font: 12px system-ui, sans-serif; }
+  body { display: grid; place-items: center; overflow: hidden; }
+  #palco { position: relative; width: var(--tam, 400px); height: var(--tam, 400px); max-width: 100vw; max-height: 100vw; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #erro { position: absolute; inset: 0; display: none; place-items: center; text-align: center; padding: 16px; }
+</style>
+</head>
+<body>
+<div id="palco">
+  <canvas id="tela"></canvas>
+  <div id="erro"></div>
+</div>
+<script>
+'use strict';
+// Omni B2 virando a cabeça por DESENHOS-CHAVE (7 vistas pintadas: perfil esq ... perfil dir), WebGL2 em um passe.
+//  Cada vista vem em camadas como no B2 (cabelo vivo no shader, rosto rígido, aux). Entre duas vistas vizinhas:
+//   rosto: mapa por linha (borda esq., linha central sigilo->queixo, borda dir.) — as duas vistas são deformadas até a
+//          pose do meio e trocadas num dissolve curto; a linha central anda e o sigilo encurta como numa superfície;
+//   cabelo: fluxo óptico (DIS) suavizado entre as vistas, mesma troca; raiz segue a cabeça, pontas atrasam com mola.
+// API: window.omniRender(t) (gravação, tempo exato) · window.omniVira(graus|null) (vira até o ângulo; null volta ao roteiro)
+// Parâmetros: ?tam=400 ?gravar ?ang=graus (pose parada) ?fps=60 ?medir ?finish
+const P = new URLSearchParams(location.search);
+const TAM = Number(P.get('tam') || 400);
+const GRAVAR = P.has('gravar');
+const MEDIR = P.has('medir');
+const FINISH = P.has('finish');
+const FPS = Number(P.get('fps') || 60);
+const DPR = Number(P.get('dpr') || Math.min(window.devicePixelRatio || 1, 2));
+const ANG_FIXO = P.has('ang') ? Number(P.get('ang')) : null;
+document.getElementById('palco').style.setProperty('--tam', TAM + 'px');
+
+const DADOS = __DADOS__;       // { chaves, angulos, nr, fmax, linhas:[{y0,y1,lcr}], img:{cab:[],ros:[],aux:[],flu:[]} }
+const NK = DADOS.chaves.length;
+const NR = DADOS.nr;
+
+const tela = document.getElementById('tela');
+tela.width = Math.round(TAM * DPR); tela.height = Math.round(TAM * DPR);
+const gl = tela.getContext('webgl2', { alpha: false, antialias: false, premultipliedAlpha: true, preserveDrawingBuffer: GRAVAR, powerPreference: 'low-power' });
+function falha(msg) { const e = document.getElementById('erro'); e.textContent = msg; e.style.display = 'grid'; e.className = 'erro'; }
+if (!gl) falha('WebGL2 indisponível');
+
+const VS = `#version 300 es
+out vec2 vUv;
+void main(){
+  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  vUv = vec2(p.x, 1.0 - p.y);
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+const FS = `#version 300 es
+precision highp float;
+precision highp sampler2DArray;
+in vec2 vUv;
+out vec4 saida;
+uniform sampler2DArray uCab, uRos, uAux, uFlu, uFR;
+uniform highp sampler2D uLin;      // (L, C, R) por linha (x) e por vista (y)
+uniform float uKA[${NK}];           // ângulo de cada ROSTO (rad) — os da direita são espelhos dos da esquerda
+uniform vec3 uTrocaH[${NK - 1}];   // por par de cabelos: (centro, meia-largura, troca por labareda 0/1)
+uniform float uKH[${NK}];           // ângulo de cada CABELO (rad) — cabelos direitos próprios, ajustados ao crânio espelhado
+uniform vec2 uLinY[${NK}];          // faixa vertical medida de cada vista
+uniform vec2 uSigK[${NK}];          // centro do sigilo medido em cada vista (uv)
+uniform vec2 uSigF;                 // centro do sigilo na vista de frente (uv) — fonte do desenho do sigilo
+uniform float uT, uRolo, uAng, uAngC;
+uniform float uYaw, uYawC;          // guinada da cabeça e do cabelo (atrasado, mola)
+uniform vec2 uDesl, uVento;
+uniform float uResp;
+uniform vec3 uSigCor;
+uniform float uPulso, uTurb, uEmite;
+uniform vec3 uTint, uFundo;
+
+const vec2 ORIG = vec2(-0.10, -0.19);
+const float ESC = 1.20;
+const vec2 PIV = vec2(0.5, 0.72);
+const float FMAX = ${DADOS.fmax.toFixed(4)};
+const float FMAXR = ${DADOS.fmaxr.toFixed(4)};
+const float HROS = 0.15;            // meia-largura da troca do rosto: as vistas chegam alinhadas pelo fluxo residual
+const float HCAB = 0.30;           // meia-largura da troca do cabelo: longa, com as duas vistas levadas uma à outra pelo fluxo
+const int IFR = ${DADOS.chaves.indexOf("frente")};
+
+vec3 permuta(vec3 x){ return mod(((x * 34.0) + 1.0) * x, 289.0); }
+float ruido(vec2 v){
+  const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
+  vec2 i = floor(v + dot(v, C.yy));
+  vec2 x0 = v - i + dot(i, C.xx);
+  vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+  vec4 x12 = x0.xyxy + C.xxzz;
+  x12.xy -= i1;
+  i = mod(i, 289.0);
+  vec3 p = permuta(permuta(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
+  vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+  m = m * m; m = m * m;
+  vec3 x = 2.0 * fract(p * C.www) - 1.0;
+  vec3 h = abs(x) - 0.5;
+  vec3 ox = floor(x + 0.5);
+  vec3 a0 = x - ox;
+  m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
+  vec3 g;
+  g.x = a0.x * x0.x + h.x * x0.y;
+  g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+  return 130.0 * dot(m, g);
+}
+vec2 curl(vec2 p){
+  const float e = 0.08;
+  float n = ruido(p);
+  return vec2(ruido(p + vec2(0.0, e)) - n, -(ruido(p + vec2(e, 0.0)) - n)) / e;
+}
+mat2 gira(float a){ float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
+float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+
+// par de vistas vizinhas para um ângulo: (índice da vista A, fração até B, peso do dissolve)
+vec3 par(float g, float h){
+  g = clamp(g, uKA[0], uKA[${NK - 1}]);
+  int i = 0;
+  for (int k = 1; k < ${NK - 1}; k++) if (g > uKA[k]) i = k;
+  float f = clamp((g - uKA[i]) / (uKA[i + 1] - uKA[i]), 0.0, 1.0);
+  return vec3(float(i), f, smoothstep(0.5 - h, 0.5 + h, f));
+}
+vec3 parH(float g, float h){
+  g = clamp(g, uKH[0], uKH[${NK - 1}]);
+  int i = 0;
+  for (int k = 1; k < ${NK - 1}; k++) if (g > uKH[k]) i = k;
+  float f = clamp((g - uKH[i]) / (uKH[i + 1] - uKH[i]), 0.0, 1.0);
+  vec3 tc = uTrocaH[i];             // centro e meia-largura da troca deste par de cabelos
+  return vec3(float(i), f, smoothstep(tc.x - tc.y, tc.x + tc.y, f));
+}
+vec2 flu(int camada, vec2 p){ return (texture(uFlu, vec3(p, float(camada))).rg - 0.5) * (2.0 * FMAX); }
+vec2 fr(int camada, vec2 p){ return (texture(uFR, vec3(p, float(camada))).rg - 0.5) * (2.0 * FMAXR); }
+vec3 lin(int k, float y){
+  vec2 yy = uLinY[k];
+  float f = clamp((y - yy.x) / (yy.y - yy.x), 0.0, 1.0) * float(${NR - 1});
+  int i = int(floor(f));
+  int j = min(i + 1, ${NR - 1});
+  return mix(texelFetch(uLin, ivec2(i, k), 0).xyz, texelFetch(uLin, ivec2(j, k), 0).xyz, fract(f));
+}
+// leva x da pose intermediária m para a vista k (por trechos: borda esq. | centro | borda dir.)
+float mapa(float x, vec3 m, vec3 k){
+  if (x <= m.x) return k.x + (x - m.x);
+  if (x >= m.z) return k.z + (x - m.z);
+  if (x < m.y) return k.x + (x - m.x) * (k.y - k.x) / max(m.y - m.x, 1e-4);
+  return k.y + (x - m.y) * (k.z - k.y) / max(m.z - m.y, 1e-4);
+}
+
+void main(){
+  vec2 a = ORIG + vUv * ESC;
+  vec2 ar = PIV + gira(uAng) * (a - PIV) - uDesl;
+
+  // ---------- par de vistas do rosto ----------
+  vec3 pr = par(uYaw, HROS);
+  int ia = int(pr.x), ib = ia + 1;
+  float f = pr.y, wb = pr.z;
+  float fA = float(ia), fB = float(ib);
+
+  // raiz do cabelo na pose atual (decide quanto cada ponto atrasa): aux e fluxos são dos cabelos, pelo ângulo do cabelo
+  vec3 p0 = parH(uYaw, HCAB);
+  int ra = int(p0.x);
+  float r0 = mix(texture(uAux, vec3(ar - p0.y * flu(2 * ra, ar), float(ra))).r,
+                 texture(uAux, vec3(ar - (1.0 - p0.y) * flu(2 * ra + 1, ar), float(ra + 1))).r, p0.z);
+  float w = smoothstep(0.02, 0.85, r0);
+  float w2 = w * w;
+
+  // ---------- cabelo: par de vistas pelo ângulo atrasado (pontas atrasam mais) ----------
+  vec3 ph = parH(mix(uYaw, uYawC, 0.25 + 0.75 * w), HCAB);
+  int ha = int(ph.x), hb = ha + 1;
+  float fh = ph.y, wbh = ph.z;
+  vec2 ah = PIV + gira(mix(uAng, uAngC, w)) * (a - PIV) - uDesl;
+  ah.y += (ah.y - 0.42) * uResp * 0.035 * w;
+  // troca por labareda: no par que muda de família de arte (a mecha branca troca de lado) não há dissolve. Cada ponto é
+  // de uma arte OU da outra; a fronteira é um campo de ruído que anda com o fogo, então a troca acontece em manchas de
+  // chama (2-3 quadros) em vez de uma dupla exposição.
+  vec3 tch = uTrocaH[ha];
+  if (tch.z > 0.5) {
+    float lr = clamp((fh - (tch.x - tch.y)) / (2.0 * tch.y), 0.0, 1.0);
+    float nz = ruido(ah * vec2(4.2, 3.1) + vec2(0.0, uRolo * 1.6)) * 0.5 + 0.5;
+    // a frente da troca desce das pontas para a raiz (ah.y cresce para baixo), recortada pelo ruído: lê como uma onda
+    // de chama atravessando o cabelo, espalhada por 4-5 quadros em vez de um salto.
+    float vy = clamp((ah.y - 0.05) / 0.55, 0.0, 1.0);
+    nz = 0.10 + 0.80 * clamp(0.55 * nz + 0.45 * vy, 0.0, 1.0);
+    wbh = smoothstep(nz - 0.05, nz + 0.05, lr);
+  }
+  vec2 hA = ah - fh * flu(2 * ha, ah);
+  vec2 hB = ah - (1.0 - fh) * flu(2 * ha + 1, ah);
+  // derivadas pelo ponto contínuo ah: onde o ângulo atrasado (por pixel, via w) cruza uma chave, o par ha/hb troca e
+  // hA/hB saltam entre vizinhos do quad; a derivada implícita explodia, o mip subia e saía uma costura tracejada de 1 px.
+  vec2 gx = dFdx(ah), gy = dFdy(ah);
+
+  float s = uRolo;
+  vec2 q = ah * vec2(1.8, 1.4);
+  vec2 c1 = curl(q + vec2(0.0, s * 0.50));
+  vec2 c2 = curl(q * 2.1 + vec2(s * 0.09, s * 1.05) + 7.3);
+  vec2 d = (c1 * 0.0125 + c2 * 0.0030 * uTurb) * w2 * (0.55 + 0.45 * w);
+  d.y += 0.004 * w2 * (0.5 + 0.5 * ruido(q * 0.7 + vec2(0.0, s * 0.3)));
+  d -= uVento * w2;
+  // borrão de troca: no meio do dissolve o cabelo é amostrado um pouco esticado na direção do giro (smear)
+  float troca = 1.0 - abs(2.0 * wbh - 1.0);
+  vec2 sm = vec2(uVento.x * 0.45 * troca * w, 0.0);
+  vec4 cab = mix(textureGrad(uCab, vec3(hA + d, float(ha)), gx, gy) * 0.6 + textureGrad(uCab, vec3(hA + d + sm, float(ha)), gx, gy) * 0.4,
+                 textureGrad(uCab, vec3(hB + d, float(hb)), gx, gy) * 0.6 + textureGrad(uCab, vec3(hB + d + sm, float(hb)), gx, gy) * 0.4, wbh);
+  float auxg = mix(textureGrad(uAux, vec3(hA + d, float(ha)), gx, gy).g, textureGrad(uAux, vec3(hB + d, float(hb)), gx, gy).g, wbh);
+
+  float bordaC = 1.0 - smoothstep(0.30, 0.80, auxg);
+  float corte = smoothstep(0.55, 1.0, r0) * bordaC * (0.8 + 0.2 * uTurb);
+  float e = (ruido(ah * vec2(5.0, 3.4) + vec2(0.0, s * 1.6) + c1 * 0.15) * 0.75
+           + ruido(ah * vec2(10.0, 7.0) + vec2(0.0, s * 2.6)) * 0.25) * 0.5 + 0.5;
+  float lim = corte * 0.80;
+  cab *= smoothstep(lim - 0.03, lim + 0.03, e);
+  cab *= smoothstep(-0.18, -0.06, a.y);
+
+  vec3 cEsc = vec3(0.20, 0.31, 0.66) * uTint;
+  vec3 cMed = vec3(0.40, 0.56, 0.86) * uTint;
+  vec3 cCla = vec3(0.84, 0.90, 0.97) * mix(vec3(1.0), uTint, 0.4);
+
+  vec4 fum = vec4(0.0);
+  float em = 0.0;
+  for (int i = 1; i <= 4; i++) {
+    float fi = float(i);
+    vec2 o = d * 1.4 + vec2(0.0, 0.028 * fi) + c1 * 0.010 * fi - uVento * 0.6 * fi;
+    vec2 x = mix(textureGrad(uAux, vec3(hA + o, float(ha)), gx, gy).rg, textureGrad(uAux, vec3(hB + o, float(hb)), gx, gy).rg, wbh);
+    em += x.y * smoothstep(0.45, 0.90, x.x) * (1.10 - 0.24 * fi);
+  }
+  em *= uEmite;
+  if (em > 0.01) {
+    float n = (ruido(ah * vec2(3.6, 2.5) + vec2(0.0, s * 1.5) + c1 * 0.35 + 3.1) * 0.72
+             + ruido(ah * vec2(7.5, 5.2) + vec2(s * 0.2, s * 2.4) + 9.7) * 0.28) * 0.5 + 0.5;
+    float dens = min(em, 1.15) * n * 1.25;
+    dens *= smoothstep(-0.18, -0.02, a.y);
+    float t1 = smoothstep(0.36, 0.39, dens);
+    float t2 = smoothstep(0.60, 0.63, dens);
+    float t3 = smoothstep(0.90, 0.93, dens);
+    vec3 col = mix(cEsc, cMed, t2);
+    col = mix(col, cCla, t3);
+    float al = t1 * mix(0.55, 0.95, t2);
+    fum = vec4(col * al, al);
+  }
+  cab.rgb *= mix(vec3(1.0), uTint, 0.35);
+
+  vec2 ge = (ah + vec2(0.0, s * 0.05)) * 13.0;
+  vec2 ce = floor(ge);
+  float hs = hash(ce);
+  vec2 pe = ce + 0.2 + 0.6 * vec2(hash(ce + 1.7), hash(ce + 4.1));
+  vec2 de = (ge - pe) * 13.0;
+  float pisca = smoothstep(0.55, 1.0, sin(uT * (1.2 + hs * 2.0) + hs * 40.0)) * step(0.6, hs);
+  float est = pisca * (exp(-abs(de.x) * 2.2 - abs(de.y) * 9.0) + exp(-abs(de.y) * 2.2 - abs(de.x) * 9.0));
+
+  vec4 cor = fum;
+  cor = cab + cor * (1.0 - cab.a);
+  float dentro = max(cab.a, fum.a);
+  cor.rgb += vec3(0.9, 0.95, 1.0) * est * dentro * 0.9;
+
+  // ---------- rosto: as duas vistas deformadas até a pose do meio, trocadas no dissolve ----------
+  vec3 mA = lin(ia, ar.y), mB = lin(ib, ar.y);
+  vec3 m = mix(mA, mB, f);
+  // v4: o ponto vai ao quadro da vista B (linhas de B); ali o fluxo residual A_B<->B leva aro, brilho e orelha de uma
+  // vista à outra (A anda f, B anda 1-f), e o ponto de A volta às linhas de A. As duas chegam com o mesmo contorno.
+  vec2 z = vec2(mapa(ar.x, m, mB), ar.y);
+  vec2 zA = z - f * fr(2 * ia, z);
+  vec2 zB = z - (1.0 - f) * fr(2 * ia + 1, z);
+  // as linhas são lidas na linha do pixel (ar.y), não na deslocada: perto do topo do crânio elas mudam de largura de uma
+  // linha para outra, e lê-las em zA.y fazia degraus horizontais no aro (q137-q142).
+  vec3 pA = vec3(mapa(zA.x, mB, mA), zA.y, fA);
+  vec3 pB = vec3(zB, fB);
+  vec4 ros = mix(texture(uRos, pA), texture(uRos, pB), wb);
+  // sigilo: um só desenho (o da frente), levado à posição medida nas vistas e encurtado na horizontal pela guinada;
+  // a haste fica sempre vertical (giro em torno do eixo vertical) e some perto do contorno.
+  vec2 sgc = mix(uSigK[ia], uSigK[ib], f);
+  float kc = max(0.30, pow(cos(clamp(uYaw, -1.45, 1.45)), 0.85));
+  vec3 sF = vec3(uSigF + vec2((ar.x - sgc.x) / kc, ar.y - sgc.y), float(IFR));
+  float borda = smoothstep(0.004, 0.020, min(ar.x - m.x, m.z - ar.x));
+  float sg = texture(uAux, sF).b * borda;
+  float glo = textureLod(uAux, sF, 3.6).b * borda;
+  vec3 rr = ros.rgb;
+  vec3 nucleo = mix(uSigCor, vec3(1.0), 0.45 * sg) * clamp(0.45 + 0.65 * uPulso, 0.0, 1.6);
+  rr = mix(rr, nucleo * ros.a, sg * ros.a);
+  rr += uSigCor * glo * 1.1 * uPulso * ros.a;
+  ros.rgb = rr;
+  cor = ros + cor * (1.0 - ros.a);
+
+  saida = vec4(cor.rgb + uFundo * (1.0 - cor.a), 1.0);
+}`;
+
+function compila(tipo, src) {
+  const s = gl.createShader(tipo); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+let prog, U = {};
+function montaPrograma() {
+  prog = gl.createProgram();
+  gl.attachShader(prog, compila(gl.VERTEX_SHADER, VS));
+  gl.attachShader(prog, compila(gl.FRAGMENT_SHADER, FS));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+  const n = gl.getProgramParameter(prog, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) { const nome = gl.getActiveUniform(prog, i).name.replace(/\[0\]$/, ''); U[nome] = gl.getUniformLocation(prog, nome); }
+  gl.bindVertexArray(gl.createVertexArray());
+}
+function carregaImg(src) { return new Promise((ok, erro) => { const i = new Image(); i.onload = () => ok(i); i.onerror = erro; i.src = src; }); }
+function matriz(unid, imgs, dados) {
+  const t = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unid); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !dados);
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, dados ? gl.NONE : gl.BROWSER_DEFAULT_WEBGL);
+  const w = imgs[0].width, h = imgs[0].height;
+  const niveis = Math.floor(Math.log2(Math.max(w, h))) + 1;
+  gl.texStorage3D(gl.TEXTURE_2D_ARRAY, niveis, gl.RGBA8, w, h, imgs.length);
+  imgs.forEach((im, i) => gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, i, w, h, 1, gl.RGBA, gl.UNSIGNED_BYTE, im));
+  gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+}
+function tabelaLinhas(unid) {
+  const v = new Float32Array(NR * NK * 4);
+  DADOS.linhas.forEach((l, k) => l.lcr.forEach((x, i) => v.set([x[0], x[1], x[2], 1], (k * NR + i) * 4)));
+  const t = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unid); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, NR, NK, 0, gl.RGBA, gl.FLOAT, v);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+}
+
+// ---------------- roteiro (graus; + = rosto vai para a direita da tela) ----------------
+// extremos com velocidade zero: antecipação, passada do ponto e assentamento
+const ANG_MAX = 42;               // simétrico: a direita vai tão longe quanto a esquerda (3/4)
+const K = [
+  [0.00, 0], [0.96, 0],
+  [1.46, 18],                     // antecipação (vai um pouco para o lado contrário e abaixa)
+  [2.02, -50],                    // vira para a esquerda e passa do ponto
+  [2.42, -42], [3.50, -41],       // assenta e segura em 3/4
+  [3.78, -49],                    // antecipação
+  [4.76, 50],                     // atravessa a frente e passa do ponto à direita (espelho do -50)
+  [5.16, 42], [6.24, 41],         // assenta e segura em 3/4 à direita (espelho de -42/-41)
+  [6.50, 49],                     // antecipação (espelho do -49)
+  [7.34, -4],                     // volta e passa da frente; v4: era -7, que parava 6 quadros no meio da troca 20esq/frente (orelha em dupla exposição, q219-224). Em -4 o rosto já é a frente.
+  [7.78, 1.5], [8.16, 0], [10.0, 0],
+];
+const DUR = K[K.length - 1][0];
+function antecipa(t) { return Math.exp(-Math.pow((t - 1.42) / 0.17, 2)); }   // abaixa a cabeça na antecipação
+const D = Math.PI / 180;
+function roteiro(t) {
+  t = ((t % DUR) + DUR) % DUR;
+  for (let i = 0; i < K.length - 1; i++) {
+    const [t0, v0] = K[i], [t1, v1] = K[i + 1];
+    if (t <= t1) { let u = (t - t0) / (t1 - t0); u = u * u * (3 - 2 * u); return v0 + (v1 - v0) * u; }
+  }
+  return 0;
+}
+
+const COR = [0.32, 0.90, 1.00];
+const S = {};
+let alvoExterno = null;           // omniVira(graus)
+function zera() {
+  Object.assign(S, { t: 0, tRot: 0, rolo: 0, ang: 0, angC: 0, angCv: 0, deslX: 0, deslY: 0, ventoX: 0, ventoY: 0,
+    yaw: 0, yawV: 0, yawC: 0, yawCv: 0, omega: 0, agito: 0, mouse: null });
+  if (ANG_FIXO !== null) S.yaw = S.yawC = ANG_FIXO * D;
+}
+zera();
+
+window.addEventListener('mousemove', (ev) => {
+  if (GRAVAR) return;
+  const r = tela.getBoundingClientRect();
+  S.mouse = [(ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height];
+});
+document.addEventListener('mouseleave', () => { S.mouse = null; });
+
+function passo(dt) {
+  S.t += dt; S.tRot += dt;
+  const t = S.t;
+  const ant = S.yaw;
+  if (ANG_FIXO !== null) S.yaw = ANG_FIXO * D;
+  else if (alvoExterno !== null || (S.mouse && !GRAVAR)) {
+    // segue um alvo com mola (passa um pouco do ponto e assenta)
+    let alvo = alvoExterno;
+    if (alvo === null) { const mx = Math.max(0, Math.min(1, S.mouse[0])); alvo = (mx - 0.5) * 2 * ANG_MAX; }
+    const ac = -60 * (S.yaw - alvo * D) - 11 * S.yawV;
+    S.yawV += ac * dt; S.yaw += S.yawV * dt;
+  } else { S.yaw = roteiro(S.tRot) * D; }
+  const om = (S.yaw - ant) / dt;
+  S.omega += (om - S.omega) * (1 - Math.exp(-dt * 12));
+  const ag = Math.min(1, Math.abs(S.omega) / 2.2);
+  S.agito += (ag - S.agito) * (1 - Math.exp(-dt * (ag > S.agito ? 8 : 1.6)));
+  S.rolo = (S.rolo + dt * 0.30 * (1 + 0.8 * S.agito)) % 2000;
+
+  // cabelo segue a guinada com mola (atrasa, passa do ponto e volta)
+  const acY = -110 * (S.yawC - S.yaw) - 7.0 * S.yawCv;
+  S.yawCv += acY * dt; S.yawC += S.yawCv * dt;
+  // sopro: a fumaça fica para trás do giro
+  S.ventoX += (-S.omega * 0.007 - S.ventoX) * (1 - Math.exp(-dt * 5));
+  S.ventoX = Math.max(-0.020, Math.min(0.020, S.ventoX));
+
+  // respiração e oscilação (B2) + inclinação na direção do giro + mergulho no meio da virada (arco)
+  const osc = 0.020 * Math.sin(t * 0.52) + 0.009 * Math.sin(t * 1.31 + 1.0) + 0.004 * Math.sin(t * 2.7 + 2.0);
+  const k = 1 - Math.exp(-dt * 3.5);
+  const inclina = -0.025 * Math.max(-1, Math.min(1, S.omega / 3));
+  S.ang += (osc * 0.7 + inclina - S.ang) * k;
+  const mergulho = 0.010 * Math.min(1, Math.abs(S.omega) / 2.0);
+  const baixa = (alvoExterno === null && !S.mouse && ANG_FIXO === null) ? 0.012 * antecipa(S.tRot % DUR) : 0;
+  S.deslY += (0.0035 * Math.sin(t * 0.9) + mergulho + baixa - S.deslY) * (1 - Math.exp(-dt * 6));
+  const ac = -55 * (S.angC - S.ang) - 7.5 * S.angCv;
+  S.angCv += ac * dt; S.angC += S.angCv * dt;
+}
+
+function uniformes() {
+  const t = S.t;
+  gl.uniform1f(U.uT, t % 3600);
+  gl.uniform1f(U.uRolo, S.rolo);
+  gl.uniform1f(U.uAng, S.ang);
+  gl.uniform1f(U.uAngC, S.angC);
+  gl.uniform1f(U.uYaw, S.yaw);
+  gl.uniform1f(U.uYawC, S.yawC);
+  gl.uniform2f(U.uDesl, S.deslX, S.deslY);
+  gl.uniform2f(U.uVento, S.ventoX, S.ventoY);
+  gl.uniform1f(U.uResp, Math.sin(t * 0.9));
+  gl.uniform3fv(U.uSigCor, COR);
+  gl.uniform1f(U.uPulso, 0.78 + 0.16 * Math.sin(t * 1.6) + 0.04 * Math.sin(t * 4.1));
+  gl.uniform1f(U.uTurb, 1.0 + 0.15 * S.agito);
+  gl.uniform1f(U.uEmite, 1.0 + 0.22 * S.agito);
+  gl.uniform3f(U.uTint, 1, 1, 1);
+  gl.uniform3f(U.uFundo, 0x14 / 255, 0x15 / 255, 0x18 / 255);
+}
+
+const medidas = [];
+function desenha() {
+  const t0 = performance.now();
+  gl.viewport(0, 0, tela.width, tela.height);
+  uniformes();
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  if (FINISH) gl.finish();
+  if (MEDIR) medidas.push(performance.now() - t0);
+}
+
+// gravador: tempo exato vindo de fora, passos fixos de 1/240 s (determinístico)
+window.omniRender = (t) => {
+  if (t < S.t) zera();
+  while (S.t < t - 1e-9) passo(Math.min(1 / 240, t - S.t));
+  desenha();
+  return true;
+};
+window.omniVira = (graus) => { alvoExterno = (graus === null || graus === undefined) ? null : Math.max(-90, Math.min(90, Number(graus))); if (alvoExterno === null) S.tRot = 0; };
+window.omniDuracao = DUR;
+window.omniMedidas = () => medidas.slice();
+
+(async () => {
+  try {
+    montaPrograma();
+    const im = DADOS.img;
+    const [cab, ros, aux, fl, frr] = await Promise.all([im.cab, im.ros, im.aux, im.flu, im.fr].map((l) => Promise.all(l.map(carregaImg))));
+    matriz(0, cab, false); matriz(1, ros, false); matriz(2, aux, true); matriz(3, fl, true); matriz(5, frr, true);
+    tabelaLinhas(4);
+    gl.uniform1i(U.uCab, 0); gl.uniform1i(U.uRos, 1); gl.uniform1i(U.uAux, 2); gl.uniform1i(U.uFlu, 3); gl.uniform1i(U.uLin, 4); gl.uniform1i(U.uFR, 5);
+    gl.uniform1fv(U.uKA, new Float32Array(DADOS.angulos.map((g) => g * D)));
+    gl.uniform1fv(U.uKH, new Float32Array(DADOS.angulos_cab.map((g) => g * D)));
+    gl.uniform3fv(U.uTrocaH, new Float32Array(DADOS.troca_cab.flat()));
+    gl.uniform2fv(U.uLinY, new Float32Array(DADOS.linhas.flatMap((l) => [l.y0, l.y1])));
+    gl.uniform2fv(U.uSigK, new Float32Array(DADOS.sig.flat()));
+    gl.uniform2fv(U.uSigF, new Float32Array(DADOS.sig[DADOS.chaves.indexOf("frente")]));
+    window.omniPronto = true;
+    if (GRAVAR) { window.omniRender(0); return; }
+    let ant = performance.now(), acum = 0;
+    const passoQuadro = 1000 / FPS - 0.5;
+    const laco = (agora) => {
+      requestAnimationFrame(laco);
+      acum += agora - ant;
+      if (acum < passoQuadro) { ant = agora; return; }
+      const dt = Math.min(0.1, acum / 1000); acum = 0; ant = agora;
+      let resto = dt; while (resto > 1e-6) { const d = Math.min(1 / 120, resto); passo(d); resto -= d; }
+      desenha();
+    };
+    if (P.get('laco') === 'timer') {
+      let antT = performance.now();
+      setInterval(() => {
+        const agora = performance.now(); const dt = Math.min(0.1, (agora - antT) / 1000); antT = agora;
+        let resto = dt; while (resto > 1e-6) { const d = Math.min(1 / 120, resto); passo(d); resto -= d; }
+        desenha();
+      }, 1000 / FPS);
+    } else requestAnimationFrame(laco);
+  } catch (e) { falha(String(e && e.message || e)); console.error(e); }
+})();
+</script>
+</body>
+</html>

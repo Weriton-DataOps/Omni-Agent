@@ -1,0 +1,26 @@
+Character design model sheet: a 3 x 3 grid of NINE identical copies of the head in the reference image, each one with a DIFFERENT MOUTH DESIGN. This is a mouth options sheet for an animated character.
+
+THE HEAD (identical in all nine cells, copied from the reference, same size, same front angle, same position in each cell):
+- Slim, elegant, tall face of polished black obsidian with a deep navy undertone, about 1 : 1.7 taller than wide. Narrow top, gentle inward curve at the temples, subtle high cheekbones marked by two flat darker shadow planes running diagonally down toward a NARROW POINTED chin. A real slim face with structure, not a capsule, not an egg, not a bullet.
+- Flat cel-shaded look: only 2-3 flat tones on the obsidian plus one clean white-blue highlight on the forehead. No airbrush gradients, no soft glow haze.
+- Slender pointed elf ears pointing up and outward at about 45 degrees, tips around forehead level. Each ear has a BOLD, clearly visible cyan rim line along its outer edge (thicker than in the reference) so the ears read against the dark background.
+- Neon cyan sigil, SMALLER than in the reference and placed HIGH on the forehead: a thin circle ring crossed by one vertical line with a small dot on top. The lower half of the face stays clear for the mouth.
+- NO EYES, no nose. Only the sigil and the mouth.
+- Hair: a few large, soft, rounded smoke volutes in navy, blue, cyan and blue-white, flowing up and out to the sides like smoke, not like fire; three or four small bold white stars. Same hair shape in every cell.
+- Only a very short neck stump that ends quickly in a small wisp of smoke just below the chin. No body, no collar, no shoulders.
+
+THE NINE MOUTHS (all in a neutral, slightly ironic, closed or barely open expression; simple, bold shapes that are easy to animate; serious and mysterious, not cute). Left to right, top to bottom:
+1. "LIGHT LINE": a single thin straight horizontal line of neon cyan light.
+2. "GLOW SLIT": a narrow almond-shaped slit that glows bright cyan from inside, like light leaking through a crack.
+3. "CARVED LIPS": lips sculpted in relief in the obsidian itself, no color, shown only by a flat darker shadow tone and a small highlight.
+4. "VOID": a small closed mouth shape that is a window into black space with tiny stars inside, thin cyan outline.
+5. "STITCH": a short glowing cyan seam or crack across the mouth area, with three tiny cross stitches.
+6. "SMIRK": a crooked half-smile raised on one side only, a sarcastic thin cyan line curving up at the right corner.
+7. "GOLD LINE": a thin elegant gold line, slightly curved, like a kintsugi seam.
+8. "EQUALIZER": a mouth made of five short vertical cyan bars of different heights, like an audio equalizer.
+9. "INK STROKE": a minimal brush-ink stroke in blue-white, tapered at both ends, slightly asymmetric.
+The mouth sits in the lower third of the face, small relative to the face (about one third of the face width).
+
+LAYOUT: landscape sheet, 3 columns by 3 rows of equal cells, generous spacing, heads centered in each cell, all heads exactly the same size and aligned. Flat plain dark neutral background, solid #141518, no cell borders or only very faint thin gray dividers. Under each head a short small label in clean white sans-serif capitals with its number: "1 LIGHT LINE", "2 GLOW SLIT", "3 CARVED LIPS", "4 VOID", "5 STITCH", "6 SMIRK", "7 GOLD LINE", "8 EQUALIZER", "9 INK STROKE".
+
+STYLE: clean modern vector-like mascot illustration, large readable shapes, flat colors, works at 64 pixels. Palette: black, deep navy, neon cyan, blue-white, a touch of gold only in mouth 7. Not cute, not chibi, not kawaii, no big head, no eyes. No other text, no logo, no title.

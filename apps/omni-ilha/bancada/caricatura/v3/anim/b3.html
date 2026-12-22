@@ -1,0 +1,576 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+
+<title>Omni B3 tinta</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #141518; overflow: hidden; }
+  body { display: grid; place-items: center; font: 12px system-ui, sans-serif; color: #6b7080; }
+  #palco { display: grid; justify-items: center; gap: 8px; }
+  canvas { width: 400px; height: 400px; display: block; }
+  #controles a { color: #8f96a8; margin: 0 6px; text-decoration: none; }
+  #controles a.ativo { color: #6ff0ff; }
+  body.limpo #controles { display: none; }
+</style>
+</head>
+<body>
+<div id="palco">
+  <canvas id="tela"></canvas>
+  <div id="controles"></div>
+</div>
+<script>
+'use strict';
+// Omni B3 "bold ink comic" — cabeça só, cabelo de fumaça com contorno de tinta.
+// Tudo procedural em canvas 2D: cada mecha é uma espinha que ondula por ruído (onda subindo
+// da raiz à ponta); contorno, base, sombra e luz são fitas preenchidas em volta dessa espinha,
+// então a tinta deforma junto de graça. As pontas soltam baforadas (partículas) que sobem em voluta.
+// Parâmetros: ?estado=normal|pensando|falando|erro  ?ponta=meio|tinta  ?tam=<px>  ?gravar  ?medir=<s>
+(() => {
+  const P = new URLSearchParams(location.search);
+  const GRAVANDO = P.has('gravar');
+  const MEDIR = +(P.get('medir') || 0);
+  const PONTA = P.get('ponta') === 'tinta' ? 'tinta' : 'meio';
+  const TAM = +(P.get('tam') || 0) || Math.round(400 * (window.devicePixelRatio || 1));
+  const tela = document.getElementById('tela');
+  tela.width = tela.height = TAM;
+  if (P.get('tam')) tela.style.width = tela.style.height = TAM + 'px';
+  if (GRAVANDO || MEDIR) document.body.classList.add('limpo');
+  const c = tela.getContext('2d', { alpha: false });
+  const E = TAM / 400;            // tudo é desenhado num espaço de 400x400
+  const TINTA = '#05060a';
+  const INK = 3.3;                // meia-largura do contorno das mechas (unidades da cabeça)
+  const N = 18;                   // segmentos por espinha
+  const PI2 = Math.PI * 2;
+
+  // ---------- utilidades ----------
+  const ruido = (x, s) => 0.5 * Math.sin(x + s * 1.3) + 0.3 * Math.sin(x * 1.618 + s * 2.7 + 1.1) + 0.2 * Math.sin(x * 2.718 + s * 4.1 + 2.3);
+  const sorteio = (n) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+  const lim = (x, a, b) => (x < a ? a : x > b ? b : x);
+  const suave = (a, b, x) => { const u = lim((x - a) / (b - a), 0, 1); return u * u * (3 - 2 * u); };
+  const rgb = (a) => `rgb(${a[0] | 0},${a[1] | 0},${a[2] | 0})`;
+  const rgba = (a, al) => `rgba(${a[0] | 0},${a[1] | 0},${a[2] | 0},${al.toFixed(3)})`;
+  const mistura = (a, b, u) => [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
+
+  // ---------- estados: cor do cabelo, do sigilo e ritmo ----------
+  const ESTADOS = {
+    normal: {
+      vel: 1.0, agit: 1.0, alt: 1.0, fumaca: 1.0, pulsoHz: 0.22, pulso: 0.18, fala: 0, giro: 0, pisca: 0, tremor: 0,
+      fs: [58, 80, 142], fb: [118, 145, 210], fl: [196, 210, 242], fx: [244, 247, 255],
+      ts: [28, 38, 72], tb: [58, 80, 136], tl: [104, 128, 190],
+      mb: [160, 180, 228], ml: [232, 239, 255], sig: [70, 232, 255],
+    },
+    pensando: {
+      vel: 0.55, agit: 0.7, alt: 0.96, fumaca: 0.6, pulsoHz: 0.75, pulso: 0.35, fala: 0, giro: 1, pisca: 0, tremor: 0,
+      fs: [70, 62, 140], fb: [128, 122, 214], fl: [206, 200, 246], fx: [246, 244, 255],
+      ts: [36, 30, 74], tb: [70, 62, 138], tl: [118, 108, 196],
+      mb: [170, 162, 232], ml: [236, 232, 255], sig: [158, 138, 255],
+    },
+    falando: {
+      vel: 1.65, agit: 1.3, alt: 1.07, fumaca: 1.9, pulsoHz: 0.22, pulso: 0.1, fala: 1, giro: 0, pisca: 0, tremor: 0,
+      fs: [70, 104, 160], fb: [140, 176, 228], fl: [214, 234, 250], fx: [250, 254, 255],
+      ts: [30, 46, 80], tb: [66, 96, 150], tl: [118, 152, 206],
+      mb: [182, 212, 240], ml: [240, 250, 255], sig: [110, 255, 232],
+    },
+    erro: {
+      vel: 1.25, agit: 1.7, alt: 0.9, fumaca: 1.3, pulsoHz: 1.6, pulso: 0.3, fala: 0, giro: 0, pisca: 1, tremor: 1,
+      fs: [64, 58, 70], fb: [116, 116, 134], fl: [176, 172, 186], fx: [226, 220, 224],
+      ts: [34, 28, 36], tb: [62, 58, 72], tl: [100, 96, 112],
+      mb: [124, 120, 132], ml: [184, 178, 188], sig: [255, 74, 52],
+    },
+  };
+  const CHAVES = Object.keys(ESTADOS.normal);
+  let alvoNome = ESTADOS[P.get('estado')] ? P.get('estado') : 'normal';
+
+  // ---------- mechas (coordenadas da cabeça; origem no centro do sigilo, y para baixo) ----------
+  // ang em graus (-90 = para cima); curl = quanto a ponta enrola (positivo vira à direita)
+  // onda = curva em S fixa ao longo da mecha (chama), além da ondulação viva
+  const MECHAS = [
+    // de trás (mais escuras)
+    { x: -82, y: -14, ang: -170, len: 116, lar: 24, curl: 1.6, onda: 0.35, sem: 1.1, cam: 0 },
+    { x: 82, y: -14, ang: -10, len: 116, lar: 24, curl: -1.6, onda: -0.35, sem: 2.3, cam: 0 },
+    { x: -60, y: -76, ang: -128, len: 178, lar: 34, curl: 1.1, onda: 0.4, sem: 3.7, cam: 0 },
+    { x: 60, y: -76, ang: -52, len: 170, lar: 34, curl: -0.9, onda: -0.4, sem: 4.9, cam: 0 },
+    { x: -22, y: -100, ang: -100, len: 214, lar: 36, curl: 1.0, onda: 0.45, sem: 5.3, cam: 0 },
+    { x: 26, y: -100, ang: -78, len: 206, lar: 36, curl: 0.8, onda: -0.45, sem: 6.6, cam: 0 },
+    // da frente
+    { x: -84, y: -40, ang: -156, len: 112, lar: 23, curl: 1.5, onda: 0.3, sem: 7.1, cam: 1 },
+    { x: -64, y: -70, ang: -124, len: 150, lar: 30, curl: 1.3, onda: 0.4, sem: 8.7, cam: 1 },
+    { x: -34, y: -88, ang: -103, len: 182, lar: 33, curl: 1.3, onda: 0.45, sem: 9.3, cam: 1 },
+    { x: -2, y: -96, ang: -90, len: 200, lar: 35, curl: 1.35, onda: 0.5, sem: 10.9, cam: 1 },
+    { x: 30, y: -90, ang: -74, len: 176, lar: 32, curl: 1.1, onda: 0.4, sem: 11.4, cam: 1 },
+    { x: 58, y: -72, ang: -56, len: 142, lar: 28, curl: 0.9, onda: 0.35, sem: 12.2, cam: 1 },
+    { x: 84, y: -42, ang: -24, len: 108, lar: 22, curl: -1.5, onda: -0.3, sem: 13.8, cam: 1 },
+  ];
+  const NTRAS = MECHAS.filter((m) => !m.cam).length;
+  const ESP = MECHAS.map(() => new Float32Array((N + 1) * 4));   // x, y, nx, ny
+  const LAR = MECHAS.map(() => new Float32Array(N + 1));          // meia-largura da cor
+  const TIN = MECHAS.map(() => new Float32Array(N + 1));          // espessura da tinta
+
+  // ---------- estado da simulação (passo fixo de 1/60 s: determinístico) ----------
+  const DT = 1 / 60;
+  const S = {
+    t: -3, tf: 0, passos: 0,          // começa em -3 s: no quadro 0 a fumaça já está viva
+    mouse: { x: 200, y: 200, ativo: false }, ms: { x: 200, y: 200 }, msAnt: { x: 200, y: 200 },
+    vento: { x: 0, y: 0 }, vv: { x: 0, y: 0 }, olhar: { x: 0, y: 0 },
+    H: { x: 200, y: 274, rot: 0, k: 0.7 }, Hant: { x: 200, y: 274 },
+    est: Object.assign({}, ESTADOS[alvoNome]),
+    acum: new Float32Array(MECHAS.length), nasc: 0,
+    ult: new Int32Array(MECHAS.length), ultN: new Int32Array(MECHAS.length).fill(-1),
+  };
+  const MAXP = 420;
+  const fum = [];
+  for (let i = 0; i < MAXP; i++) fum.push({ vivo: false, n: -2, ant: 0, antN: -1, quebra: 0, x: 0, y: 0, vx: 0, vy: 0, r0: 0, idade: 0, vida: 1, giro: 0, estrela: false, cam: 0 });
+
+  function espinha(k) {
+    const m = MECHAS[k], p = ESP[k], W = LAR[k], T = TIN[k], e = S.est;
+    const L = m.len * (1 + 0.1 * ruido(S.tf * 0.9 + m.sem * 5, m.sem)) * e.alt;
+    const ds = L / N, a0 = m.ang * Math.PI / 180;
+    // vento em coordenadas da cabeça (desfaz a rotação e a escala)
+    const cr = Math.cos(-S.H.rot), sr = Math.sin(-S.H.rot);
+    const vx = (S.vento.x * cr - S.vento.y * sr) / S.H.k, vy = (S.vento.x * sr + S.vento.y * cr) / S.H.k;
+    let x = m.x, y = m.y;
+    for (let i = 0; i <= N; i++) {
+      const s = i / N;
+      const fase = S.tf * 2.1 - s * 3.4 + m.sem * 7.3;           // onda que sobe da raiz para a ponta
+      const th = a0 + m.curl * 0.8 * s * s + m.onda * 1.25 * Math.sin(Math.PI * 2 * s - 0.9) + (0.55 * ruido(fase, m.sem) + 0.25 * ruido(fase * 1.9 + 3, m.sem + 1)) * s * e.agit;
+      const dx = Math.cos(th), dy = Math.sin(th);
+      const ws = Math.pow(s, 1.6) * (m.cam ? 1 : 0.75);
+      p[i * 4] = x + vx * ws; p[i * 4 + 1] = y + vy * ws; p[i * 4 + 2] = -dy; p[i * 4 + 3] = dx;
+      // ponta de chama: afina rápido no fim (expoente > 1)
+      W[i] = m.lar * 1.35 * Math.sqrt(Math.min(1, s / 0.14)) * Math.pow(1 - s, 1.25) * (0.85 + 0.35 * Math.sin(Math.PI * s));
+      const base = INK * (1.25 - 0.5 * s);
+      T[i] = PONTA === 'tinta' ? base : base * lim((0.86 - s) / 0.3, 0, 1);
+      x += dx * ds; y += dy * ds;
+    }
+  }
+
+  // cabeça -> tela
+  const paraTela = (lx, ly) => {
+    const H = S.H, cr = Math.cos(H.rot), sr = Math.sin(H.rot);
+    return [H.x + (lx * cr - ly * sr) * H.k, H.y + (lx * sr + ly * cr) * H.k];
+  };
+
+  function passo() {
+    const dt = DT, t = S.t, e = S.est, alvo = ESTADOS[alvoNome];
+    // estado: tudo desliza até o alvo em ~0,4 s
+    const u = 1 - Math.exp(-dt * 3);
+    for (const ch of CHAVES) {
+      const a = alvo[ch];
+      if (Array.isArray(a)) { for (let j = 0; j < 3; j++) e[ch][j] += (a[j] - e[ch][j]) * u; }
+      else e[ch] += (a - e[ch]) * u;
+    }
+    S.tf += dt * e.vel;
+    // mouse suavizado -> velocidade -> vento soprando para o lado oposto
+    S.msAnt.x = S.ms.x; S.msAnt.y = S.ms.y;
+    if (S.mouse.ativo) {
+      const um = 1 - Math.exp(-dt * 18);
+      S.ms.x += (S.mouse.x - S.ms.x) * um; S.ms.y += (S.mouse.y - S.ms.y) * um;
+    }
+    const mvx = (S.ms.x - S.msAnt.x) / dt, mvy = (S.ms.y - S.msAnt.y) / dt;
+    const hvx = (S.H.x - S.Hant.x) / dt;
+    const ax = lim(-mvx * 0.045, -60, 60) - hvx * 0.6, ay = lim(-mvy * 0.03, -36, 36);
+    S.vv.x += ((ax - S.vento.x) * 30 - S.vv.x * 7) * dt; S.vv.y += ((ay - S.vento.y) * 30 - S.vv.y * 7) * dt;
+    S.vento.x += S.vv.x * dt; S.vento.y += S.vv.y * dt;
+    // olhar: a cabeça vira para o cursor
+    const ox = S.mouse.ativo ? lim((S.ms.x - 200) / 170, -1, 1) : 0;
+    const oy = S.mouse.ativo ? lim((S.ms.y - 220) / 170, -1, 1) : 0;
+    const uo = 1 - Math.exp(-dt * 4);
+    S.olhar.x += (ox - S.olhar.x) * uo; S.olhar.y += (oy - S.olhar.y) * uo;
+    // cabeça: respira e oscila 1-2 graus, inclina para o cursor, treme no erro
+    const tr = e.tremor * (ruido(t * 41, 2) * 0.8);
+    S.Hant.x = S.H.x; S.Hant.y = S.H.y;
+    S.H.rot = (1.3 * Math.sin(PI2 * t / 5.7) + 0.6 * Math.sin(PI2 * t / 3.3 + 1) + S.olhar.x * 6 + tr) * Math.PI / 180;
+    S.H.x = 200 + S.olhar.x * 7 + tr * 1.5;
+    S.H.y = 274 + S.olhar.y * 4 + 1.6 * Math.sin(PI2 * t / 4.4);
+    S.H.k = 0.7 * (1 + 0.006* Math.sin(PI2 * t / 4.4 + 0.6));
+    for (let k = 0; k < MECHAS.length; k++) espinha(k);
+    // fumaça: cada ponta solta baforadas no ritmo da lambida
+    for (let k = 0; k < MECHAS.length; k++) {
+      const m = MECHAS[k];
+      // fluxo quase contínuo: a ponta "vira" fumaça, com a largura dela
+      const taxa = (m.cam ? 8 : 6) * e.fumaca * (0.55 + 0.45 * ruido(S.tf * 1.7 + m.sem * 2, m.sem));
+      S.acum[k] += dt * taxa;
+      if (S.acum[k] < 1) continue;
+      S.acum[k] -= 1;
+      const n = ++S.nasc, idx = n % MAXP, f = fum[idx];        // anel: a mais velha dá lugar
+      // elo com a baforada anterior da mesma mecha: vira um tubo contínuo que se parte com a idade
+      f.n = n; f.ant = S.ult[k]; f.antN = S.ultN[k]; S.ult[k] = idx; S.ultN[k] = n;
+      f.quebra = 0.28 + 0.5 * sorteio(n + 13);
+      const iP = N - 1, p = ESP[k];
+      const [x, y] = paraTela(p[iP * 4], p[iP * 4 + 1]);
+      const dxl = p[iP * 4 + 3], dyl = -p[iP * 4 + 2];   // direção local da ponta
+      const cr = Math.cos(S.H.rot), sr = Math.sin(S.H.rot);
+      const dx = dxl * cr - dyl * sr, dy = dxl * sr + dyl * cr;
+      f.vivo = true; f.x = x; f.y = y; f.idade = 0;
+      f.vx = dx * 10 + (sorteio(n) - 0.5) * 3; f.vy = dy * 10 - 16 - sorteio(n + 7) * 3;
+      f.r0 = 3.0 + sorteio(n + 3) * 1.4;
+      f.vida = (1.05 + sorteio(n + 5) * 0.45) /(0.75 + 0.25 * e.vel);
+      f.giro = (m.curl >= 0 ? 1 : -1) * (0.25 + sorteio(n + 9) * 0.7);
+      f.estrela = sorteio(n + 11) < 0.08; f.cam = m.cam;
+    }
+    for (const f of fum) {
+      if (!f.vivo) continue;
+      f.idade += dt;
+      if (f.idade >= f.vida) { f.vivo = false; continue; }
+      f.vy -= 14 * dt * e.vel;                                   // flutua (com arrasto: sobe devagar)
+      const a = f.giro * dt, ca = Math.cos(a), sa = Math.sin(a);  // voluta: a velocidade gira
+      const vx = f.vx * ca - f.vy * sa; f.vy = f.vx * sa + f.vy * ca; f.vx = vx;
+      // turbulência suave (campo de ruído que anda com o tempo): o fio ondula sem quinas
+      f.vx += 34 * ruido(f.y * 0.018 + S.tf * 0.9, 3) * dt * e.agit;
+      f.vy += 10 * ruido(f.x * 0.018 - S.tf * 0.7, 5) * dt * e.agit;
+      f.vx *= 1 - 0.9 * dt; f.vy *= 1 - 0.7 * dt;
+      f.x += (f.vx + S.vento.x * 2.2) * dt; f.y += (f.vy + S.vento.y * 1.5) * dt;
+    }
+    S.t += dt; S.passos++;
+  }
+
+  // ---------- desenho ----------
+  // fita: polígono entre dois deslocamentos ao longo da normal (a*largura + b*tinta), de i0 a i1
+  function fita(k, i0, i1, aA, bA, aB, bB) {
+    const p = ESP[k], W = LAR[k], T = TIN[k];
+    let px = 0, py = 0;
+    c.beginPath();
+    for (let i = i0; i <= i1; i++) {
+      const o = aA * W[i] + bA * T[i], x = p[i * 4] + p[i * 4 + 2] * o, y = p[i * 4 + 1] + p[i * 4 + 3] * o;
+      if (i === i0) c.moveTo(x, y); else c.quadraticCurveTo(px, py, (px + x) / 2, (py + y) / 2);
+      px = x; py = y;
+    }
+    for (let i = i1; i >= i0; i--) {
+      const o = aB * W[i] + bB * T[i], x = p[i * 4] + p[i * 4 + 2] * o, y = p[i * 4 + 1] + p[i * 4 + 3] * o;
+      c.quadraticCurveTo(px, py, (px + x) / 2, (py + y) / 2);
+      px = x; py = y;
+    }
+    c.closePath();
+  }
+
+  let COR = {};
+  function cores() {
+    const e = S.est;
+    COR = {
+      fs: rgb(e.fs), fb: rgb(e.fb), fl: rgb(e.fl), fx: rgb(e.fx),
+      ts: rgb(e.ts), tb: rgb(e.tb), tl: rgb(e.tl), mb: rgb(e.mb), ml: rgb(e.ml),
+    };
+  }
+
+  function mecha(k) {
+    const frente = MECHAS[k].cam === 1;
+    c.fillStyle = TINTA; fita(k, 0, N, -1, -1, 1, 1); c.fill();          // contorno de tinta
+    c.fillStyle = frente ? COR.fb : COR.tb; fita(k, 0, N, -1, 0, 1, 0); c.fill();
+    c.fillStyle = frente ? COR.fs : COR.ts; fita(k, 0, N, 0.45, 0, 1, 0); c.fill();   // sombra (lado +n)
+    c.fillStyle = frente ? COR.fl : COR.tl; fita(k, 0, N, -1, 0, -0.15, 0); c.fill();  // luz na borda iluminada
+    if (frente) { c.fillStyle = COR.fx; fita(k, 2, N - 4, -0.98, 0, -0.68, 0); c.fill(); }  // brilho
+    // risco de tinta interno na divisa da sombra (traço de quadrinho), afinando
+    const p = ESP[k], W = LAR[k];
+    c.beginPath();
+    for (let i = 4; i <= N - 6; i++) {
+      const o = W[i] * 0.45, x = p[i * 4] + p[i * 4 + 2] * o, y = p[i * 4 + 1] + p[i * 4 + 3] * o;
+      if (i === 4) c.moveTo(x, y); else c.lineTo(x, y);
+    }
+    c.strokeStyle = TINTA; c.lineWidth = 1.1; c.stroke();
+  }
+
+  const ROSTO = new Path2D('M0,-118 C48,-118 80,-92 84,-48 C88,-6 84,30 72,62 C58,95 30,122 0,142 C-30,122 -58,95 -72,62 C-84,30 -88,-6 -84,-48 C-80,-92 -48,-118 0,-118 Z');
+  const ORELHA = new Path2D('M-80,-26 Q-94,-33 -97,-21 Q-96,2 -79,20 Z');
+  const ORELHA_DENTRO = new Path2D('M-84,-18 Q-91,-20 -91,-14 Q-90,0 -83,8');
+  const SIG = new Path2D('M0,-19 L0,30 M14,5 A14,14 0 1 1 -14,5 A14,14 0 1 1 14,5');
+
+  function orelhas() {
+    for (const lado of [1, -1]) {
+      c.save(); c.scale(lado, 1); c.translate(-S.olhar.x * 1.5 * lado, 0);
+      c.lineWidth = INK * 2; c.strokeStyle = TINTA; c.stroke(ORELHA);
+      c.fillStyle = lado > 0 ? '#1a202c' : '#0e1117'; c.fill(ORELHA);
+      c.lineWidth = 1.4; c.strokeStyle = '#2d374c'; c.stroke(ORELHA_DENTRO);
+      c.restore();
+    }
+  }
+
+  function rosto() {
+    c.lineWidth = INK * 2.6; c.strokeStyle = TINTA; c.stroke(ROSTO);
+    c.save(); c.clip(ROSTO);
+    const ox = S.olhar.x;
+    c.fillStyle = '#8e9cbd'; c.fill(ROSTO);                       // fio de luz na borda esquerda
+    c.save(); c.translate(4.5, 1); c.fillStyle = '#1b2230'; c.fill(ROSTO); c.restore();  // plano iluminado
+    c.fillStyle = '#0a0c11';                                       // o grosso do rosto, obsidiana
+    c.beginPath(); c.moveTo(-36 - ox * 6, -130);
+    c.bezierCurveTo(-56 - ox * 6, -30, -52 - ox * 4, 60, -6, 150); c.lineTo(130, 150); c.lineTo(130, -130); c.fill();
+    c.lineWidth = 3.2; c.strokeStyle = '#27324a'; c.stroke(ROSTO);  // filete frio em volta
+    c.lineCap = 'round';
+    c.strokeStyle = 'rgba(200,214,240,0.5)'; c.lineWidth = 2.2;     // verniz na testa
+    c.beginPath(); c.moveTo(-60, -34); c.quadraticCurveTo(-54, -66, -28, -80); c.stroke();
+    c.strokeStyle = 'rgba(200,214,240,0.22)'; c.lineWidth = 5;
+    c.beginPath(); c.moveTo(-70, 10); c.quadraticCurveTo(-66, 60, -40, 98); c.stroke();
+    c.strokeStyle = '#151a25'; c.lineWidth = 2;                    // cumeeira do rosto
+    c.beginPath(); c.moveTo(ox * 3, 46); c.quadraticCurveTo(ox * 3 + 2, 96, 0, 140); c.stroke();
+    c.strokeStyle = 'rgba(120,140,180,0.25)'; c.lineWidth = 1.6;   // rebrilho do lado direito
+    c.beginPath(); c.moveTo(74, 20); c.quadraticCurveTo(70, 60, 40, 104); c.stroke();
+    c.restore();
+  }
+
+  function sigilo() {
+    const e = S.est, t = S.t;
+    let I = 1 - e.pulso + e.pulso * Math.sin(PI2 * t * e.pulsoHz);
+    const silaba = Math.round(Math.abs(ruido(t * 9.5, 3) + 0.4 * ruido(t * 23, 5)) * 4) / 4;
+    I = I * (1 - e.fala) + (0.5 + 0.55 * lim(silaba, 0, 1)) * e.fala;
+    if (ruido(t * 17, 7) > 0.62) I *= 1 - 0.7 * e.pisca;
+    const tx = e.tremor * ruido(t * 53, 1) * 1.2;
+    c.save(); c.translate(S.olhar.x * 5 + tx, S.olhar.y * 3);
+    c.globalCompositeOperation = 'lighter';
+    const g = c.createRadialGradient(0, 4, 0, 0, 4, 62);
+    g.addColorStop(0, rgba(e.sig, 0.32 * I)); g.addColorStop(1, rgba(e.sig, 0));
+    c.fillStyle = g; c.fillRect(-62, -58, 124, 124);
+    c.lineCap = 'round';
+    const branco = [255, 255, 255];
+    c.strokeStyle = rgba(e.sig, 0.16 * I); c.lineWidth = 10; c.stroke(SIG);
+    c.strokeStyle = rgba(mistura(e.sig, branco, 0.15), 0.5 * I); c.lineWidth = 5; c.stroke(SIG);
+    c.strokeStyle = rgba(mistura(e.sig, branco, 0.7), Math.min(1, 0.35 + 0.75 * I)); c.lineWidth = 2.2; c.stroke(SIG);
+    c.fillStyle = rgba(mistura(e.sig, branco, 0.5), Math.min(1, 0.4 + 0.7 * I));
+    c.beginPath(); c.arc(0, -30, 3.2, 0, PI2); c.fill();
+    c.fillStyle = rgba(e.sig, 0.3 * I); c.beginPath(); c.arc(0, -30, 7, 0, PI2); c.fill();
+    if (e.giro > 0.02) {                                           // pensando: um brilho orbita o anel
+      const a = t * 3.2;
+      c.strokeStyle = rgba(branco, 0.85 * e.giro); c.lineWidth = 3;
+      c.beginPath(); c.arc(0, 5, 14, a, a + 0.9); c.stroke();
+    }
+    c.restore();
+  }
+
+  // alto da cabeça coberto de cabelo, com franja em pontas
+  const FRANJA = [[-96, -22], [-76, -56], [-66, -36], [-52, -68], [-34, -48], [-18, -72], [-2, -52], [16, -72], [32, -48], [50, -68], [64, -36], [74, -56], [96, -22]];
+  function topo() {
+    const f = FRANJA.map(([x, y], i) => [x + 1.6 * ruido(S.tf * 1.4 + i, i), y + (i % 2 === 0 ? 2.2 * ruido(S.tf * 1.9 + i * 2, i + 3) : 0)]);
+    const caminho = () => {
+      c.beginPath(); c.moveTo(f[0][0], f[0][1]);
+      c.bezierCurveTo(-106, -86, -58, -146, 0, -146); c.bezierCurveTo(58, -146, 106, -86, f[12][0], f[12][1]);
+      for (let i = 11; i >= 0; i--) { const a = f[i + 1], b = f[i]; c.quadraticCurveTo(b[0], a[1], b[0], b[1]); }
+      c.closePath();
+    };
+    caminho(); c.lineWidth = INK * 2.4; c.strokeStyle = TINTA; c.stroke();
+    c.fillStyle = COR.fs; c.fill();
+    c.save(); c.clip();
+    c.translate(0, -9); caminho(); c.fillStyle = COR.fb; c.fill();
+    c.translate(-3, -14); caminho(); c.fillStyle = COR.fl; c.fill();
+    c.restore();
+  }
+
+  function estrelas() {
+    const t = S.t;
+    c.beginPath();
+    for (let k = NTRAS; k < MECHAS.length; k++) {
+      const p = ESP[k], W = LAR[k];
+      for (const [s, lado, fase] of [[0.42, -0.35, 0], [0.64, 0.4, 2.1]]) {
+        const i = Math.round(s * N), o = W[i] * lado;
+        const x = p[i * 4] + p[i * 4 + 2] * o, y = p[i * 4 + 1] + p[i * 4 + 3] * o;
+        const tw = 0.5 + 0.5 * Math.sin(t * 2.3 + k * 1.7 + fase);
+        const r = 1.5 + 4.5 * tw * tw;
+        c.moveTo(x, y - r); c.quadraticCurveTo(x, y, x + r, y); c.quadraticCurveTo(x, y, x, y + r);
+        c.quadraticCurveTo(x, y, x - r, y); c.quadraticCurveTo(x, y, x, y - r);
+      }
+    }
+    c.fillStyle = '#ffffff'; c.fill();
+  }
+
+  function raioFum(f) {
+    const u = f.idade / f.vida, k = S.H.k;
+    return PONTA === 'tinta'
+      ? f.r0 * k * (1 + 3.6 * Math.sqrt(u)) * (1 - suave(0.65, 1, u))        // nasce fino, incha logo e some (fumaça de gibi)
+      : f.r0 * k * (1 + 4.6 * Math.sqrt(u)) *(1 - 0.3 * suave(0.7, 1, u));   // nasce fino, abre e se desfaz no fundo
+  }
+
+  // A fumaça é a mecha continuando: para cada mecha, uma cadeia que vai da ponta viva até a
+  // baforada mais velha. Pela cadeia passa uma FITA suave de largura variável (como a mecha),
+  // com pontas redondas; o elo se parte com a idade (f.quebra) e o fio vira fiapos.
+  // Desenhada em 4 degraus de idade (cel), do mais velho ao recém-nascido, cada degrau numa passada.
+  const FUNDO = [20, 21, 24];
+  const MAXC = 72;
+  const CAD = MECHAS.map(() => ({
+    x: new Float32Array(MAXC), y: new Float32Array(MAXC), r: new Float32Array(MAXC), g: new Uint8Array(MAXC),
+    nx: new Float32Array(MAXC), ny: new Float32Array(MAXC), corte: new Uint8Array(MAXC), n: 0,
+  }));
+  const pontaIdx = () => N - 1;
+  function cadeias() {
+    const iP = pontaIdx();
+    for (let k = 0; k < MECHAS.length; k++) {
+      const C = CAD[k], p = ESP[k];
+      const [x0, y0] = paraTela(p[iP * 4], p[iP * 4 + 1]);
+      C.x[0] = x0; C.y[0] = y0; C.r[0] = Math.max(2.2, LAR[k][iP]) * S.H.k; C.g[0] = 0; C.corte[0] = 0;
+      let n = 1, idx = S.ult[k], nn = S.ultN[k];
+      while (n < MAXC) {
+        const f = fum[idx];
+        if (!f || !f.vivo || f.n !== nn) break;
+        const u = f.idade / f.vida;
+        C.x[n] = f.x; C.y[n] = f.y; C.r[n] = raioFum(f); C.g[n] = Math.min(3, (u * 4) | 0);
+        C.corte[n] = u >= f.quebra ? 1 : 0;          // partido o elo deste com o próximo, mais velho
+        n++; idx = f.ant; nn = f.antN;
+      }
+      C.n = n;
+      for (let m = 0; m < n; m++) {
+        const a = Math.max(0, m - 1), b = Math.min(n - 1, m + 1);
+        let dx = C.x[b] - C.x[a], dy = C.y[b] - C.y[a]; const d = Math.hypot(dx, dy) || 1;
+        dx /= d; dy /= d; C.nx[m] = -dy; C.ny[m] = dx;
+      }
+    }
+  }
+  // fita da cadeia C do ponto i ao j (j > i: mais velho), raio*esc + extra, deslocada (ox, oy)*raio
+  function trilha(C, i, j, esc, extra, ox, oy) {
+    const R = (m) => C.r[m] * esc + extra;
+    if (j === i) { const r = R(i); if (r < 0.3) return; const x = C.x[i] + ox * r, y = C.y[i] + oy * r; c.moveTo(x + r, y); c.arc(x, y, r, 0, PI2); return; }
+    let px = 0, py = 0;
+    for (let m = i; m <= j; m++) {
+      const r = R(m), x = C.x[m] + ox * r + C.nx[m] * r, y = C.y[m] + oy * r + C.ny[m] * r;
+      if (m === i) c.moveTo(x, y); else c.quadraticCurveTo(px, py, (px + x) / 2, (py + y) / 2);
+      px = x; py = y;
+    }
+    let r = R(j), a = Math.atan2(C.ny[j], C.nx[j]);
+    c.arc(C.x[j] + ox * r, C.y[j] + oy * r, Math.max(0.01, r), a, a - Math.PI, true);
+    px = C.x[j] + ox * r - C.nx[j] * r; py = C.y[j] + oy * r - C.ny[j] * r;
+    for (let m = j - 1; m >= i; m--) {
+      const rr = R(m), x = C.x[m] + ox * rr - C.nx[m] * rr, y = C.y[m] + oy * rr - C.ny[m] * rr;
+      c.quadraticCurveTo(px, py, (px + x) / 2, (py + y) / 2);
+      px = x; py = y;
+    }
+    r = R(i); a = Math.atan2(C.ny[i], C.nx[i]);
+    c.arc(C.x[i] + ox * r, C.y[i] + oy * r, Math.max(0.01, r), a + Math.PI, a, true);
+    c.closePath();
+  }
+  // percorre os pedaços inteiros (sem elo partido) de cada cadeia da camada; g < 0 = todos os degraus
+  function passada(cam, g, esc, extra, ox, oy) {
+    c.beginPath();
+    for (let k = 0; k < MECHAS.length; k++) {
+      if (MECHAS[k].cam !== cam) continue;
+      const C = CAD[k];
+      let ini = 0;
+      for (let m = 0; m < C.n; m++) {
+        const fim = m === C.n - 1 || C.corte[m];
+        if (!fim) continue;
+        if (g < 0) trilha(C, ini, m, esc, extra, ox, oy);
+        else {
+          // trechos deste degrau, esticados um ponto para o lado mais novo (emenda por baixo)
+          let a = -1;
+          for (let q = ini; q <= m + 1; q++) {
+            const dentro = q <= m && C.g[q] === g;
+            if (dentro && a < 0) a = q;
+            if (!dentro && a >= 0) { trilha(C, Math.max(ini, a - 1), q - 1, esc, extra, ox, oy); a = -1; }
+          }
+        }
+        ini = m + 1;
+      }
+    }
+  }
+  function fumaca(cam) {
+    const e = S.est;
+    const tinta = PONTA === 'tinta';
+    const tons = tinta
+      ? (cam ? [COR.fb, COR.mb, COR.fb, COR.fs] : [COR.tb, COR.tl, COR.tb, COR.ts])
+      : (cam ? [COR.fb, COR.mb, COR.ml, COR.ml] : [COR.tb, COR.tl, COR.mb, COR.mb]);
+    const alfas = tinta ? [1, 1, 1, 1] : [1, 0.8, 0.46, 0.2];
+    if (tinta) { passada(cam, -1, 1, INK * S.H.k * 0.95, 0, 0); c.fillStyle = TINTA; c.fill(); }  // contorno do fio inteiro
+    for (let g = 3; g >= 0; g--) {
+      c.globalAlpha = alfas[g];
+      passada(cam, g, 1, 0, 0, 0); c.fillStyle = tons[g]; c.fill();
+      if (g <= 1) { passada(cam, g, 0.42, 0, -0.45, -0.35); c.fillStyle = cam ? COR.fl : COR.tl; c.fill(); }
+    }
+    c.globalAlpha = 1;
+    c.beginPath();
+    for (const f of fum) if (f.vivo && f.estrela && f.cam === cam) { const u = f.idade / f.vida, r = 1.6 * (1 - u) + 0.5; c.moveTo(f.x + r, f.y); c.arc(f.x, f.y, r, 0, PI2); }
+    c.fillStyle = '#ffffff'; c.fill();
+  }
+
+  function desenha() {
+    cores();
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
+    c.fillStyle = '#141518'; c.fillRect(0, 0, TAM, TAM);
+    const H = S.H;
+    c.setTransform(E, 0, 0, E, 0, 0);
+    c.translate(H.x, H.y); c.rotate(H.rot); c.scale(H.k, H.k);
+    c.lineJoin = 'round'; c.lineCap = 'round';
+    for (let k = 0; k < NTRAS; k++) mecha(k);
+    cadeias();
+    c.save(); c.setTransform(E, 0, 0, E, 0, 0); fumaca(0); c.restore();   // fumaça de trás fica atrás
+    orelhas();
+    rosto();
+    sigilo();
+    topo();
+    for (let k = NTRAS; k < MECHAS.length; k++) mecha(k);
+    estrelas();
+    c.setTransform(E, 0, 0, E, 0, 0);
+    fumaca(1);
+  }
+
+  // avança a simulação até o tempo t (passos fixos) — o mesmo t dá sempre o mesmo quadro
+  function avanca(t) { while (S.t + DT <= t + 1e-9) passo(); }
+
+  // ---------- interface para o gravador e a medição ----------
+  window.omniEstado = (nome) => { if (ESTADOS[nome]) alvoNome = nome; };
+  window.omniRender = (t, mouse, estado) => {
+    if (estado) window.omniEstado(estado);
+    if (mouse) { S.mouse.ativo = !!mouse.ativo; if (mouse.ativo) { S.mouse.x = mouse.x; S.mouse.y = mouse.y; } }
+    avanca(t); desenha();
+    return S.fum = fum.filter((f) => f.vivo).length;
+  };
+  window.omniPNG = () => tela.toDataURL('image/png');
+
+  if (GRAVANDO) { avanca(0); desenha(); document.body.dataset.pronto = '1'; return; }
+
+  // ---------- ao vivo ----------
+  const rotulo = document.getElementById('controles');
+  if (!MEDIR) {
+    for (const nome of Object.keys(ESTADOS)) {
+      const a = document.createElement('a'); a.href = '#'; a.textContent = nome;
+      a.onclick = (ev) => { ev.preventDefault(); alvoNome = nome; marca(); };
+      rotulo.appendChild(a);
+    }
+    const marca = () => rotulo.querySelectorAll('a').forEach((a) => a.classList.toggle('ativo', a.textContent === alvoNome));
+    marca();
+    window.addEventListener('mousemove', (ev) => {
+      const b = tela.getBoundingClientRect();
+      S.mouse.x = (ev.clientX - b.left) * 400 / b.width; S.mouse.y = (ev.clientY - b.top) * 400 / b.height; S.mouse.ativo = true;
+    });
+    document.addEventListener('mouseleave', () => { S.mouse.ativo = false; });
+  }
+
+  const medidas = [];
+  let t0 = null, ultimo = 0, loopTipo = 'raf';
+  function quadro(agora) {
+    if (t0 === null) t0 = agora;
+    const t = (agora - t0) / 1000;
+    if (MEDIR) {
+      // medição: mouse sintético em oito e os quatro estados, 5 s cada
+      const nomes = ['normal', 'pensando', 'falando', 'erro'];
+      alvoNome = nomes[Math.floor(t / 5) % 4];
+      S.mouse.ativo = true; S.mouse.x = 200 + 170 * Math.sin(t * 1.3); S.mouse.y = 200 + 90 * Math.sin(t * 2.6);
+    }
+    const a = performance.now();
+    avanca(t); desenha();
+    const ms = performance.now() - a;
+    if (MEDIR && t > 0.5) medidas.push(ms);
+    ultimo = agora;
+    if (MEDIR && t >= MEDIR + 0.5) {
+      const o = medidas.slice().sort((x, y) => x - y);
+      const media = medidas.reduce((s, x) => s + x, 0) / medidas.length;
+      window.omniMedida = {
+        quadros: medidas.length, fpsReal: +(medidas.length / MEDIR).toFixed(1), loop: loopTipo,
+        msMedio: +media.toFixed(3), msP95: +o[Math.floor(o.length * 0.95)].toFixed(3), msMax: +o[o.length - 1].toFixed(3),
+        heapMB: performance.memory ? +(performance.memory.usedJSHeapSize / 1048576).toFixed(1) : null,
+      };
+      return;
+    }
+    if (loopTipo === 'raf') requestAnimationFrame(quadro);
+  }
+  requestAnimationFrame(quadro);
+  if (MEDIR) {
+    // janela escondida pode não ter requestAnimationFrame; nesse caso cai num relógio de 60 Hz
+    setTimeout(() => {
+      if (t0 === null || performance.now() - ultimo > 500) {
+        loopTipo = 'intervalo'; t0 = null;
+        const id = setInterval(() => { quadro(performance.now()); if (window.omniMedida) clearInterval(id); }, 1000 / 60);
+      }
+    }, 1000);
+  }
+})();
+</script>
+</body>
+</html>

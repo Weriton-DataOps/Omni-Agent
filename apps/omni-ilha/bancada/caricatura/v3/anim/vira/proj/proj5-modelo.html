@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Omni toon</title>
+<style>
+  :root { --fundo: #141518; --texto: #8a93a6; }
+  html, body { margin: 0; height: 100%; background: var(--fundo); color: var(--texto); font: 12px system-ui, sans-serif; }
+  body { display: grid; place-items: center; overflow: hidden; }
+  #palco { position: relative; width: var(--tam, 400px); height: var(--tam, 400px); max-width: 100vw; max-height: 100vw; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #erro { position: absolute; inset: 0; display: none; place-items: center; text-align: center; padding: 16px; }
+</style>
+</head>
+<body>
+<div id="palco">
+  <canvas id="tela"></canvas>
+  <div id="erro"></div>
+</div>
+<script>
+'use strict';
+// Omni virando a cabeça, rodada 5: a cabeça INTEIRA é a malha 3D do Hunyuan3D multi-view (proj5-malha.py), um objeto só.
+//   materiais por vértice: pele = obsidiana (especular forte em tom de desenho + aro azul por fresnel), sigilo = decal
+//   emissivo da arte; cabelo = cel em 3 tons de azul por N·L com a luz parada no mundo, o redemoinho branco e a luminância
+//   da pintura só como manchas de baixa frequência, estrelas no espaço do objeto
+//   contorno = tinta por salto de profundidade, de normal e de material, medido amostra a amostra na passada 2
+// Mesmo roteiro, mola e enquadramento das rodadas 2 e 3.
+// Parâmetros: ?tam=400 ?gravar (tempo de fora: window.omniRender(t)) ?ang=graus ?pit=graus (pose parada) ?max=90
+//             ?fps=60 ?ss=2 ?dbg=1 (materiais) | 2 (só tinta) ?tinta=1 ?sopro=0.45 ?medir&finish
+const P = new URLSearchParams(location.search);
+const TAM = Number(P.get('tam') || 400);
+const GRAVAR = P.has('gravar');
+const MEDIR = P.has('medir');
+const FINISH = P.has('finish');
+const FPS = Number(P.get('fps') || 60);
+const SS = Math.max(1, Math.min(2, Number(P.get('ss') || 2)));
+const DPR = Number(P.get('dpr') || Math.min(window.devicePixelRatio || 1, 2));
+const ANG_FIXO = P.has('ang') ? Number(P.get('ang')) * Math.PI / 180 : null;
+const PIT_FIXO = P.has('pit') ? Number(P.get('pit')) * Math.PI / 180 : null;
+const MAX = Number(P.get('max') || 90);
+const DBG = Number(P.get('dbg')) || 0;
+const TINTA = Number(P.has('tinta') ? P.get('tinta') : 1);
+const FUNDO = ((h) => [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255))(/^[0-9a-f]{6}$/i.test(P.get('fundo') || '') ? P.get('fundo') : '141518');
+document.getElementById('palco').style.setProperty('--tam', TAM + 'px');
+
+const AUX = '__AUX__';
+const MALHA = '__MALHA__';
+const MALHAJ = __MALHAJ__;
+const REG = __REG__;
+const f1 = (x) => Number(x).toFixed(6);
+
+const tela = document.getElementById('tela');
+tela.width = Math.round(TAM * DPR); tela.height = Math.round(TAM * DPR);
+const gl = tela.getContext('webgl2', { alpha: false, antialias: false, depth: false, premultipliedAlpha: true, preserveDrawingBuffer: GRAVAR, powerPreference: 'low-power' });
+function falha(msg) { const e = document.getElementById('erro'); e.textContent = msg; e.style.display = 'grid'; e.className = 'erro'; }
+if (!gl) falha('WebGL2 indisponível');
+
+const COMUM = `
+const vec2 ORIG = vec2(-0.10, -0.19);
+const float ESC = 1.20;
+const vec2 PIV = vec2(0.5, 0.72);
+const float YP = 0.628;              // eixo do pitch: a altura das orelhas
+const float CX0 = ${f1(REG.CX0)};   // eixo do giro
+uniform float uT, uRolo, uAng, uYaw, uPit;
+uniform vec2 uDesl, uVento;
+vec3 permuta(vec3 x){ return mod(((x * 34.0) + 1.0) * x, 289.0); }
+float ruido(vec2 v){
+  const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
+  vec2 i = floor(v + dot(v, C.yy));
+  vec2 x0 = v - i + dot(i, C.xx);
+  vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+  vec4 x12 = x0.xyxy + C.xxzz;
+  x12.xy -= i1;
+  i = mod(i, 289.0);
+  vec3 p = permuta(permuta(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
+  vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+  m = m * m; m = m * m;
+  vec3 x = 2.0 * fract(p * C.www) - 1.0;
+  vec3 h = abs(x) - 0.5;
+  vec3 ox = floor(x + 0.5);
+  vec3 a0 = x - ox;
+  m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
+  vec3 g;
+  g.x = a0.x * x0.x + h.x * x0.y;
+  g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+  return 130.0 * dot(m, g);
+}
+vec2 curl(vec2 p){
+  const float e = 0.08;
+  float n = ruido(p);
+  return vec2(ruido(p + vec2(0.0, e)) - n, -(ruido(p + vec2(e, 0.0)) - n)) / e;
+}
+mat2 gira(float a){ float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
+float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float hash3(vec3 p){ return hash(p.xy + vec2(p.z * 7.13, p.z * 3.71)); }
+// do mundo (tela: x direita, y para baixo, z para quem olha) para o objeto: desfaz o pitch, depois o giro
+vec3 doMundo(vec3 l, float S, float C, float sp, float cp){
+  float y = l.y * cp + l.z * sp, zz = -l.y * sp + l.z * cp;
+  return vec3(l.x * C - zz * S, y, l.x * S + zz * C);
+}
+`;
+
+// ---------- passada 1: a malha inteira, cor + normal da tela + profundidade ----------
+const VS1 = `#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNor;
+layout(location = 2) in vec4 aM;
+layout(location = 3) in float aG;
+out vec3 vQ;
+out vec3 vN;
+out vec3 vNt;
+out vec4 vM;
+uniform float uSopro, uTurb;
+${COMUM}
+// o sopro aprovado: só as pontas do cabelo (g = distância ao crânio; pele tem g = 0)
+vec3 sopro(vec3 p, float g, float S, float C){
+  float w = smoothstep(0.15, 0.60, g);
+  if (w < 0.001) return vec3(0.0);
+  float s = uRolo;
+  vec2 q = p.xy * vec2(1.8, 1.4) + vec2(p.z * 1.6, 0.0);
+  vec2 c1 = curl(q + vec2(0.0, s * 0.50));
+  vec2 c2 = curl(q * 2.1 + vec2(s * 0.09, s * 1.05) + 7.3);
+  float w2 = w * w;
+  vec2 d = (c1 * 0.0125 + c2 * 0.0030 * uTurb) * w2 * (0.55 + 0.45 * w);
+  d.y += 0.004 * w2 * (0.5 + 0.5 * ruido(q * 0.7 + vec2(0.0, s * 0.3)));
+  return (vec3(d, 0.0) - vec3(C, 0.0, S) * uVento.x * w2) * uSopro;
+}
+vec3 paraTela(vec3 v, float S, float C, float sp, float cp){
+  float xs = v.x * C + v.z * S;
+  float zz = -v.x * S + v.z * C;
+  return vec3(xs, v.y * cp - zz * sp, v.y * sp + zz * cp);
+}
+void main(){
+  float S = sin(uYaw), C = cos(uYaw), sp = sin(uPit), cp = cos(uPit);
+  vec3 p = aPos - sopro(aPos, aG, S, C);
+  vec3 t = paraTela(p - vec3(CX0, YP, 0.0), S, C, sp, cp) + vec3(CX0, YP, 0.0);
+  vec2 a = PIV + gira(-uAng) * (t.xy + uDesl - PIV);
+  vec2 uv = (a - ORIG) / ESC;
+  gl_Position = vec4(2.0 * uv.x - 1.0, 1.0 - 2.0 * uv.y, -t.z, 1.0);   // profundidade: zs = 1 - 2 d
+  vQ = aPos; vN = aNor; vM = aM;
+  vNt = paraTela(aNor, S, C, sp, cp);
+}`;
+
+const FS1 = `#version 300 es
+precision highp float;
+in vec3 vQ;
+in vec3 vN;
+in vec3 vNt;
+in vec4 vM;
+layout(location = 0) out vec4 oCor;
+layout(location = 1) out vec4 oNor;
+uniform sampler2D uAux;            // b2-aux: sigilo no azul, nas coordenadas da arte de frente (= x, y do objeto)
+uniform vec3 uSig;                 // centro do anel (x, y) e escala arte / relevo da malha
+uniform vec3 uSigCor;
+uniform float uPulso;
+${COMUM}
+// luz parada no mundo: de cima, da esquerda, da frente
+const vec3 LUZ_M = vec3(-0.46, -0.52, 0.72);
+const vec3 SOMBRA = vec3(0.13, 0.19, 0.52), MEIO = vec3(0.25, 0.38, 0.80), LUZC = vec3(0.47, 0.60, 0.93);
+const vec3 BSOMBRA = vec3(0.50, 0.57, 0.84), BMEIO = vec3(0.78, 0.83, 0.96), BLUZ = vec3(0.96, 0.97, 1.0);
+float degrau(float e, float x){ float w = fwidth(x) * 0.75 + 1e-4; return smoothstep(e - w, e + w, x); }
+void main(){
+  float S = sin(uYaw), Cc = cos(uYaw), sp = sin(uPit), cp = cos(uPit);
+  vec3 q = vQ;
+  vec3 n = normalize(vN);
+  vec3 V = vec3(-S * cp, sp, Cc * cp);
+  vec3 L = normalize(doMundo(normalize(LUZ_M), S, Cc, sp, cp));
+  float avesso = 0.0;
+  if (dot(n, V) < -0.05) { n = -n; avesso = 1.0; }   // o lado de dentro, se aparecer por alguma fresta, é sombra
+  float pele = degrau(0.5, vM.x);
+  float l = dot(n, L);
+
+  // cabelo: 3 tons por N·L; o sulco entre mechas puxa para a sombra; a pintura clara desloca as faixas (baixa frequência)
+  float cav = vM.w;
+  float off = (vM.z - 0.55) * 0.9;
+  float lc = l - 0.22 * max(cav, 0.0);
+  float b1 = degrau(0.08 - off, lc), b2 = degrau(0.55 - off, lc);
+  vec3 cab = mix(mix(SOMBRA, MEIO, b1), LUZC, b2);
+  vec3 cabB = mix(mix(BSOMBRA, BMEIO, b1), BLUZ, b2);
+  cab = mix(cab, cabB, degrau(0.45, vM.y));
+  // estrelas: células no espaço do objeto (giram junto), desenho na tela
+  vec3 ge = (q + vec3(0.0, uRolo * 0.05, 0.0)) * 13.0;
+  vec3 ce = floor(ge);
+  float hs = hash3(ce);
+  vec3 pe = ce + 0.2 + 0.6 * vec3(hash3(ce + 1.7), hash3(ce + 4.1), hash3(ce + 8.3));
+  vec3 dd = ge - pe;
+  float zd = -dd.x * S + dd.z * Cc;
+  vec2 de = vec2(dd.x * Cc + dd.z * S, dd.y * cp - zd * sp) * 13.0;
+  float pisca = smoothstep(0.55, 1.0, sin(uT * (1.2 + hs * 2.0) + hs * 40.0)) * step(0.6, hs);
+  float est = pisca * (exp(-abs(de.x) * 2.2 - abs(de.y) * 9.0) + exp(-abs(de.y) * 2.2 - abs(de.x) * 9.0));
+  cab += vec3(0.9, 0.95, 1.0) * est * 0.9 * (1.0 - smoothstep(0.3, 0.6, vM.y));
+
+  // obsidiana: quase preta, brilho de desenho (mancha recortada) e aro azul por fresnel
+  vec3 H = normalize(L + V);
+  float nh = max(dot(n, H), 0.0);
+  float esp = degrau(0.975, nh) * 0.60 + pow(nh, 90.0) * 0.25;
+  float fr = 1.0 - max(dot(n, V), 0.0);
+  float aro = degrau(0.58, fr) * 0.80 + smoothstep(0.30, 0.95, fr) * 0.30;
+  vec3 obs = mix(vec3(0.025, 0.027, 0.040), vec3(0.085, 0.095, 0.135), degrau(0.15, l));
+  obs += vec3(0.72, 0.78, 0.92) * esp + vec3(0.18, 0.42, 1.0) * aro * 0.85;
+  // reflexo do céu parado no mundo: o que olha para cima ganha um véu azul, e a forma do rosto se lê até de perfil
+  vec3 nw = normalize(vNt) * (avesso > 0.5 ? -1.0 : 1.0);
+  obs += vec3(0.06, 0.10, 0.24) * degrau(0.35, -nw.y);
+  // sigilo: decal emissivo projetado da frente, só na pele que encara a frente
+  vec2 us = uSig.xy + (q.xy - uSig.xy) * uSig.z;
+  float frontal = smoothstep(0.25, 0.55, n.z) * step(0.0, q.z);
+  float sg = texture(uAux, us).b * frontal;
+  float glo = textureLod(uAux, us, 3.6).b * frontal;
+  vec3 nucleo = mix(uSigCor, vec3(1.0), 0.45 * sg) * clamp(0.45 + 0.65 * uPulso, 0.0, 1.6);
+  obs = mix(obs, nucleo, sg);
+  obs += uSigCor * glo * 1.1 * uPulso;
+
+  vec3 c = mix(cab, obs, pele);
+  c *= mix(1.0, 0.35, avesso);
+#if DBG == 1
+  c = mix(vec3(0.25, 0.35, 0.9), vec3(0.95, 0.85, 0.1), pele);
+  c = mix(c, vec3(1.0), smoothstep(0.30, 0.55, vM.y) * (1.0 - pele));
+  c *= 0.45 + 0.55 * max(l, 0.0);
+#endif
+  oCor = vec4(c, 1.0);
+  oNor = vec4(normalize(vNt) * 0.5 + 0.5, pele);
+}`.replace('#version 300 es\nprecision', '#version 300 es\n#define DBG ' + DBG + '\nprecision');
+
+// ---------- passada 2: tinta (contorno) e redução das SS x SS amostras ----------
+const VS2 = `#version 300 es
+out vec2 vUv;
+void main(){
+  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  vUv = vec2(p.x, 1.0 - p.y);
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+const FS2 = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 saida;
+uniform sampler2D uCor, uNor, uZ;
+uniform vec3 uFundo;
+uniform float uTinta, uPx;
+const vec2 ORIG = vec2(-0.10, -0.19);
+const float ESC = 1.20;
+const vec3 TINTA = vec3(0.030, 0.035, 0.080);
+float zs(float d){ return 1.0 - 2.0 * d; }
+void main(){
+  vec2 a = ORIG + vUv * ESC;
+  float fade = smoothstep(-0.18, -0.06, a.y);
+  ivec2 base = ivec2(gl_FragCoord.xy) * ${SS};
+  ivec2 lim = textureSize(uZ, 0) - 1;
+  vec3 acc = vec3(0.0);
+  for (int j = 0; j < ${SS * SS}; j++) {
+    ivec2 o = base + ivec2(j % ${SS}, j / ${SS});
+    float d = texelFetch(uZ, o, 0).r;
+    bool cheio = d < 1.0;
+    vec4 nn = texelFetch(uNor, o, 0);
+    vec3 n = nn.xyz * 2.0 - 1.0;
+    float z = zs(d);
+    // salto de profundidade esperado numa superfície lisa inclinada (rasante = salto grande sem ser borda)
+    float tg = sqrt(max(1.0 - n.z * n.z, 0.0)) / max(abs(n.z), 0.08);
+    float lim_z = 0.010 + uPx * ${SS}.0 * tg * 1.6;
+    float e = 0.0;
+    for (int k = 0; k < 4; k++) {
+      ivec2 dv = k == 0 ? ivec2(${SS}, 0) : k == 1 ? ivec2(-${SS}, 0) : k == 2 ? ivec2(0, ${SS}) : ivec2(0, -${SS});
+      ivec2 o2 = clamp(o + dv, ivec2(0), lim);
+      float d2 = texelFetch(uZ, o2, 0).r;
+      bool c2 = d2 < 1.0;
+      if (!cheio && !c2) continue;
+      if (cheio != c2) { e = 1.0; continue; }
+      vec4 m2 = texelFetch(uNor, o2, 0);
+      float dz = abs(z - zs(d2));
+      e = max(e, smoothstep(lim_z, lim_z * 1.8, dz));
+      e = max(e, smoothstep(0.55, 0.30, dot(n, m2.xyz * 2.0 - 1.0)));
+      e = max(e, smoothstep(0.35, 0.65, abs(nn.a - m2.a)));
+    }
+    vec3 c = cheio ? texelFetch(uCor, o, 0).rgb : uFundo;
+    c = mix(c, TINTA, e * uTinta);
+#if DBG == 2
+    c = mix(vec3(1.0), TINTA, e);
+#endif
+    acc += mix(uFundo, c, fade);
+  }
+  saida = vec4(acc / float(${SS * SS}), 1.0);
+}`.replace('#version 300 es\nprecision', '#version 300 es\n#define DBG ' + DBG + '\nprecision');
+
+function compila(tipo, src) {
+  const s = gl.createShader(tipo); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+function montaPrograma(vs, fs) {
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compila(gl.VERTEX_SHADER, vs));
+  gl.attachShader(prog, compila(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  const U = {};
+  const n = gl.getProgramParameter(prog, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) { const nome = gl.getActiveUniform(prog, i).name.replace(/\[0\]$/, ''); U[nome] = gl.getUniformLocation(prog, nome); }
+  return { prog, U };
+}
+function carregaImg(src) { return new Promise((ok, erro) => { const i = new Image(); i.onload = () => ok(i); i.onerror = erro; i.src = src; }); }
+function textura(unid, img) {
+  const t = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unid); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, img);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+}
+// malha: float32 posição (nv x 3), normal (nv x 3), materiais (nv x 4), g (nv); uint32 índices (nf x 3)
+let vao = null, nIdx = 0;
+function malha() {
+  const bin = atob(MALHA), buf = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+  const nv = MALHAJ.nv, nf = MALHAJ.nf;
+  const pos = new Float32Array(buf.buffer, 0, nv * 3);
+  const nor = new Float32Array(buf.buffer, nv * 12, nv * 3);
+  const mat = new Float32Array(buf.buffer, nv * 24, nv * 4);
+  const g = new Float32Array(buf.buffer, nv * 40, nv);
+  const idx = new Uint32Array(buf.buffer, nv * 44, nf * 3);
+  vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  [[pos, 3], [nor, 3], [mat, 4], [g, 1]].forEach(([d, n], i) => {
+    const b = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, d, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, gl.FLOAT, false, 0, 0);
+  });
+  const bi = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, bi); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+  gl.bindVertexArray(null);
+  nIdx = nf * 3;
+}
+// quadro fora da tela: cor (unidade 0), normal da tela + pele (unidade 1), profundidade (unidade 3)
+let fbo = null;
+function quadro() {
+  const w = tela.width * SS, h = tela.height * SS;
+  const alvo = [[gl.TEXTURE0, gl.RGBA8, gl.COLOR_ATTACHMENT0], [gl.TEXTURE1, gl.RGBA8, gl.COLOR_ATTACHMENT1],
+    [gl.TEXTURE3, gl.DEPTH_COMPONENT32F, gl.DEPTH_ATTACHMENT]];
+  fbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  for (const [unid, fmt, anexo] of alvo) {
+    const t = gl.createTexture();
+    gl.activeTexture(unid); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, fmt, w, h);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, anexo, gl.TEXTURE_2D, t, 0);
+  }
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+  const st = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  if (st !== gl.FRAMEBUFFER_COMPLETE) throw new Error('quadro incompleto: ' + st);
+}
+
+// ---------------- roteiro (graus; yaw + = rosto vai para a direita da tela; pitch + = olha para cima) ----------------
+// [t, yaw, pitch]: volta de 360°, só pitch de frente (cima, volta, baixo, volta), combinado em yaw 40 (cima, baixo, volta).
+// O roteiro é o alvo; a cabeça segue com a mola aprovada (passa um pouco do ponto e assenta).
+const D = Math.PI / 180;
+const K = [[0.0, 0, 0], [0.8, 0, 0], [12.8, 360, 0], [13.6, 360, 0],
+  [15.2, 360, 25], [15.8, 360, 25], [17.4, 360, 0], [18.0, 360, 0], [19.6, 360, -25], [20.2, 360, -25], [21.8, 360, 0], [22.4, 360, 0],
+  [24.0, 400, 0], [24.4, 400, 0], [26.0, 400, 25], [26.4, 400, 25], [28.0, 400, -25], [28.4, 400, -25], [29.8, 360, 0], [30.4, 360, 0]];
+const DUR = K[K.length - 1][0];
+const MOLA = [55, 7.5];
+function curva(u) { return u * u * (3 - 2 * u); }
+function roteiro(t) {
+  const volta = Math.floor(t / DUR);   // repete somando 360°: o alvo nunca desgira a cabeça de volta
+  t -= volta * DUR;
+  for (let i = 0; i < K.length - 1; i++) {
+    const [t0, y0, p0] = K[i], [t1, y1, p1] = K[i + 1];
+    if (t <= t1) { const c = curva((t - t0) / (t1 - t0)); return [(y0 + (y1 - y0) * c + 360 * volta) * D, (p0 + (p1 - p0) * c) * D]; }
+  }
+  return [(K[K.length - 1][1] + 360 * volta) * D, 0];
+}
+
+const COR = [0.32, 0.90, 1.00];
+const S = {};
+let manual = null;
+function zera() {
+  Object.assign(S, { t: 0, rolo: 0, ang: 0, angC: 0, angCv: 0, deslX: 0, deslY: 0, ventoX: 0, ventoY: 0,
+    yaw: roteiro(0)[0], yawV: 0, pit: 0, pitV: 0, omega: 0, agito: 0, tRot: 0, mouse: S.mouse || null });
+  if (ANG_FIXO !== null) S.yaw = ANG_FIXO;
+  if (PIT_FIXO !== null) S.pit = PIT_FIXO;
+  S.deslX = 0.022 * Math.sin(S.yaw);
+}
+zera();
+
+window.addEventListener('mousemove', (ev) => {
+  if (GRAVAR) return;
+  const r = tela.getBoundingClientRect();
+  S.mouse = [(ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height];
+});
+document.addEventListener('mouseleave', () => { S.mouse = null; });
+
+function passo(dt) {
+  S.t += dt; S.tRot += dt;
+  const t = S.t;
+  const ant = S.yaw;
+  let [alvo, alvoP] = roteiro(S.tRot);
+  if (manual !== null) { alvo = manual; alvoP = 0; S.tRot = 0; }
+  else if (S.mouse && !GRAVAR) {
+    const mx = Math.max(-0.25, Math.min(1.25, S.mouse[0])), my = Math.max(-0.25, Math.min(1.25, S.mouse[1]));
+    alvo = Math.max(-1, Math.min(1, (mx - 0.5) * 2.2)) * MAX * D;
+    alvoP = -Math.max(-1, Math.min(1, (my - 0.5) * 2.2)) * 25 * D;
+    S.tRot = 0;
+  }
+  if (ANG_FIXO !== null) S.yaw = ANG_FIXO;
+  else { S.yawV += (-MOLA[0] * (S.yaw - alvo) - MOLA[1] * S.yawV) * dt; S.yaw += S.yawV * dt; }
+  if (PIT_FIXO !== null) S.pit = PIT_FIXO;
+  else { S.pitV += (-MOLA[0] * (S.pit - alvoP) - MOLA[1] * S.pitV) * dt; S.pit += S.pitV * dt; }
+  const om = (S.yaw - ant) / dt;
+  S.omega += (om - S.omega) * (1 - Math.exp(-dt * 12));
+  const ag = Math.min(1, Math.abs(S.omega) / 2.2);
+  S.agito += (ag - S.agito) * (1 - Math.exp(-dt * (ag > S.agito ? 8 : 1.6)));
+  S.rolo = (S.rolo + dt * 0.30 * (1 + 0.8 * S.agito)) % 2000;
+  S.ventoX += (-S.omega * 0.007 - S.ventoX) * (1 - Math.exp(-dt * 5));
+  S.ventoX = Math.max(-0.035, Math.min(0.035, S.ventoX));
+  const osc = 0.020 * Math.sin(t * 0.52) + 0.009 * Math.sin(t * 1.31 + 1.0) + 0.004 * Math.sin(t * 2.7 + 2.0);
+  const k = 1 - Math.exp(-dt * 3.5);
+  const inclina = -0.008 * Math.sin(S.yaw) - 0.012 * Math.max(-1, Math.min(1, S.omega / 3));
+  S.ang += (osc * 0.7 + inclina - S.ang) * k;
+  S.deslX += (0.022 * Math.sin(S.yaw) - S.deslX) * k;
+  const mergulho = 0.010 * Math.min(1, Math.abs(S.omega) / 2.0);
+  S.deslY += (0.0035 * Math.sin(t * 0.9) + mergulho - S.deslY) * (1 - Math.exp(-dt * 6));
+}
+
+function uniformes(U) {
+  const t = S.t;
+  gl.uniform1f(U.uT, t % 3600);
+  gl.uniform1f(U.uRolo, S.rolo);
+  gl.uniform1f(U.uAng, S.ang);
+  gl.uniform1f(U.uYaw, S.yaw);
+  gl.uniform1f(U.uPit, S.pit);
+  gl.uniform2f(U.uDesl, S.deslX, S.deslY);
+  gl.uniform2f(U.uVento, S.ventoX, S.ventoY);
+  gl.uniform1f(U.uPulso, 0.78 + 0.16 * Math.sin(t * 1.6) + 0.04 * Math.sin(t * 4.1));
+  gl.uniform1f(U.uTurb, 1.0 + 0.35 * S.agito);
+  gl.uniform1f(U.uSopro, Number(P.has('sopro') ? P.get('sopro') : 0.45));
+}
+
+let p1, p2, vaoVazio;
+const medidas = [];
+const PIXEL = new Uint8Array(4);
+function desenha() {
+  const t0 = performance.now();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.viewport(0, 0, tela.width * SS, tela.height * SS);
+  gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]);
+  gl.clearBufferfv(gl.COLOR, 1, [0.5, 0.5, 1, 0]);
+  gl.clearBufferfv(gl.DEPTH, 0, [1]);
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS);
+  gl.useProgram(p1.prog); uniformes(p1.U);
+  gl.bindVertexArray(vao);
+  gl.drawElements(gl.TRIANGLES, nIdx, gl.UNSIGNED_INT, 0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.disable(gl.DEPTH_TEST);
+  gl.viewport(0, 0, tela.width, tela.height);
+  gl.useProgram(p2.prog);
+  gl.bindVertexArray(vaoVazio);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  if (FINISH) gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, PIXEL);   // gl.finish no Chromium não espera a GPU; ler 1 pixel espera
+  if (MEDIR) medidas.push(performance.now() - t0);
+}
+
+window.omniRender = (t) => {
+  const SUB = 1 / 240;
+  if (t < S.t) zera();
+  while (S.t < t - 1e-9) passo(Math.min(SUB, t - S.t));
+  desenha();
+  return true;
+};
+window.omniVira = (graus) => {
+  if (graus === null || graus === undefined) { manual = null; return null; }
+  const g = Math.max(-MAX, Math.min(MAX, Number(graus)));
+  manual = g * D; return g;
+};
+window.omniDuracao = DUR;
+window.omniMax = MAX;
+window.omniMedidas = () => medidas.slice();
+
+(async () => {
+  try {
+    p1 = montaPrograma(VS1, FS1);
+    p2 = montaPrograma(VS2, FS2);
+    vaoVazio = gl.createVertexArray();
+    const [iaux] = await Promise.all([AUX].map(carregaImg));
+    textura(5, iaux);
+    malha();
+    quadro();
+    gl.useProgram(p1.prog);
+    gl.uniform1i(p1.U.uAux, 5);
+    gl.uniform3f(p1.U.uSig, MALHAJ.sig.x, MALHAJ.sig.y, MALHAJ.sig.k);
+    gl.uniform3fv(p1.U.uSigCor, COR);
+    gl.useProgram(p2.prog);
+    gl.uniform1i(p2.U.uCor, 0); gl.uniform1i(p2.U.uNor, 1); gl.uniform1i(p2.U.uZ, 3);
+    gl.uniform3fv(p2.U.uFundo, FUNDO);
+    gl.uniform1f(p2.U.uTinta, TINTA);
+    gl.uniform1f(p2.U.uPx, ESC_PX());
+    window.omniPronto = true;
+    if (GRAVAR) { window.omniRender(0); return; }
+    const laco = (dt) => { let resto = Math.min(0.1, dt); while (resto > 1e-6) { const d = Math.min(1 / 120, resto); passo(d); resto -= d; } desenha(); };
+    let ant = performance.now(), acum = 0;
+    const passoQuadro = 1000 / FPS - 0.5;
+    const raf = (agora) => {
+      requestAnimationFrame(raf);
+      acum += agora - ant; ant = agora;
+      if (acum < passoQuadro) return;
+      const dt = acum / 1000; acum = 0;
+      laco(dt);
+    };
+    requestAnimationFrame(raf);
+  } catch (e) { falha(String(e && e.message || e)); console.error(e); }
+})();
+// tamanho de uma amostra da passada 1 em unidades do objeto (para o salto de profundidade esperado)
+function ESC_PX() { return 1.20 / (tela.width * SS); }
+</script>
+</body>
+</html>

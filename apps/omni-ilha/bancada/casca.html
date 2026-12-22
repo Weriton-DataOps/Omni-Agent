@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Bancada da casca</title>
+<style>
+/* Bancada da casca de vidro da ilha: cada modelo aparece pendurado no topo de três telas de verdade
+   (VS Code, navegador, área de trabalho) em tamanho real, e ampliado 3× ao lado. A oficina, no topo,
+   esculpe o formato com controles; os modelos de baixo são pontos de partida fixos.
+   O vidro aqui é CSS (backdrop-filter sobre a cena da própria página): simula o Acrylic do Windows. */
+:root {
+  --fundo: #101115;
+  --poco-2: #0b0e17;
+  --fio: rgba(255, 255, 255, .055);
+  --tinta: #e8ebf6;
+  --tinta-2: #9aa3c2;
+  --tinta-3: #636c8c;
+  --azul: #2f6bff;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--fundo); color: var(--tinta); }
+body { font: 400 13px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; padding: 20px 24px 40px; }
+h1 { font-size: 15px; font-weight: 600; margin: 0 0 2px; }
+.sub { color: var(--tinta-3); margin: 0 0 16px; font-size: 12px; max-width: 1100px; }
+
+.cartao { background: var(--poco-2); border-radius: 16px; padding: 14px 16px 16px; box-shadow: 0 0 0 1px var(--fio); margin-bottom: 16px; }
+.cartao h2 { font-size: 13px; font-weight: 600; margin: 0; }
+.cartao h2 small { color: var(--tinta-3); font-weight: 400; margin-left: 6px; font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
+.cartao > p { margin: 2px 0 12px; color: var(--tinta-3); font-size: 12px; }
+.vistas { display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; }
+.col { display: flex; flex-direction: column; gap: 8px; }
+
+.controles { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 8px 22px; margin: 4px 0 12px; color: var(--tinta-2); font-size: 12px; }
+.controles label { display: grid; grid-template-columns: 112px 1fr 38px; align-items: center; gap: 8px; }
+.controles input[type=range] { width: 100%; accent-color: var(--azul); }
+.controles output { color: var(--tinta); font-variant-numeric: tabular-nums; text-align: right; }
+.controles select { background: #1b2030; color: var(--tinta); border: 0; border-radius: 6px; padding: 3px 6px; }
+.presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.presets button { background: #1b2030; color: var(--tinta-2); border: 0; border-radius: 8px; padding: 5px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+.presets button:hover { color: var(--tinta); background: #232a3d; }
+.presets button.ativo { color: #fff; background: var(--azul); }
+.levar { background: none; border: 0; color: #7fa2ff; font: inherit; font-size: 12px; cursor: pointer; padding: 0 0 0 6px; }
+.levar:hover { text-decoration: underline; }
+.valores { font: 11px/1.4 ui-monospace, Consolas, monospace; color: var(--tinta-3); margin-top: 10px; user-select: all; }
+
+/* ── a vista: um pedaço do topo da tela ─────────────────── */
+.vista { position: relative; width: 640px; height: 110px; overflow: hidden; border-radius: 6px; box-shadow: 0 0 0 1px var(--fio); flex: none; }
+.vista.zoom { width: 660px; height: 165px; }
+.palco { position: absolute; top: 0; left: 0; width: 640px; height: 110px; }
+.vista.zoom .palco { left: 10px; transform: scale(3); transform-origin: 50% 0; }
+.vista .rotulo { position: absolute; right: 6px; bottom: 4px; font-size: 10px; color: rgba(255,255,255,.5); z-index: 5; text-shadow: 0 1px 2px rgba(0,0,0,.6); }
+
+/* cenas */
+.cena { position: absolute; inset: 0; overflow: hidden; font-size: 12px; }
+.vscode { background: #1f1f1f; color: #cccccc; }
+.vscode .barra { height: 30px; background: #181818; display: flex; align-items: center; padding: 0 8px; gap: 14px; border-bottom: 1px solid #2b2b2b; }
+.vscode .menu { color: #9d9d9d; word-spacing: 8px; white-space: nowrap; }
+.vscode .titulo { position: absolute; left: 0; right: 0; text-align: center; color: #b8b8b8; pointer-events: none; }
+.vscode .ctl { margin-left: auto; color: #9d9d9d; word-spacing: 18px; }
+.vscode .codigo { padding: 6px 0 0 54px; font: 12px/18px Consolas, monospace; white-space: pre; }
+.k { color: #569cd6; } .s { color: #ce9178; } .f { color: #dcdcaa; } .c { color: #6a9955; } .n { color: #b5cea8; } .v { color: #9cdcfe; }
+.navegador { background: #ffffff; color: #202124; }
+.navegador .abas { height: 34px; background: #dfe3e8; display: flex; align-items: flex-end; gap: 2px; padding: 0 8px; }
+.navegador .aba-n { height: 28px; width: 150px; border-radius: 8px 8px 0 0; padding: 6px 10px; font-size: 12px; color: #3c4043; white-space: nowrap; overflow: hidden; }
+.navegador .aba-n.ativa { background: #ffffff; }
+.navegador .ferramentas { height: 36px; display: flex; align-items: center; padding: 0 10px; gap: 10px; border-bottom: 1px solid #e3e3e3; }
+.navegador .url { flex: 1; height: 26px; border-radius: 13px; background: #f1f3f4; padding: 4px 14px; color: #5f6368; }
+.navegador .pagina { height: 60px; background: linear-gradient(100deg, #ff7a59 0%, #ffb347 22%, #34c4a5 48%, #3b82f6 72%, #8b5cf6 100%); padding: 10px 20px; color: #fff; font-weight: 600; font-size: 16px; }
+.mesa { background:
+  radial-gradient(60% 120% at 30% 10%, #5b8cff 0%, transparent 60%),
+  radial-gradient(50% 120% at 75% 0%, #b06bff 0%, transparent 60%),
+  radial-gradient(80% 160% at 55% 100%, #1d3fa8 0%, transparent 70%),
+  #0d1b4a; }
+.mesa .icone { position: absolute; width: 34px; height: 34px; border-radius: 8px; }
+
+/* ── a casca ────────────────────────────────────────────── */
+.casca { position: absolute; top: 0; pointer-events: none; }
+.casca svg { position: absolute; top: 0; left: 0; overflow: visible; }
+.casca .vidro { position: absolute; top: 0; left: 0; }
+.casca canvas { position: absolute; width: 44px; height: 40px; }
+.erro { color: #f87171; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>Bancada da casca de vidro da ilha</h1>
+<p class="sub">O formato é um menisco: a gota pendurada no teto da tela, com uma película que escorre pela borda de cima e afina até sumir (os ombros). Embaixo, cantos quase retos. Cada vista mostra o topo de uma tela de verdade em tamanho real; as duas da direita são a lupa 3×. Passe o mouse num cartão para acordar a chama. O vidro é simulado com CSS; o que dá para fazer no Windows de verdade está sendo testado à parte.</p>
+
+<section class="cartao" id="oficina">
+  <h2>Oficina <small>esculpa aqui</small></h2>
+  <p>Comece de um modelo e mexa nos controles. Os valores embaixo são o que eu preciso para levar o seu formato para a ilha.</p>
+  <div class="presets" id="presets"></div>
+  <div class="controles" id="controles"></div>
+  <div class="vistas"><div class="col" data-col="1"></div><div class="col" data-col="3"></div></div>
+  <div class="valores" id="valores"></div>
+</section>
+<div id="galeria"></div>
+
+<script src="chama/chama-omni-dados.js"></script>
+<script src="nucleo.js"></script>
+<script src="variantes/escolhida/f-arte-viva-escolhida-0755.js"></script>
+<script src="casca.js"></script>
+</body>
+</html>

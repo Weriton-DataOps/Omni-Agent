@@ -1,0 +1,40 @@
+{
+  "maquina": "GTX 1650 + i5-10500H (notebook do Weriton)",
+  "gpuRelatada": "ANGLE (NVIDIA, NVIDIA GeForce GTX 1650 (0x00001F9D) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+  "janela": "400x400 escondida (show:false), offscreen:true + setFrameRate(60), DPR 1, laço requestAnimationFrame, roteiro de virada em laço",
+  "resolucaoInterna": "400x400",
+  "segundos": 20,
+  "modo": "com gl.finish() dentro da medida (inclui o tempo da GPU terminar o quadro)",
+  "quadros": 1213,
+  "fpsMedido": 59.993,
+  "desenhoMs": {
+    "media": 0.051,
+    "p95": 0.1,
+    "max": 0.3
+  },
+  "cpuPctRender": {
+    "media": 0.579,
+    "max": 0.75
+  },
+  "cpuPctGpuProcesso": {
+    "media": 1.123
+  },
+  "cpuPctBrowser": {
+    "media": 0.49
+  },
+  "cpuPctDeUmNucleoPorTempoAcumulado": {
+    "Browser": 5.883,
+    "render": 6.947,
+    "GPU": 13.471,
+    "Utility": 0.051
+  },
+  "memoriaMB": {
+    "renderWorkingSet": 85.227,
+    "renderPrivado": 31.707,
+    "gpuProcessoWorkingSet": 112.793
+  },
+  "observacao": "cpuPctDeUmNucleoPorTempoAcumulado = delta do cumulativeCPUUsage / tempo de relógio (100 = um núcleo lógico inteiro; o i5-10500H tem 12). Com finish, desenhoMs ~ tempo de GPU por quadro (orçamento de 16,7 ms a 60 fps).",
+  "erros": [
+    "%cElectron Security Warning (Insecure Content-Security-Policy) font-weight: bold; This renderer process has either no Content Security\n  Policy set or a policy with \"unsafe-eval\" enabled. This exposes users of\n  this app to unnecessary security risks.\n\nFor more information and help, consult\nhttps://electronjs.org/docs/tutorial/security.\nThis warning will not show up\nonce the app is packaged."
+  ]
+}

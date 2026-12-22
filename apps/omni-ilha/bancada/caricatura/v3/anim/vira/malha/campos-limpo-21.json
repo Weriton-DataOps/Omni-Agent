@@ -1,0 +1,7 @@
+{
+    "front_image_url":  "@../vistas-b/vista-3-frente.png",
+    "back_image_url":  "@costas180-sem-pescoco.png",
+    "left_image_url":  "@../vistas-b/vista-5-perfil-dir.png",
+    "octree_resolution":  384,
+    "seed":  21
+}

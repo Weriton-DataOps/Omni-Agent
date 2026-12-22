@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Rosto do Omni</title>
+<style>
+  :root { --fundo: #050608; --tinta: #e8ecf2; --apagado: #7d8592; --fio: rgba(255,255,255,.06); }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--fundo); color: var(--tinta); font: 13px/1.4 "Segoe UI", system-ui, sans-serif; }
+  main { display: flex; gap: 28px; padding: 24px; align-items: flex-start; }
+  .palco { width: 560px; height: 620px; flex: none; perspective: 1500px; border-radius: 22px; background: #000; overflow: hidden; }
+  .palco .cartao { width: 100%; height: 100%; transform-style: preserve-3d; will-change: transform; }
+  svg { display: block; width: 100%; height: 100%; overflow: visible; }
+  .lado { flex: 1; min-width: 0; }
+  h1 { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
+  p.nota { color: var(--apagado); margin: 0 0 14px; }
+  .botoes { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 18px; }
+  .botoes button { background: #14161a; color: var(--tinta); border: 1px solid var(--fio); border-radius: 999px; padding: 6px 12px; font: inherit; cursor: pointer; }
+  .botoes button.on { background: #1d3a5c; border-color: #2f6ea8; }
+  .grade { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
+  .grade figure { margin: 0; background: #000; border-radius: 14px; overflow: hidden; border: 1px solid var(--fio); }
+  .grade .mini { aspect-ratio: 470 / 520; perspective: 900px; }
+  .grade .mini .cartao { width: 100%; height: 100%; transform-style: preserve-3d; }
+  .grade figcaption { text-align: center; padding: 6px 0 8px; color: var(--apagado); font-size: 12px; }
+  .tamanhos { display: flex; gap: 14px; align-items: flex-end; margin-top: 18px; }
+  body.grande .lado { display: none; }
+  body.grande main { padding: 0; }
+  body.grande .palco { width: 724px; height: 800px; border-radius: 0; }
+  body.expressoes .palco, body.expressoes .botoes, body.expressoes .tamanhos, body.expressoes p.nota { display: none; }
+  body.expressoes .grade { grid-template-columns: repeat(6, 1fr); }
+  .tamanhos div { background: #000; border-radius: 10px; overflow: hidden; border: 1px solid var(--fio); }
+</style>
+</head>
+<body>
+<main>
+  <div class="palco" id="palco"></div>
+  <div class="lado">
+    <h1>Rosto do Omni — bancada</h1>
+    <p class="nota">Arte original com o sigilo levado para a testa; olhos e boca são camadas de luz. Mexa o mouse: os olhos seguem e a cabeça inclina.</p>
+    <div class="botoes" id="botoes"></div>
+    <div class="grade" id="grade"></div>
+    <div class="tamanhos" id="tamanhos"></div>
+  </div>
+</main>
+<script src="rosto.js"></script>
+</body>
+</html>

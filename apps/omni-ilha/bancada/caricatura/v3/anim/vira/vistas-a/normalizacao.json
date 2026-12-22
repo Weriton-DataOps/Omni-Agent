@@ -1,0 +1,51 @@
+{
+ "frente": {
+  "escala": 1.0,
+  "queixo_x": 519.9,
+  "queixo_y": 914,
+  "dx": 0.0,
+  "dy": 0.0
+ },
+ "20esq": {
+  "escala": 1.0421,
+  "queixo_x": 500.7,
+  "queixo_y": 914,
+  "dx": -28.8,
+  "dy": 5.3
+ },
+ "34esq": {
+  "escala": 1.0459,
+  "queixo_x": 424.9,
+  "queixo_y": 914,
+  "dx": -37.1,
+  "dy": -6.4
+ },
+ "perfil-esq": {
+  "escala": 1.0652,
+  "queixo_x": 364.6,
+  "queixo_y": 914,
+  "dx": -54.7,
+  "dy": 0.1
+ },
+ "20dir": {
+  "escala": 1.0164,
+  "queixo_x": 539.1,
+  "queixo_y": 914,
+  "dx": -16.4,
+  "dy": 2.3
+ },
+ "34dir": {
+  "escala": 1.0346,
+  "queixo_x": 614.9,
+  "queixo_y": 914,
+  "dx": -38.7,
+  "dy": 0.4
+ },
+ "perfil-dir": {
+  "escala": 1.0472,
+  "queixo_x": 675.3,
+  "queixo_y": 914,
+  "dx": -62.2,
+  "dy": -5.4
+ }
+}

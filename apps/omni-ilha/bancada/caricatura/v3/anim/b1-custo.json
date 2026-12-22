@@ -1,0 +1,215 @@
+{
+  "o_que": "b1.html (flat vector, canvas 2D procedural) — custo em tempo real, janela Electron escondida 400x400",
+  "maquina": {
+    "gpu": "NVIDIA GTX 1650",
+    "cpu": "Intel i5-10500H (6 núcleos / 12 threads)",
+    "cpuRelatada": "Intel(R) Core(TM) i5-10500H CPU @ 2.50GHz",
+    "threads": 12,
+    "electron": "33.4.11",
+    "chrome": "130.0.6723.191"
+  },
+  "condicoes": {
+    "segundos": 20,
+    "alvoFps": 60,
+    "aceleracaoHardware": true,
+    "dpr": 1,
+    "janela": "show:false, offscreen:true, setFrameRate(60)",
+    "pinturasPorSegundo": 60,
+    "roteiro": "mouse passando (3-5 s) e falando (6-8 s), em laço de 8 s",
+    "observacao": "outros protótipos (b2/b3) podiam estar rodando na mesma máquina durante a medida"
+  },
+  "quadro": {
+    "fpsReal": 60,
+    "quadros": 1213,
+    "msDesenhoMedio": 0.66,
+    "msDesenhoP95": 1,
+    "msSimulacaoMaisDesenhoMedio": 0.76,
+    "msSimulacaoMaisDesenhoP95": 1.1,
+    "msPior": 1.5,
+    "particulasNoFim": 38,
+    "nota": "performance.now em volta do passo+desenho no JS; o raster do canvas acontece depois, no processo da GPU (vai no CPU% abaixo)"
+  },
+  "cpu": {
+    "nota": "getAppMetrics (Electron) já divide pelo número de threads: é % da máquina inteira. A conferência do Windows dá % de UM núcleo.",
+    "appMetrics_renderPctDaMaquina": 0.98,
+    "appMetrics_processoGpuPctDaMaquina": 2.03,
+    "appMetrics_todosProcessosPctDaMaquina": 3.56,
+    "windows_renderPctDeUmNucleo": 12.3,
+    "windows_processoGpuPctDeUmNucleo": 23.2,
+    "windows_renderPctDaMaquina": 1.03
+  },
+  "memoria": {
+    "renderMB": 95.9,
+    "processoGpuMB": 134.5
+  },
+  "amostras": [
+    {
+      "cpuRender": 0.9,
+      "memRenderMB": 85.5,
+      "cpuGpuProc": 1.6,
+      "memGpuMB": 131.4,
+      "cpuTodos": 3
+    },
+    {
+      "cpuRender": 1.2,
+      "memRenderMB": 87.6,
+      "cpuGpuProc": 2.3,
+      "memGpuMB": 131.7,
+      "cpuTodos": 4.5
+    },
+    {
+      "cpuRender": 1,
+      "memRenderMB": 88.9,
+      "cpuGpuProc": 2.3,
+      "memGpuMB": 132.4,
+      "cpuTodos": 4
+    },
+    {
+      "cpuRender": 1.2,
+      "memRenderMB": 90.3,
+      "cpuGpuProc": 2.8,
+      "memGpuMB": 132.2,
+      "cpuTodos": 4.8
+    },
+    {
+      "cpuRender": 1.3,
+      "memRenderMB": 92.3,
+      "cpuGpuProc": 2.8,
+      "memGpuMB": 132.6,
+      "cpuTodos": 4.8
+    },
+    {
+      "cpuRender": 1.2,
+      "memRenderMB": 94.6,
+      "cpuGpuProc": 2.7,
+      "memGpuMB": 133.9,
+      "cpuTodos": 4.7
+    },
+    {
+      "cpuRender": 1.1,
+      "memRenderMB": 96.6,
+      "cpuGpuProc": 2.5,
+      "memGpuMB": 135.1,
+      "cpuTodos": 4.3
+    },
+    {
+      "cpuRender": 1.3,
+      "memRenderMB": 98.4,
+      "cpuGpuProc": 2.4,
+      "memGpuMB": 135.2,
+      "cpuTodos": 4.2
+    },
+    {
+      "cpuRender": 1.1,
+      "memRenderMB": 99.9,
+      "cpuGpuProc": 2.3,
+      "memGpuMB": 135.2,
+      "cpuTodos": 4.1
+    },
+    {
+      "cpuRender": 1,
+      "memRenderMB": 101.5,
+      "cpuGpuProc": 2.1,
+      "memGpuMB": 135.3,
+      "cpuTodos": 3.5
+    },
+    {
+      "cpuRender": 0.9,
+      "memRenderMB": 102.9,
+      "cpuGpuProc": 1.8,
+      "memGpuMB": 135.3,
+      "cpuTodos": 3.2
+    },
+    {
+      "cpuRender": 1.1,
+      "memRenderMB": 94.8,
+      "cpuGpuProc": 1.8,
+      "memGpuMB": 135.4,
+      "cpuTodos": 3.5
+    },
+    {
+      "cpuRender": 0.8,
+      "memRenderMB": 95.1,
+      "cpuGpuProc": 1.5,
+      "memGpuMB": 135.4,
+      "cpuTodos": 2.7
+    },
+    {
+      "cpuRender": 0.8,
+      "memRenderMB": 95.9,
+      "cpuGpuProc": 1.6,
+      "memGpuMB": 135.5,
+      "cpuTodos": 2.8
+    },
+    {
+      "cpuRender": 0.9,
+      "memRenderMB": 96.9,
+      "cpuGpuProc": 1.9,
+      "memGpuMB": 135.5,
+      "cpuTodos": 3.2
+    },
+    {
+      "cpuRender": 0.8,
+      "memRenderMB": 97.7,
+      "cpuGpuProc": 1.5,
+      "memGpuMB": 135.5,
+      "cpuTodos": 2.7
+    },
+    {
+      "cpuRender": 0.6,
+      "memRenderMB": 98.5,
+      "cpuGpuProc": 1.4,
+      "memGpuMB": 135.5,
+      "cpuTodos": 2.4
+    },
+    {
+      "cpuRender": 0.7,
+      "memRenderMB": 99.4,
+      "cpuGpuProc": 1.5,
+      "memGpuMB": 135.5,
+      "cpuTodos": 2.6
+    },
+    {
+      "cpuRender": 0.8,
+      "memRenderMB": 100.3,
+      "cpuGpuProc": 1.7,
+      "memGpuMB": 135.5,
+      "cpuTodos": 3
+    },
+    {
+      "cpuRender": 0.9,
+      "memRenderMB": 101.2,
+      "cpuGpuProc": 1.9,
+      "memGpuMB": 135.6,
+      "cpuTodos": 3.2
+    }
+  ],
+  "comTetoDe30fps": {
+    "como": "b1.html?fps=30",
+    "quadro": {
+      "fpsReal": 30,
+      "quadros": 608,
+      "msDesenhoMedio": 0.751,
+      "msDesenhoP95": 1,
+      "msSimulacaoMaisDesenhoMedio": 0.917,
+      "msSimulacaoMaisDesenhoP95": 1.2,
+      "msPior": 20.8,
+      "particulasNoFim": 48,
+      "nota": "performance.now em volta do passo+desenho no JS; o raster do canvas acontece depois, no processo da GPU (vai no CPU% abaixo)"
+    },
+    "cpu": {
+      "nota": "getAppMetrics (Electron) já divide pelo número de threads: é % da máquina inteira. A conferência do Windows dá % de UM núcleo.",
+      "appMetrics_renderPctDaMaquina": 0.69,
+      "appMetrics_processoGpuPctDaMaquina": 1.16,
+      "appMetrics_todosProcessosPctDaMaquina": 2.16,
+      "windows_renderPctDeUmNucleo": 7.7,
+      "windows_processoGpuPctDeUmNucleo": 13.2,
+      "windows_renderPctDaMaquina": 0.64
+    },
+    "memoria": {
+      "renderMB": 71.4,
+      "processoGpuMB": 100.6
+    }
+  },
+  "ressalva": "medido em janela offscreen: o processo GPU paga a cópia de cada quadro para a CPU (evento paint), custo que uma janela visível normal não tem; o número real na ilha tende a ser menor"
+}

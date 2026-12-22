@@ -1,0 +1,9 @@
+{
+  "tam": "400x400",
+  "quadros": 285,
+  "msMedia": 2.4491228068084046,
+  "msP95": 2.800000011920929,
+  "msMax": 3.699999988079071,
+  "gpu": "ANGLE (NVIDIA, NVIDIA GeForce GTX 1650 (0x00001F9D) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+  "leitura": "ms por quadro do roteiro inteiro (inclui as viradas), com readPixels forçando a GPU a terminar: é o tempo de GPU + ida e volta; orçamento a 60 fps = 16,7 ms"
+}

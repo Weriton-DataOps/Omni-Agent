@@ -1,0 +1,4 @@
+[0:v]fps=30,scale=512:512,setsar=1,drawtext=fontfile='C\:/Windows/Fonts/arialbd.ttf':text='B1  flat vector  (canvas 2D)':fontcolor=white:fontsize=22:box=1:boxcolor=black@0.55:boxborderw=8:x=(w-text_w)/2:y=10[a];
+[1:v]fps=30,scale=512:512,setsar=1,drawtext=fontfile='C\:/Windows/Fonts/arialbd.ttf':text='B2  cel-shaded  (WebGL2)':fontcolor=white:fontsize=22:box=1:boxcolor=black@0.55:boxborderw=8:x=(w-text_w)/2:y=10[b];
+[2:v]fps=30,scale=512:512,setsar=1,drawtext=fontfile='C\:/Windows/Fonts/arialbd.ttf':text='B3  bold ink comic  (canvas 2D)':fontcolor=white:fontsize=22:box=1:boxcolor=black@0.55:boxborderw=8:x=(w-text_w)/2:y=10[c];
+[a][b][c]hstack=inputs=3,format=yuv420p

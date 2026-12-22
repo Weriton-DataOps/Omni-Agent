@@ -1,0 +1,11 @@
+Refine the SECOND reference image (the simple mascot head) using the FIRST reference only for identity. Keep the simple style, the smoke hair and the sigil of the second image, and fix these points:
+
+1. Thinner face: make the head a narrow, elongated, elegant oval, clearly taller than wide (about 1 : 1.6). Less wide at the top of the skull, no egg or bean shape. Tapered pointed chin, a slightly defined jawline, and subtle high cheekbones shown with just one soft darker plane under each cheekbone. Still a smooth blank mask: no eyes, no mouth, no nose.
+
+2. Ears: long, sharp, pointed elf ears, clearly sticking out on both sides of the head at eye level, angled slightly upward and outward, well separated from the smoke so they read in the silhouette. Same black obsidian material, thin cyan rim light on their edge.
+
+3. Hair colors: the smoke should be mostly blue-white and soft cyan, glowing lighter near the top of the head, with deep blue in the shadows and only a small touch of violet at the edges. Keep it to a few large, soft, flowing volutes rising up and drifting to the sides, with a handful of small white stars. No fine strands, no curls, no particle noise.
+
+Keep: face of smooth polished black obsidian with navy undertone, 2-3 flat tones plus a clean highlight, two or three very faint cyan veins. Neon cyan sigil on the forehead: thin circle ring crossed by one vertical line with a small dot at the top. Short narrow neck stump that fades into smoke. No body, no collar.
+
+Front view, centered, symmetrical. Flat plain dark neutral background, solid #141518. Clean modern vector-like illustration, large readable shapes, reads at 64 pixels. Serious, mysterious, slightly ironic presence. Not cute, not chibi, not kawaii. No text, no logo, no frame.

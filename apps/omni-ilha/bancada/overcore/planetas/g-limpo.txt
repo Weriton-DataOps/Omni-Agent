@@ -1,0 +1,1 @@
+﻿Edit this image: remove the two orbit lines and the four planets completely. Keep the black hole EXACTLY as it is, pixel for pixel: same lensed accretion disk, same colors, same diagonal tilt, same size, same position. Where the orbits and planets were, leave pure flat solid black #000000. No stars, no particles, no text.

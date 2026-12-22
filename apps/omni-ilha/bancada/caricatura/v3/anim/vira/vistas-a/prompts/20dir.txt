@@ -1,0 +1,10 @@
+TURNAROUND MODEL SHEET KEY DRAWING of the exact same character as reference image 1, same artwork, same cel-shaded style, same colors, same line quality. Only the HEAD ROTATES around a vertical axis (yaw); the camera, the scale and the framing do NOT change.
+
+Character (unchanged): a cosmic entity, head only, no neck, no body, no shoulders. Face is a smooth, slender, glossy black obsidian mask, slightly pointed chin, soft blue rim light on its edges. NO eyes, NO mouth, NO nose - completely blank. Thin glowing neon cyan sigil on the forehead: a thin ring with a vertical line through it extending above the ring, a small dot on top. Ears are SMALL, flat against the sides of the head, only a discreet tiny point (not elf ears).
+Hair: rising smoke / nebula flames in deep blue, mid blue and near-white, flowing upward like candle flame and smoke volutes, cel-shaded with 3 flat tones, a few small four-pointed white stars inside the hair. Keep the SAME flame tongues and the SAME big white swoosh as the reference, just seen from the new angle; the hair is a 3D volume sitting above and behind the face.
+
+PIVOT LOCK: the head has EXACTLY the same size as in reference 1, and the chin tip stays at the SAME position in the frame (horizontally centered, about 88% down from the top). The top of the hair reaches the same height as in reference 1. Same head height, same hair height.
+
+Style: cel-shaded animation, flat tones with crisp shadow shapes, soft glow, serious, mysterious, NOT cute, NOT chibi. Background: perfectly flat solid #141518, no vignette, no gradient, no floor, no shadow, no text, no border.
+
+THIS DRAWING'S ANGLE:Slight turn, head rotated only about 20 degrees so the blank face points slightly toward the RIGHT side of the image. Almost frontal: the face mask is only slightly narrower and shifted a little to the right, a bit of the side of the skull shows on the left. The ear on the image-LEFT side is visible and small; the ear on the image-right side is mostly hidden behind the face contour. The cyan sigil is slightly compressed horizontally and shifted a little to the right. The hair volume shifts slightly to the left.

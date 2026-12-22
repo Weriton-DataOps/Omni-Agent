@@ -1,0 +1,13 @@
+Edit the reference image, a 3 x 3 mouth options sheet for the same character. This is a SMALL refinement: keep almost everything exactly as it is. Keep the layout, the labels, the background, the smoke hair, the stars, the ears (same shape, same angle, same bold cyan rim), the small high sigil, the flat cel-shaded style, and the size and position of every head. Keep mouths 1, 2, 4, 5, 6, 7 and 8 exactly as they are. The nine heads must stay identical to each other.
+
+Change only these things, identically in all nine heads:
+
+1. FACE SHAPE, subtle change only: the upper part of the head is slightly too wide. Narrow the cranium a little (about 10 percent) and add a very gentle inward curve at the temples just above where the ears attach, so the widest point of the face is at the cheekbones, not at the top. The top of the head stays ROUNDED (not pointed, not a leaf, not an almond). The lower face, the V jaw lines, the cheek planes and the narrow pointed chin stay as they are.
+
+2. Make every mouth about 20 percent wider and slightly bolder so it reads at small size, same position in the lower third.
+
+3. Replace mouth 3: "CARVED LIPS" becomes simple stylized geometric lips carved into the obsidian, thin and closed, made of two flat faceted planes (upper lip a darker plane, lower lip with one small sharp cyan-white highlight). Graphic and minimal, not realistic human lips.
+
+4. Replace mouth 9: "INK STROKE" becomes a straight, perfectly horizontal, slightly thick blue-white brush stroke with a dry-brush broken end on the left and a sharp taper on the right, not curved, clearly different from the smirk in 6.
+
+Background solid flat #141518. Same labels: "1 LIGHT LINE", "2 GLOW SLIT", "3 CARVED LIPS", "4 VOID", "5 STITCH", "6 SMIRK", "7 GOLD LINE", "8 EQUALIZER", "9 INK STROKE". Not cute, not chibi, no eyes, no body. No other text.

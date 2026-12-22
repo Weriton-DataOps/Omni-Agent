@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>vazio</title>
+<style>html,body{margin:0;background:#141518;overflow:hidden}</style></head>
+<body>
+<!-- página de base: um canvas 400x400 que muda um pixel por quadro, só para pagar o custo fixo do offscreen + compositor -->
+<canvas id="c" width="400" height="400"></canvas>
+<script>
+const g = document.getElementById('c').getContext('2d');
+let n = 0;
+function q() { n++; g.fillStyle = (n & 1) ? '#141518' : '#151619'; g.fillRect(0, 0, 1, 1); requestAnimationFrame(q); }
+requestAnimationFrame(q);
+window.omniEstado = () => {};
+</script>
+</body></html>

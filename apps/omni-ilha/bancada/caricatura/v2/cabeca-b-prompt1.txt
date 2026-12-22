@@ -1,0 +1,15 @@
+Redraw the character from the reference image as a SIMPLE desktop app mascot head. Keep the same identity and overall design, but cut the detail in half and make the face thinner.
+
+Subject: only the head of Omni, a cosmic entity. Front view, perfectly centered, symmetrical. Flat plain dark neutral background, solid #141518. No body, no torso, no shoulders, no collar, no gold ring. At most a short narrow neck stump that fades into soft smoke at the bottom.
+
+Face: narrow, elongated, elegant oval; tapered pointed chin; subtle high cheekbones; NOT chubby, NOT round. Smooth polished black obsidian with a deep navy undertone. Only 2-3 flat tones of shading plus one clean soft highlight on the forehead and one on a cheekbone. Two or three very faint thin cyan veins at most, no busy texture.
+
+No eyes and no mouth: the face is a blank smooth mask surface below the sigil.
+
+Sigil on the forehead: neon cyan, a thin circle ring with a single vertical line crossing through it, and a small dot at the top of the line. Clean, crisp, soft glow.
+
+Ears: long pointed elf ears on both sides, same black obsidian material, simple shape with a thin cyan rim light, clearly visible in the silhouette.
+
+Hair: made of smoke / nebula. Only a few large, soft, flowing smoke swirls (about 5 to 7 big volutes) rising upward and drifting slightly to the sides, blue-white with soft cyan and a touch of violet, with a handful of small white stars (around 10, not hundreds). Smooth gradients, no fine strands, no curls, no filigree, no particle noise.
+
+Style: clean modern vector-like illustration, large readable shapes, crisp silhouette that still reads at 64 pixels, restrained shading, neon glow accents. Serious, mysterious, slightly ironic presence. Not cute, not chibi, not kawaii, no big head proportions. No text, no logo, no frame.

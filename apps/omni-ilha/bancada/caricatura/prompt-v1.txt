@@ -1,0 +1,20 @@
+Use the attached image as the identity reference for the character "Omni", a cosmic entity. Redesign him as a semi-realistic stylized caricature (NOT cute, NOT chibi, NOT kawaii, no big head, no big eyes) — adult proportions slightly exaggerated like a high-end animated feature character design: strong jaw, long elegant neck, broad shoulders, serious and imposing presence.
+
+Keep the identity exactly:
+- Face: a perfectly smooth polished black obsidian mask surface with NO eyes, NO mouth, NO nose holes — only subtle sculpted relief of brow ridge, cheekbones and chin, with faint glowing cyan veins under the surface.
+- On the forehead/face: a neon cyan sigil (a thin glowing ring with a vertical line through it), crisp and luminous.
+- Hair: long flowing hair made of a blue-white nebula full of tiny stars, wispy and voluminous, ends dissolving into cosmic dust.
+- Clothing: dark high collar with ornate gold trim and gold embroidery at the neck and shoulders.
+- Palette: deep space navy and black, cyan neon, blue-white nebula, warm gold accents.
+
+FORMAT: this must be a professional 2D rigging model sheet for Live2D / Spine animation, on a flat dark neutral gray background, clean digital painting, consistent lighting from top-left.
+- Left third: the fully assembled character, front view, neutral symmetric pose, head and shoulders down to mid-chest, looking straight at the viewer.
+- Right two thirds: the SAME character exploded into separate cut-out parts, each isolated with a little space around it, neatly laid out like a parts atlas, every part with complete hidden areas painted in (the head drawn fully under the hair, the neck drawn fully under the collar):
+  1. back hair (the large mass behind the head)
+  2. front hair / bangs
+  3. left side hair strand and right side hair strand (separate)
+  4. head with the bare obsidian face (no hair on it)
+  5. the cyan sigil alone as its own glowing piece
+  6. neck
+  7. torso with gold collar
+Small clean label text under each part is optional. No extra characters, no watermark, no frames.

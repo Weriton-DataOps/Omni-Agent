@@ -1,0 +1,595 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Omni cabelo vivo</title>
+<style>
+  :root { --fundo: #141518; --texto: #8a93a6; }
+  html, body { margin: 0; height: 100%; background: var(--fundo); color: var(--texto); font: 12px system-ui, sans-serif; }
+  body { display: grid; place-items: center; overflow: hidden; }
+  #palco { position: relative; width: var(--tam, 400px); height: var(--tam, 400px); }
+  canvas { display: block; width: 100%; height: 100%; }
+  #cursor { position: absolute; left: 0; top: 0; width: 14px; height: 20px; pointer-events: none; display: none; }
+  #erro { position: absolute; inset: 0; display: none; place-items: center; text-align: center; padding: 16px; }
+</style>
+</head>
+<body>
+<div id="palco">
+  <canvas id="tela"></canvas>
+  <svg id="cursor" viewBox="0 0 14 20"><path d="M1 1 L1 16 L5 12 L8 19 L10.5 18 L7.5 11 L13 11 Z" fill="#e8eef8" stroke="#141518" stroke-width="1.2"/></svg>
+  <div id="erro"></div>
+</div>
+<script>
+'use strict';
+// Omni B2, cabelo final. O cabelo e 8 linguas com espinha propria: onda que SOBE da raiz para a ponta, cadeia de molas que
+// atrasa e chicoteia a ponta, a coroa balancando inteira, e as faixas de tom da propria pintura escoando para as pontas
+// (re-quantizadas na paleta cel). A fumaca sao baforadas: linguas que nascem DENTRO da tinta em pontos sorteados do contorno de
+// cima, se fundem com a pintura por metabola (o alfa borrado do B2 e o campo), esticam um pescoco que afina e se solta,
+// sobem curvando, levam o vento com inercia e se rasgam ao envelhecer. A fisica das baforadas roda na CPU (8 particulas);
+// por pixel e um unico passe WebGL2.
+// Parametros: ?estado=normal|pensando|falando|erro  ?tam=400  ?fps=60|30  ?gravar  ?medir  ?finish  ?laco=timer  ?dpr
+const P = new URLSearchParams(location.search);
+const TAM = Number(P.get('tam') || 400);
+const GRAVAR = P.has('gravar');
+const MEDIR = P.has('medir');
+const FINISH = P.has('finish');
+const FPS = Number(P.get('fps') || 60);
+const DPR = Number(P.get('dpr') || Math.min(window.devicePixelRatio || 1, 2));
+document.getElementById('palco').style.setProperty('--tam', TAM + 'px');
+
+const IMG = { cabelo: '__CABELO__', rosto: '__ROSTO__', aux: '__AUX__', m1: '__MECHA1__', m2: '__MECHA2__' };
+const EMI = __EMISSORES__;
+const NB = 8;
+
+const tela = document.getElementById('tela');
+tela.width = Math.round(TAM * DPR); tela.height = Math.round(TAM * DPR);
+const gl = tela.getContext('webgl2', { alpha: false, antialias: false, premultipliedAlpha: true, preserveDrawingBuffer: GRAVAR, powerPreference: 'low-power' });
+function falha(msg) { const e = document.getElementById('erro'); e.textContent = msg; e.style.display = 'grid'; e.className = 'erro'; }
+if (!gl) falha('WebGL2 indisponível');
+
+const VS = `#version 300 es
+out vec2 vUv;
+void main(){
+  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  vUv = vec2(p.x, 1.0 - p.y);
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+const FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 saida;
+uniform sampler2D uCab, uRos, uAux, uM1, uM2;
+uniform float uT;
+uniform float uFase;       // fase integrada da onda que sobe (voltas)
+uniform float uFluxo;      // escoamento integrado das faixas de tom
+uniform float uAmp, uTurb, uDens;
+uniform float uAng;
+uniform vec3 uCadA, uCadB, uCadC; // cadeias de molas (dura, media, macia): angulo em 1/3, 2/3 e na ponta
+uniform vec2 uDesl, uVento;
+uniform float uResp, uAlto, uLuz;
+uniform vec3 uSigCor;
+uniform float uPulso, uVarre;
+uniform vec3 uTint, uFundo;
+uniform vec4 uB0[8];       // baforadas: xy centro (espaco do cabelo), z raio, w idade 0..1
+uniform vec4 uB1[8];       // xy direcao (para onde sobe), z gancho, w semente
+uniform vec4 uB2[8];       // x tom, y peso (0 = morta), z alongamento
+uniform int uDbg;          // depuracao: 1 sem escoamento de tom, 2 sem baforadas, 4 sem deformacao
+
+const vec2 ORIG = vec2(-0.10, -0.19);
+const float ESC = 1.20;
+const vec2 PIV = vec2(0.5, 0.72);
+const vec2 SIG_C = vec2(0.502, 0.563);
+const float TAU = 6.2831853;
+
+vec3 permuta(vec3 x){ return mod(((x * 34.0) + 1.0) * x, 289.0); }
+float ruido(vec2 v){
+  const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
+  vec2 i = floor(v + dot(v, C.yy));
+  vec2 x0 = v - i + dot(i, C.xx);
+  vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+  vec4 x12 = x0.xyxy + C.xxzz;
+  x12.xy -= i1;
+  i = mod(i, 289.0);
+  vec3 p = permuta(permuta(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
+  vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+  m = m * m; m = m * m;
+  vec3 x = 2.0 * fract(p * C.www) - 1.0;
+  vec3 h = abs(x) - 0.5;
+  vec3 ox = floor(x + 0.5);
+  vec3 a0 = x - ox;
+  m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
+  vec3 g;
+  g.x = a0.x * x0.x + h.x * x0.y;
+  g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+  return 130.0 * dot(m, g);
+}
+mat2 gira(float a){ float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
+float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// paleta cel do proprio cabelo (k-means da pintura), do mais escuro ao mais claro
+const vec3 P0 = vec3(0.136, 0.252, 0.537);
+const vec3 P1 = vec3(0.217, 0.357, 0.678);
+const vec3 P2 = vec3(0.381, 0.531, 0.811);
+const vec3 P3 = vec3(0.458, 0.603, 0.856);
+const vec3 P4 = vec3(0.675, 0.778, 0.917);
+const vec3 P5 = vec3(0.882, 0.920, 0.947);
+vec3 paleta(float l, float aa){
+  vec3 c = P0;
+  c = mix(c, P1, smoothstep(0.300 - aa, 0.300 + aa, l));
+  c = mix(c, P2, smoothstep(0.435 - aa, 0.435 + aa, l));
+  c = mix(c, P3, smoothstep(0.553 - aa, 0.553 + aa, l));
+  c = mix(c, P4, smoothstep(0.676 - aa, 0.676 + aa, l));
+  c = mix(c, P5, smoothstep(0.838 - aa, 0.838 + aa, l));
+  return c;
+}
+float cadeia(float s, vec3 c){
+  if (s < 0.333) return mix(uAng, c.x, s / 0.333);
+  if (s < 0.666) return mix(c.x, c.y, (s - 0.333) / 0.333);
+  return mix(c.y, c.z, (s - 0.666) / 0.334);
+}
+
+void main(){
+  vec2 a = ORIG + vUv * ESC;
+  vec2 ar = PIV + gira(uAng) * (a - PIV) - uDesl;             // rosto: rigido
+  float r0 = texture(uAux, ar).r;                              // distancia da raiz (global)
+  vec4 m1 = texture(uM1, ar);
+  vec4 m2 = texture(uM2, ar);
+  vec2 tg = normalize(m1.rg * 2.0 - 1.0);
+  vec2 nr = vec2(-tg.y, tg.x);
+  float fa = m1.b;
+  float sl = m2.r;
+  float mc = 0.30 + 0.55 * m2.g;
+  float w = smoothstep(0.02, 0.85, r0);
+
+  // ---- cadeia de molas: a ponta atrasa e passa do ponto ----
+  float ac = mc < 0.5 ? mix(cadeia(sl, uCadA), cadeia(sl, uCadB), mc * 2.0)
+                      : mix(cadeia(sl, uCadB), cadeia(sl, uCadC), mc * 2.0 - 1.0);
+  ac = uAng + clamp(ac - uAng, -0.10, 0.10);
+  vec2 ah = PIV + gira(ac) * (a - PIV) - uDesl;
+  ah.y += (ah.y - 0.42) * uResp * 0.03 * w;
+
+  // ---- onda que sobe pela mecha ----
+  float env = pow(sl, 1.45) * mix(0.5, 1.0, r0) * uAmp;
+  float modu = 0.78 + 0.22 * sin(uT * 0.37 + fa * 17.0) + 0.14 * sin(uT * 0.61 + fa * 29.0);
+  float onda = sin(TAU * (1.15 * sl - uFase + fa)) * 0.023
+             + sin(TAU * (2.4 * sl - 1.63 * uFase + 2.0 * fa) + 1.0) * 0.0055 * uTurb;
+  vec2 d = nr * onda * env * modu;
+  d -= tg * 0.016 * env * (0.5 + 0.5 * sin(TAU * (0.71 * uFase + fa * 1.3)));
+  // a coroa balanca e abre/fecha inteira (coerente entre vizinhas: nao rasga a costura)
+  float coroa = smoothstep(0.50, 1.0, r0) * uAmp;
+  d.x += coroa * (0.011 * sin(uT * 0.31 + 0.5) + 0.006 * sin(uT * 0.73 + 2.0) + (ah.x - 0.53) * 0.14 * sin(uT * 0.45 + 1.0));
+  d += vec2(ruido(ah * 2.2 + vec2(0.0, uFluxo * 0.6)), ruido(ah * 2.2 + vec2(5.2, uFluxo * 0.6))) * 0.0035 * w * w * uTurb;
+  d -= uVento * w * w;
+  if ((uDbg & 4) != 0) d = vec2(0.0);
+  vec2 pc = ah + d;
+  // estado: a chama cresce (falando) ou se recolhe (pensando) a partir da raiz
+  pc.y = 0.62 + (pc.y - 0.62) * (1.0 - uAlto * w);
+  vec4 cab = texture(uCab, pc);
+  vec4 auxc = texture(uAux, pc);
+  vec4 m2c = texture(uM2, pc);
+  vec4 m1c = texture(uM1, pc);
+
+  // ---- as faixas de tom da pintura escoam da raiz para a ponta: o tom e empurrado por uma onda que corre ao longo da
+  // espinha mais um ruido que sobe, e re-quantizado na paleta cel. Uma leitura so, sem cruzamento de fases (sem pulso).
+  // So no miolo (aux.g alto): a silhueta do B2 nao muda.
+  if ((uDbg & 1) == 0) {
+    float zf = smoothstep(0.05, 0.22, m2c.r) * smoothstep(0.55, 0.85, auxc.g) * smoothstep(0.05, 0.30, r0);
+    // o limiar le a tinta levemente borrada: os tracos finos da pintura nao viram risco de 1 px ao cruzar o degrau
+    vec4 cl = textureLod(uCab, pc, 1.4);
+    float lu = dot(cl.rgb / max(cl.a, 1e-3), vec3(0.299, 0.587, 0.114));
+    // fase pela distancia da raiz (continua no cabelo todo): sem salto na costura entre mechas
+    float n1 = ruido(ah * vec2(6.0, 3.6) + vec2(0.0, uFluxo * 1.4));
+    float esc = sin(TAU * (2.4 * auxc.r - uFluxo) + n1 * 1.8);
+    float lu2 = lu + zf * (uDens * (0.115 * esc + 0.05 * n1) + uLuz);
+    vec3 cq = paleta(lu2, clamp(fwidth(lu2) * 0.9, 0.008, 0.05));
+    cab.rgb = mix(cab.rgb, cq * cab.a, smoothstep(0.0, 0.25, zf));
+  }
+  cab *= smoothstep(-0.18, -0.06, a.y);
+  cab.rgb *= mix(vec3(1.0), uTint, 0.45);
+
+  // ---- baforadas: lingua que afina para cima e engancha, fundida com a pintura por metabola ----
+  float Pt = 0.0, Pm = 0.0, tS = 0.0, aS = 0.0, hB = -1.0;
+  for (int i = 0; i < 8; i++) {
+    if ((uDbg & 2) != 0) break;
+    vec4 b0 = uB0[i], b1 = uB1[i], b2 = uB2[i];
+    if (b2.y <= 0.0) continue;
+    float R = b0.z, L = b2.z;
+    vec2 q = ah - b0.xy;
+    if (dot(q, q) > R * R * (L * L + 6.5)) continue;
+    vec2 dr = b1.xy, pr = vec2(-dr.y, dr.x);
+    float u = dot(q, dr) / R, v = dot(q, pr) / R;
+    float ag = b0.w;
+    // lingua de chama: pontuda em cima e embaixo (fiapo, nao bolha), barriga no terco de baixo, gancho que cresce para o alto
+    float tt = clamp((u / L + 1.0) * 0.5, 0.0, 1.0);
+    v -= b1.z * tt * tt * (1.1 + 1.6 * ag) + (0.30 + 0.55 * ag) * sin(tt * 4.6 + b1.w * 6.0 - ag * 3.5) * tt;   // espinha em S que serpenteia e enrola ao envelhecer
+    // perfil de gota: barriga redonda embaixo, ponta fina em cima (sqrt(t)*(1-t)^1.3, normalizado para pico 1); afina ao envelhecer: vira fiapo
+    float wp = 2.9 * sqrt(tt) * pow(1.0 - tt, 1.3 - 0.5 * ag) * (1.0 - 0.40 * ag);
+    // dissolucao subtrativa: ruido que viaja junto e cresce com a idade (o fiapo afina e se parte)
+    float nz = ruido(vec2(v * 0.9, u * 0.7 - ag * 1.5) + b1.w) * 0.5 + 0.5;
+    float f = wp * wp - v * v - pow(ag, 2.2) * (0.40 + 0.45 * nz);   // ruido moderado: o fiapo afina e encolhe, sem farelo
+    // o limiar da uniao (0.32) cai exatamente na borda f = 0 com peso 1: a lingua aparece inteira, ponta fina inclusive;
+    // fora dela o campo decai numa faixa curta (pescoco com a pintura e fusao entre linguas vizinhas)
+    float pi = min(max(0.32 + 2.5 * f, 0.0), 1.6) * b2.y;
+    Pt += pi; tS += pi * b2.x; aS += pi * ag;                       // tom e idade ponderados: sem divisa reta entre linguas vizinhas
+    if (pi > Pm) {
+      Pm = pi;
+      hB = wp * wp * 0.50 - (v + 0.30 * wp) * (v + 0.30 * wp);                          // lingua interna deslocada para a esquerda: lado aceso
+    }
+  }
+  vec4 fum = vec4(0.0);
+  if (Pt > 0.0) {
+    float gate = smoothstep(0.0, 0.10, Pt);
+    float F = Pt + auxc.g * gate;                                  // uniao suave com a pintura: pescoco que afina e solta
+    F *= smoothstep(-0.19, -0.08, a.y);
+    const float LIM = 0.32;
+    float fwF = min(fwidth(F), 0.15) + 1e-4;
+    float alf = smoothstep(LIM + 0.4 * fwF, LIM + 1.8 * fwF, F);   // espessura minima ~2 px: sem fio de linha nem pontinho
+    // tom: o do emissor (a tinta ali), aceso de um lado e escurecendo ao envelhecer; dois degraus secos, sem aro escuro
+    float fwH = clamp(fwidth(hB), 0.01, 0.08);
+    float acende = smoothstep(0.06 - fwH, 0.06 + fwH, hB);
+    float tB = tS / Pt, agB = aS / Pt;
+    float tv = tB + 0.20 * acende - agB * 0.30 + uLuz * 0.6;
+    vec3 col = paleta(tv, clamp(fwidth(tv) * 0.8, 0.008, 0.05));
+    col *= mix(vec3(1.0), uTint, 0.55);
+    fum = vec4(col * alf, alf);
+  }
+
+  // ---- estrelinhas: moram na tinta deslocada, entao seguem as mechas ----
+  vec2 ge = (pc + vec2(0.0, uFluxo * 0.03)) * 13.0;
+  vec2 ce = floor(ge);
+  float hs = hash(ce);
+  vec2 pe = ce + 0.2 + 0.6 * vec2(hash(ce + 1.7), hash(ce + 4.1));
+  vec2 de = (ge - pe) * 13.0;
+  float pisca = smoothstep(0.55, 1.0, sin(uT * (1.2 + hs * 2.0) + hs * 40.0)) * step(0.6, hs);
+  float est = pisca * (exp(-abs(de.x) * 2.2 - abs(de.y) * 9.0) + exp(-abs(de.y) * 2.2 - abs(de.x) * 9.0));
+
+  if ((uDbg & 8) != 0) cab = vec4(0.0);
+  vec4 cor = cab + fum * (1.0 - cab.a);
+  cor.rgb += vec3(0.9, 0.95, 1.0) * est * cab.a * 0.9;
+
+  vec4 ros = texture(uRos, ar);
+  float sg = texture(uAux, ar).b;
+  float glo = textureLod(uAux, ar, 3.6).b;
+  vec2 sc = ar - SIG_C;
+  float ang = atan(sc.y, sc.x);
+  float varre = pow(0.5 + 0.5 * cos(ang - uT * 3.2), 8.0);
+  float inten = uPulso * (1.0 + uVarre * varre * 1.6);
+  vec3 rr = ros.rgb;
+  vec3 nucleo = mix(uSigCor, vec3(1.0), 0.45 * sg) * clamp(0.45 + 0.65 * inten, 0.0, 1.6);
+  rr = mix(rr, nucleo * ros.a, sg);
+  rr += uSigCor * glo * 1.1 * inten * ros.a;
+  ros.rgb = rr;
+  cor = ros + cor * (1.0 - ros.a);
+
+  saida = vec4(cor.rgb + uFundo * (1.0 - cor.a), 1.0);
+}`;
+
+function compila(tipo, src) {
+  const s = gl.createShader(tipo); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+let prog, U = {};
+function montaPrograma() {
+  prog = gl.createProgram();
+  gl.attachShader(prog, compila(gl.VERTEX_SHADER, VS));
+  gl.attachShader(prog, compila(gl.FRAGMENT_SHADER, FS));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+  const n = gl.getProgramParameter(prog, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) { const nome = gl.getActiveUniform(prog, i).name.replace(/\[0\]$/, ''); U[nome] = gl.getUniformLocation(prog, nome); }
+  gl.bindVertexArray(gl.createVertexArray());
+}
+function carregaImg(src) { return new Promise((ok, erro) => { const i = new Image(); i.onload = () => ok(i); i.onerror = erro; i.src = src; }); }
+function textura(unid, img, dados) {
+  const t = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unid); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !dados);
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, dados ? gl.NONE : gl.BROWSER_DEFAULT_WEBGL);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, img);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+}
+
+// ---------------- estados ----------------
+// f: voltas/s da onda que sobe; amp: amplitude; flux: escoamento das faixas de tom; dens: forca do escoamento de tom
+// alto: a chama cresce (+) ou se recolhe (-); luz: tom do miolo mais claro (+) ou mais fechado (-)
+// baforadas: gap = espera media entre uma e outra (s), vida (s), rb = tamanho, sb = velocidade de subida, cv = gancho/serpenteio,
+// nb = quantas podem estar no ar
+const ESTADOS = {
+  normal:   { cor: [0.32, 0.90, 1.00], f: 0.40, amp: 1.00, flux: 0.22, dens: 1.00, turb: 1.0, tint: [1.00, 1.00, 1.00], varre: 0,
+              alto: 0.00, luz: 0.00, gap: 0.55, vida: 3.0, rb: 1.00, sb: 1.00, cv: 0.80, nb: 7 },
+  pensando: { cor: [0.62, 0.68, 1.00], f: 0.18, amp: 0.70, flux: 0.10, dens: 1.30, turb: 0.6, tint: [0.80, 0.72, 1.16], varre: 1,
+              alto: -0.045, luz: -0.035, gap: 1.40, vida: 4.6, rb: 1.40, sb: 0.50, cv: 0.50, nb: 5 },
+  falando:  { cor: [0.55, 1.00, 1.00], f: 0.60, amp: 1.10, flux: 0.34, dens: 1.10, turb: 1.2, tint: [0.90, 1.08, 1.14], varre: 0,
+              alto: 0.060, luz: 0.060, gap: 0.30, vida: 2.0, rb: 1.10, sb: 1.55, cv: 0.90, nb: 8 },
+  erro:     { cor: [1.00, 0.20, 0.26], f: 1.05, amp: 1.35, flux: 0.60, dens: 1.20, turb: 2.2, tint: [1.22, 0.60, 0.76], varre: 0,
+              alto: 0.020, luz: 0.000, gap: 0.18, vida: 1.3, rb: 0.75, sb: 2.10, cv: 1.50, nb: 8 },
+};
+function bafoDo(t) { return Math.pow(Math.abs(Math.sin(t * 3.7 + 1.0)), 4); }
+const NOMES = Object.keys(ESTADOS);
+function pulsoDo(nome, t) {
+  if (nome === 'normal') return 0.78 + 0.16 * Math.sin(t * 1.6) + 0.04 * Math.sin(t * 4.1);
+  if (nome === 'pensando') return 0.75 + 0.20 * Math.sin(t * 3.0);
+  if (nome === 'falando') { const v = Math.abs(Math.sin(t * 9.0) * Math.sin(t * 3.7 + 1.0)) + 0.35 * Math.abs(Math.sin(t * 13.3)); return 0.55 + 0.75 * Math.min(1, v); }
+  const k = Math.floor(t * 14); const h = Math.abs(Math.sin(k * 91.7) * 4375.85) % 1;
+  return h < 0.18 ? 0.15 : 0.95 + 0.25 * Math.sin(t * 30);
+}
+
+const MOLAS = [{ K: 120, D: 15 }, { K: 55, D: 7.0 }, { K: 26, D: 3.2 }];
+const AQUECE = 5; // s simulados antes do t = 0: o quadro 0 ja tem baforadas no ar
+function novoEstado() {
+  return {
+    t: -AQUECE, fase: 0, fluxo: 0, ang: 0, deslX: 0, deslY: 0, ventoX: 0, ventoY: 0, nasc: 0,
+    cad: MOLAS.map(() => ({ a: [0, 0, 0], v: [0, 0, 0] })),
+    bf: Array.from({ length: NB }, (_, i) => ({ vivo: false, espera: 0.15 + 0.45 * i })),
+    peso: Object.fromEntries(NOMES.map((n) => [n, 0])), alvo: 'normal', mouse: null, mouseAnt: null,
+  };
+}
+const S = novoEstado();
+const inicial = ESTADOS[P.get('estado')] ? P.get('estado') : 'normal';
+S.alvo = inicial; S.peso[inicial] = 1;
+
+window.addEventListener('mousemove', (ev) => {
+  if (GRAVAR) return;
+  const r = tela.getBoundingClientRect();
+  S.mouse = [(ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height];
+});
+document.addEventListener('mouseleave', () => { if (!GRAVAR) S.mouse = null; });
+
+const TRAJ = [[3.00, 1.10, 0.18], [3.55, -0.05, 0.38], [4.10, 0.22, 0.72], [4.45, 0.95, 0.55], [4.75, 0.78, 0.26], [5.00, 0.80, 0.24]];
+function mouseSimulado(t) {
+  if (t < TRAJ[0][0] || t > TRAJ[TRAJ.length - 1][0]) return null;
+  for (let i = 0; i < TRAJ.length - 1; i++) {
+    const [t0, x0, y0] = TRAJ[i], [t1, x1, y1] = TRAJ[i + 1];
+    if (t <= t1) { let u = (t - t0) / (t1 - t0); u = u * u * (3 - 2 * u); return [x0 + (x1 - x0) * u, y0 + (y1 - y0) * u]; }
+  }
+  return null;
+}
+const mixE = (f) => { let v = 0; for (const n of NOMES) v += S.peso[n] * f(ESTADOS[n], n); return v; };
+const sstep = (a, b, x) => { const u = Math.min(1, Math.max(0, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
+const rnd = (k) => { const x = Math.sin(k * 12.9898 + 78.233) * 43758.5453; return x - Math.floor(x); };
+const TAU = Math.PI * 2;
+
+// amplitude do quadro (a mesma que vai para o shader)
+function ampDe(t) { const fala = S.peso.falando; return mixE((e) => e.amp) * (1 + 0.18 * fala * (pulsoDo('falando', t) - 0.8)); }
+
+// onde um ponto da pintura (x, y, s, fase, r) aparece agora: a mesma conta do shader, invertida
+function posDe(e, amp, turb, alto) {
+  const tt = S.t % 3600;
+  const env = Math.pow(Math.max(0, e.s), 1.45) * (0.5 + 0.5 * e.r) * amp;
+  const modu = 0.78 + 0.22 * Math.sin(tt * 0.37 + e.fase * 17) + 0.14 * Math.sin(tt * 0.61 + e.fase * 29);
+  const onda = Math.sin(TAU * (1.15 * e.s - S.fase + e.fase)) * 0.023 + Math.sin(TAU * (2.4 * e.s - 1.63 * S.fase + 2 * e.fase) + 1) * 0.0055 * turb;
+  const nx = -e.ty, ny = e.tx;
+  const lam = 0.016 * env * (0.5 + 0.5 * Math.sin(TAU * (0.71 * S.fase + e.fase * 1.3)));
+  const w = sstep(0.02, 0.85, e.r), w2 = w * w;
+  const coroa = sstep(0.50, 1.0, e.r) * amp;
+  let dx = nx * onda * env * modu - e.tx * lam - S.ventoX * w2;
+  const dy = ny * onda * env * modu - e.ty * lam - S.ventoY * w2;
+  dx += coroa * (0.011 * Math.sin(tt * 0.31 + 0.5) + 0.006 * Math.sin(tt * 0.73 + 2.0) + (e.x - 0.53) * 0.14 * Math.sin(tt * 0.45 + 1.0));
+  const yp = 0.62 + (e.y - 0.62) / Math.max(0.5, 1 - alto * w);
+  return [e.x - dx, yp - dy];
+}
+
+// sorteio do emissor pelo peso (mais nas linguas altas e encorpadas, quase nada nas laterais baixas)
+const CUM = []; { let s = 0; for (const e of EMI) { s += e.peso; CUM.push(s); } }
+function sorteiaEmissor() {
+  const x = rnd(++S.nasc * 1.713) * CUM[CUM.length - 1];
+  let i = 0; while (i < CUM.length - 1 && CUM[i] < x) i++;
+  return i;
+}
+function ocupado(k) {
+  const e = EMI[k];
+  return S.bf.some((b) => b.vivo && b.idade < 0.6 && Math.hypot(EMI[b.em].x - e.x, EMI[b.em].y - e.y) < 0.07);
+}
+function nasce(b, amp, turb, alto) {
+  let k = sorteiaEmissor();
+  for (let n = 0; n < 4 && ocupado(k); n++) k = sorteiaEmissor();
+  const e = EMI[k], p = posDe(e, amp, turb, alto);
+  const r = () => rnd(++S.nasc * 2.371);
+  b.vivo = true; b.em = k; b.ex0 = p[0]; b.ey0 = p[1]; b.idade = 0;
+  b.R = (0.015 + 0.024 * sstep(0.45, 1.0, e.r)) * mixE((q) => q.rb) * (0.80 + 0.45 * r());
+  b.x = p[0] - e.nx * b.R * 0.9; b.y = p[1] - e.ny * b.R * 0.9;
+  const sp = 0.040 * mixE((q) => q.sb);
+  b.vx = (e.nx * 0.45 + (r() - 0.5) * 0.5) * sp; b.vy = (e.ny * 0.45 - 0.55) * sp;
+  b.vida = mixE((q) => q.vida) * (0.75 + 0.5 * r());
+  // o gancho abre para fora na maioria das vezes
+  const fora = Math.sign(e.x - 0.53 || 1);
+  b.gancho = (r() < 0.72 ? fora : -fora) * (0.45 + 0.55 * r());
+  b.sem = r() * 50; b.fz = r() * TAU; b.wz = 1.4 + 1.6 * r();
+  b.tom = 0.40 + 0.32 * Math.min(1, Math.max(0, e.tom));
+}
+
+function passo(dt) {
+  S.t += dt;
+  const t = S.t;
+  const kE = 1 - Math.exp(-dt * 4);
+  for (const n of NOMES) S.peso[n] += ((n === S.alvo ? 1 : 0) - S.peso[n]) * kE;
+  const fala = S.peso.falando, pf = pulsoDo('falando', t);
+  S.fase = (S.fase + dt * mixE((e) => e.f) * (1 + 0.35 * fala * (pf - 0.8))) % 1000;
+  S.fluxo = (S.fluxo + dt * mixE((e) => e.flux) * (1 + 0.6 * fala * (pf - 0.8))) % 1000;
+
+  let alvoAng = 0, alvoX = 0, alvoY = 0;
+  if (S.mouse) {
+    const mx = Math.max(-0.6, Math.min(1.6, S.mouse[0])), my = Math.max(-0.6, Math.min(1.6, S.mouse[1]));
+    alvoAng = Math.max(-1, Math.min(1, (mx - 0.5) * 1.6)) * 0.10;
+    alvoX = (mx - 0.5) * 0.020; alvoY = (my - 0.5) * 0.012;
+    if (S.mouseAnt) {
+      const vx = (S.mouse[0] - S.mouseAnt[0]) / dt, vy = (S.mouse[1] - S.mouseAnt[1]) / dt;
+      const ganho = Math.min(1, Math.max(0, (Math.hypot(vx, vy) - 0.4) / 2.0));
+      S.ventoX += -vx * 0.010 * ganho * dt * 6; S.ventoY += -vy * 0.010 * ganho * dt * 6;
+    }
+  }
+  S.mouseAnt = S.mouse ? S.mouse.slice() : null;
+  const vl = Math.hypot(S.ventoX, S.ventoY), vmax = 0.045;
+  if (vl > vmax) { S.ventoX *= vmax / vl; S.ventoY *= vmax / vl; }
+  const dec = Math.exp(-dt * 1.8); S.ventoX *= dec; S.ventoY *= dec;
+
+  const osc = 0.020 * Math.sin(t * 0.52) + 0.009 * Math.sin(t * 1.31 + 1.0) + 0.004 * Math.sin(t * 2.7 + 2.0);
+  const k = 1 - Math.exp(-dt * 3.5);
+  S.ang += (alvoAng + osc - S.ang) * k;
+  S.deslX += (alvoX - S.deslX) * k;
+  S.deslY += (alvoY + 0.0035 * Math.sin(t * 0.9) - S.deslY) * k;
+
+  const erro = S.peso.erro;
+  S.cad.forEach((c, ci) => {
+    const { K, D } = MOLAS[ci];
+    for (let j = 0; j < 3; j++) {
+      const ante = j === 0 ? S.ang : c.a[j - 1];
+      const brisa = 0.010 * (j + 1) * Math.sin(t * (0.43 + 0.17 * ci) + ci * 1.9 + j * 0.8);
+      const treme = erro * 0.035 * (j + 1) * Math.sin(t * (19 + 5 * ci) + j * 2.0) * Math.sin(t * 3.1 + ci);
+      const alvo = ante + S.ventoX * 0.7 * (j + 1) + brisa + treme;
+      const ac = -K * (c.a[j] - alvo) - D * c.v[j];
+      c.v[j] += ac * dt; c.a[j] += c.v[j] * dt;
+    }
+  });
+
+  // ---- baforadas: nascem, sobem, serpenteiam, levam o vento (com inercia) e morrem ----
+  const amp = ampDe(t), turb = mixE((e) => e.turb), alto = mixE((e) => e.alto) * (1 + 0.5 * fala * (pf - 0.8));
+  const nb = mixE((e) => e.nb), sb = mixE((e) => e.sb), cv = mixE((e) => e.cv), gap = mixE((e) => e.gap);
+  const kv = 1 - Math.exp(-dt * 1.4);
+  for (let i = 0; i < NB; i++) {
+    const b = S.bf[i];
+    if (!b.vivo) {
+      b.espera -= dt;
+      // falando: so solta no pico da baforada do pulso (sai em rajadas)
+      if (b.espera <= 0 && i < nb - 0.01 && (fala < 0.5 || bafoDo(t) > 0.45)) nasce(b, amp, turb, alto);
+      continue;
+    }
+    b.idade += dt / b.vida;
+    if (b.idade >= 1) { b.vivo = false; b.espera = gap * (0.35 + 1.3 * rnd(++S.nasc * 3.17)); continue; }
+    const tv = b.idade * b.vida;
+    const vAx = Math.sin(b.fz + tv * b.wz) * 0.020 * cv * (0.4 + b.idade) + erro * 0.03 * Math.sin(t * 23 + i * 1.7);
+    const vAy = -0.044 * sb * (0.35 + 1.1 * b.idade);
+    b.vx += (vAx - b.vx) * kv + S.ventoX * 2.6 * dt;
+    b.vy += (vAy - b.vy) * kv + S.ventoY * 2.6 * dt;
+    b.x += b.vx * dt; b.y += b.vy * dt;
+  }
+}
+
+const _b0 = new Float32Array(32), _b1 = new Float32Array(32), _b2 = new Float32Array(32);
+function baforadas(amp, turb, alto) {
+  _b2.fill(0);
+  for (let i = 0; i < NB; i++) {
+    const b = S.bf[i];
+    if (!b.vivo) continue;
+    const ag = b.idade;
+    // no comeco a baforada acompanha o emissor (presa na lingua); depois segue solta
+    const p = posDe(EMI[b.em], amp, turb, alto), pres = 1 - sstep(0.0, 0.45, ag);
+    const x = b.x + (p[0] - b.ex0) * pres, y = b.y + (p[1] - b.ey0) * pres;
+    const R = b.R * (0.50 + 0.50 * sstep(0, 0.22, ag)) * (1 - 0.22 * ag);
+    let dx = b.vx * 0.6, dy = b.vy * 0.6 - 0.030;
+    const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l;
+    _b0.set([x, y, R, ag], i * 4);
+    _b1.set([dx, dy, b.gancho * (0.15 + 0.9 * ag), b.sem], i * 4);
+    _b2.set([b.tom, sstep(0, 0.10, ag) * (1 - sstep(0.62, 1.0, ag)), 1.35 + 1.5 * ag, 0], i * 4);
+  }
+}
+
+function uniformes() {
+  const t = S.t;
+  const mix3 = (f) => [0, 1, 2].map((i) => mixE((e) => f(e)[i]));
+  gl.uniform1f(U.uT, t % 3600);
+  gl.uniform1f(U.uFase, S.fase);
+  gl.uniform1f(U.uFluxo, S.fluxo);
+  const fala = S.peso.falando, pf = pulsoDo('falando', t);
+  const amp = ampDe(t), turb = mixE((e) => e.turb);
+  const alto = mixE((e) => e.alto) * (1 + 0.5 * fala * (pf - 0.8));
+  gl.uniform1f(U.uAmp, amp);
+  gl.uniform1f(U.uTurb, turb);
+  gl.uniform1f(U.uDens, mixE((e) => e.dens));
+  gl.uniform1f(U.uAlto, alto);
+  gl.uniform1f(U.uLuz, mixE((e) => e.luz) + 0.03 * fala * (pf - 0.8));
+  gl.uniform1f(U.uAng, S.ang);
+  gl.uniform3fv(U.uCadA, S.cad[0].a); gl.uniform3fv(U.uCadB, S.cad[1].a); gl.uniform3fv(U.uCadC, S.cad[2].a);
+  gl.uniform2f(U.uDesl, S.deslX, S.deslY);
+  gl.uniform2f(U.uVento, S.ventoX, S.ventoY);
+  gl.uniform1f(U.uResp, Math.sin(t * 0.9));
+  gl.uniform3fv(U.uSigCor, mix3((e) => e.cor));
+  gl.uniform1f(U.uPulso, mixE((e, n) => pulsoDo(n, t)));
+  gl.uniform1f(U.uVarre, mixE((e) => e.varre));
+  gl.uniform3fv(U.uTint, mix3((e) => e.tint));
+  gl.uniform3f(U.uFundo, 0x14 / 255, 0x15 / 255, 0x18 / 255);
+  gl.uniform1i(U.uDbg, Number(P.get('dbg') || 0));
+  baforadas(amp, turb, alto);
+  gl.uniform4fv(U.uB0, _b0); gl.uniform4fv(U.uB1, _b1); gl.uniform4fv(U.uB2, _b2);
+}
+
+const medidas = [];
+function desenha() {
+  const t0 = performance.now();
+  gl.viewport(0, 0, tela.width, tela.height);
+  uniformes();
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  if (FINISH) gl.finish();
+  if (MEDIR) medidas.push(performance.now() - t0);
+}
+
+const cursorEl = document.getElementById('cursor');
+function mostraCursor() {
+  if (!GRAVAR || !S.mouse) { cursorEl.style.display = 'none'; return; }
+  cursorEl.style.display = 'block';
+  cursorEl.style.transform = `translate(${S.mouse[0] * TAM}px, ${S.mouse[1] * TAM}px)`;
+}
+
+function aquece() { while (S.t < -1e-9) passo(Math.min(1 / 120, -S.t)); S.t = 0; }
+
+window.omniRender = (t) => {
+  const SUB = 1 / 240;
+  if (t < S.t) {
+    Object.assign(S, novoEstado());
+    for (const n of NOMES) S.peso[n] = n === inicial ? 1 : 0;
+    S.alvo = inicial;
+    aquece();
+  }
+  while (S.t < t - 1e-9) {
+    const dt = Math.min(SUB, t - S.t);
+    S.mouse = mouseSimulado(S.t + dt);
+    S.alvo = (S.t + dt) >= 6 ? 'falando' : inicial;
+    passo(dt);
+  }
+  desenha();
+  mostraCursor();
+  return true;
+};
+window.omniMedidas = () => medidas.slice();
+window.omniEstado = (n) => { if (ESTADOS[n]) S.alvo = n; };
+
+(async () => {
+  try {
+    montaPrograma();
+    const im = await Promise.all([IMG.cabelo, IMG.rosto, IMG.aux, IMG.m1, IMG.m2].map(carregaImg));
+    textura(0, im[0], false); textura(1, im[1], false); textura(2, im[2], true); textura(3, im[3], true); textura(4, im[4], true);
+    gl.uniform1i(U.uCab, 0); gl.uniform1i(U.uRos, 1); gl.uniform1i(U.uAux, 2); gl.uniform1i(U.uM1, 3); gl.uniform1i(U.uM2, 4);
+    aquece();
+    window.omniPronto = true;
+    if (GRAVAR) { window.omniRender(0); return; }
+    let ant = performance.now(), acum = 0;
+    const passoQuadro = 1000 / FPS - 0.5;
+    const laco = (agora) => {
+      requestAnimationFrame(laco);
+      acum += agora - ant;
+      if (acum < passoQuadro) { ant = agora; return; }
+      const dt = Math.min(0.1, acum / 1000); acum = 0; ant = agora;
+      let resto = dt; while (resto > 1e-6) { const d = Math.min(1 / 120, resto); passo(d); resto -= d; }
+      desenha();
+    };
+    if (P.get('laco') === 'timer') {
+      let antT = performance.now();
+      setInterval(() => {
+        const agora = performance.now(); const dt = Math.min(0.1, (agora - antT) / 1000); antT = agora;
+        let resto = dt; while (resto > 1e-6) { const d = Math.min(1 / 120, resto); passo(d); resto -= d; }
+        desenha();
+      }, 1000 / FPS);
+    } else requestAnimationFrame(laco);
+  } catch (e) { falha(String(e && e.message || e)); console.error(e); }
+})();
+</script>
+</body>
+</html>

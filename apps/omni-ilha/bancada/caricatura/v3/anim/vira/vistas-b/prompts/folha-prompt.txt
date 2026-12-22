@@ -1,0 +1,11 @@
+Character turnaround model sheet of the EXACT character in the reference image: same design, same cel-shaded style, same colors, same proportions. Five views of the same head side by side in one horizontal row, evenly spaced, all at exactly the same scale and the same height: the chins all sit on the same horizontal line, the tops of the heads at the same height.
+
+Order from left to right: 1) full left profile (head turned 90 degrees, facing the left edge of the image), 2) three-quarter view facing left (45 degrees), 3) straight front view identical to the reference, 4) three-quarter view facing right (45 degrees), 5) full right profile (facing the right edge of the image). It is a rotation of one single solid head around a vertical axis, like a 3D turnaround for an animation studio.
+
+Character: head only (no neck, no body, no shoulders). Smooth, slender, glossy black obsidian mask-like head, slightly pointed chin, soft blue rim light on its edges. NO eyes, NO mouth, NO nose: completely blank face; in profile the face is a smooth gently curved silhouette with no nose bump. On the forehead a thin glowing neon cyan sigil: a thin ring with a vertical line through it, extending above the ring, with a small dot on top; the sigil follows the curvature of the forehead (foreshortened in three-quarter views, seen edge-on near the front edge of the forehead in profile). Ears are SMALL, flat against the sides of the head, with only a discreet tiny point (not elf ears); in profile the small ear is visible at the middle of the side of the head.
+
+Hair: rising smoke / nebula flames in blue, pale blue and white, flowing upward like a candle flame and smoke volutes, cel-shaded with 3 flat tones (deep blue, mid blue, near-white highlight), with a few small four-pointed white stars inside. The hair sits above and behind the face and keeps the same volume and shape language in every view; in profile it flows up and back from the forehead to the back of the skull.
+
+Style: cel-shaded animation, flat color tones, crisp shadow shapes, soft glow, serious and mysterious, NOT cute, NOT chibi.
+
+Background: perfectly flat solid dark color #141518, no gradient, no vignette, no floor, no shadow, no dividing lines. Each head with all its hair fits with margin, no overlap between heads. No text, no labels, no numbers, no arrows, no frame.

@@ -1,0 +1,635 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Omni B1 vivo</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #141518; }
+  body { display: flex; flex-direction: column; align-items: center; justify-content: center;
+         font: 12px system-ui, sans-serif; color: #5d6270; }
+  canvas { display: block; }
+  #estados { margin-top: 10px; user-select: none; }
+  #estados a { color: #7f8aa3; margin: 0 7px; text-decoration: none; cursor: pointer; }
+  #estados a.ativo { color: #5ee7ff; }
+  body.limpo { display: block; }
+  body.limpo #estados { display: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="estados"></div>
+<script>
+'use strict';
+// B1 "flat vector icon" — Omni 100% procedural em canvas 2D, sem nenhuma imagem.
+// Cabelo = línguas de fumaça cuja espinha é integrada por ângulo e deformada por ruído que sobe com o tempo;
+// partículas se soltam das pontas; o mouse inclina a cabeça e o movimento rápido dele sopra a fumaça.
+// Parâmetros: ?estado=normal|pensando|falando|erro  ?tam=400  ?fps=30 (teto opcional)
+// Modos de bancada: ?gravar (passo a passo, tempo exato, roteiro de 8 s)  ?medir (tempo real + roteiro em laço)
+(() => {
+  const q = new URLSearchParams(location.search);
+  const TAM = +q.get('tam') || 400;
+  const GRAVAR = q.has('gravar');
+  const MEDIR = q.has('medir');
+  const FPS_TETO = +q.get('fps') || 0;
+  const FIXO = q.has('fixo'); // gravação sem roteiro: o estado vem da URL e não há mouse
+  if (GRAVAR || MEDIR) document.body.classList.add('limpo');
+  const DPR = GRAVAR ? 1 : Math.min(2, window.devicePixelRatio || 1);
+
+  const cv = document.getElementById('c');
+  cv.width = Math.round(TAM * DPR); cv.height = Math.round(TAM * DPR);
+  cv.style.width = TAM + 'px'; cv.style.height = TAM + 'px';
+  const ctx = cv.getContext('2d', { alpha: false });
+  const ESC = (TAM * DPR) / 400;          // tudo é desenhado num espaço de 400x400
+  const K = 0.9, OX = 200 - 200 * K, OY = 200 - 200 * K + 6; // enquadramento: mundo -> tela(400)
+
+  // ---------- ruído e sorteio determinísticos ----------
+  function hash2(i, j) {
+    let h = Math.imul(i, 374761393) ^ Math.imul(j, 668265263);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967295;
+  }
+  function ruido(x, y) { // value noise suave, -1..1
+    const ix = Math.floor(x), iy = Math.floor(y);
+    const fx = x - ix, fy = y - iy;
+    const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+    const a = hash2(ix, iy), b = hash2(ix + 1, iy), c = hash2(ix, iy + 1), d = hash2(ix + 1, iy + 1);
+    return (a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy) * 2 - 1;
+  }
+  const fbm = (x, y) => ruido(x, y) * 0.65 + ruido(x * 2.03 + 5.3, y * 2.03 + 1.7) * 0.35;
+  function mulberry32(a) {
+    return () => { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  }
+  const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+  const mix = (a, b, u) => [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
+  const rgba = (c, a) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a.toFixed(3)})`;
+  const RAD = Math.PI / 180;
+
+  // ---------- estados ----------
+  const ESTADOS = ['normal', 'pensando', 'falando', 'erro'];
+  const PARAM = {
+    normal:   { sig: [94, 232, 255],  vel: 1.0,  curl: 1.0, tint: [120, 170, 255], tintAmt: 0.0,  emis: 1.0, brilho: 1.0 },
+    pensando: { sig: [170, 140, 255], vel: 0.55, curl: 1.5, tint: [150, 115, 255], tintAmt: 0.38, emis: 0.7, brilho: 0.95 },
+    falando:  { sig: [160, 248, 255], vel: 1.75, curl: 0.8, tint: [205, 240, 255], tintAmt: 0.22, emis: 2.3, brilho: 1.25 },
+    erro:     { sig: [255, 70, 88],   vel: 1.3,  curl: 0.5, tint: [150, 80, 92],   tintAmt: 0.5,  emis: 1.5, brilho: 0.9 },
+  };
+
+  // paleta das camadas do cabelo: [base, ponta] e o brilho interno
+  const PALETA = [
+    { base: [20, 34, 86],   ponta: [48, 86, 178],   miolo: null },
+    { base: [38, 78, 176],  ponta: [104, 152, 240], miolo: [146, 190, 252] },
+    { base: [112, 158, 238], ponta: [228, 240, 255], miolo: [252, 253, 255] },
+  ];
+
+  // ---------- as línguas de fumaça (espaço da cabeça, rosto centrado em x=200) ----------
+  // c camada, (x,y) raiz escondida atrás do rosto, ang direção inicial, L comprimento, W largura,
+  // curl lado para onde a ponta enrola, A amplitude da onda (rad), sd semente
+  // curl > 0 gira no sentido horário (numa língua que aponta para a esquerda, a ponta sobe)
+  const LINGUAS = [
+    { c: 0, x: 168, y: 262, ang: -148, L: 112, W: 64,  curl: 0.9,  A: 0.55, sd: 1 },
+    { c: 0, x: 232, y: 262, ang: -32,  L: 112, W: 64,  curl: -0.9, A: 0.55, sd: 2 },
+    { c: 0, x: 176, y: 215, ang: -128, L: 168, W: 98,  curl: 0.6,  A: 0.5,  sd: 3 },
+    { c: 0, x: 224, y: 215, ang: -52,  L: 162, W: 98,  curl: -0.6, A: 0.5,  sd: 4 },
+    { c: 0, x: 204, y: 215, ang: -90,  L: 205, W: 122, curl: 0.8,  A: 0.45, sd: 5 },
+    { c: 1, x: 170, y: 240, ang: -138, L: 126, W: 56,  curl: 1.0,  A: 0.6,  sd: 6 },
+    { c: 1, x: 230, y: 240, ang: -42,  L: 124, W: 56,  curl: -1.0, A: 0.6,  sd: 7 },
+    { c: 1, x: 182, y: 210, ang: -113, L: 176, W: 78,  curl: -0.5, A: 0.55, sd: 8 },
+    { c: 1, x: 220, y: 210, ang: -68,  L: 170, W: 76,  curl: 0.6,  A: 0.55, sd: 9 },
+    { c: 2, x: 184, y: 215, ang: -103, L: 212, W: 88,  curl: 1.35, A: 0.5,  sd: 10 },
+    { c: 2, x: 236, y: 215, ang: -76,  L: 126, W: 46,  curl: -1.0, A: 0.6,  sd: 11 },
+    { c: 1, x: 178, y: 228, ang: -126, L: 150, W: 62,  curl: 0.9,  A: 0.6,  sd: 12 },
+    { c: 1, x: 222, y: 228, ang: -54,  L: 148, W: 62,  curl: -0.9, A: 0.6,  sd: 13 },
+    { c: 2, x: 176, y: 232, ang: -128, L: 118, W: 40,  curl: 1.1,  A: 0.65, sd: 14 },
+  ].sort((a, b) => a.c - b.c);
+  // ajuste global depois de olhar os quadros: línguas mais largas (fundem numa nuvem) e onda mais forte
+  for (const l of LINGUAS) { l.W *= 1.32; l.A *= 1.4; }
+  const FRENTE = LINGUAS.filter((l) => l.c === 2);
+  const N = 14; // segmentos por espinha
+  for (const l of LINGUAS) {
+    l.px = new Float32Array(N + 1); l.py = new Float32Array(N + 1); l.w = new Float32Array(N + 1);
+    l.nx = new Float32Array(N + 1); l.ny = new Float32Array(N + 1);
+    l.ex = 0; l.ey = 0; // ponta em coordenadas do mundo (para soltar partículas)
+  }
+
+  // estrelas presas no cabelo (espaço da cabeça)
+  const ESTRELAS = [
+    { x: 142, y: 120, r: 8, f: 0.9, ph: 0.0, tipo: 1 },
+    { x: 266, y: 150, r: 6, f: 1.3, ph: 2.1, tipo: 1 },
+    { x: 236, y: 60,  r: 4.5, f: 1.7, ph: 4.2, tipo: 1 },
+    { x: 118, y: 212, r: 4, f: 1.1, ph: 1.3, tipo: 1 },
+    { x: 296, y: 92,  r: 2.6, f: 2.0, ph: 3.0, tipo: 0 },
+    { x: 178, y: 38,  r: 2.2, f: 1.6, ph: 5.0, tipo: 0 },
+    { x: 312, y: 206, r: 2.0, f: 2.4, ph: 0.7, tipo: 0 },
+    { x: 96,  y: 150, r: 1.8, f: 1.9, ph: 2.6, tipo: 0 },
+    { x: 205, y: 120, r: 2.0, f: 2.2, ph: 1.9, tipo: 0 },
+  ];
+
+  // ---------- formas fixas da cabeça ----------
+  const PIVO = { x: 200, y: 330 };
+  const rosto = new Path2D();
+  {
+    const X = (v) => 200 + (v - 200) * 0.92; // estreita o rosto sem redesenhar a curva
+    rosto.moveTo(X(200), 146);
+    rosto.bezierCurveTo(X(214), 135, X(230), 131, X(244), 133);
+    rosto.bezierCurveTo(X(264), 137, X(276), 160, X(276), 192);
+    rosto.bezierCurveTo(X(276), 242, X(270), 282, X(254), 322);
+    rosto.bezierCurveTo(X(240), 354, X(220), 380, X(200), 382);
+    rosto.bezierCurveTo(X(180), 380, X(160), 354, X(146), 322);
+    rosto.bezierCurveTo(X(130), 282, X(124), 242, X(124), 192);
+    rosto.bezierCurveTo(X(124), 160, X(136), 137, X(156), 133);
+    rosto.bezierCurveTo(X(170), 131, X(186), 135, X(200), 146);
+    rosto.closePath();
+  }
+
+  // orelhas pequenas coladas, ponta discreta para cima/fora
+  function orelha(lado) {
+    const p = new Path2D(), x = (v) => 200 + lado * (v - 6);
+    p.moveTo(x(70), 238);
+    p.bezierCurveTo(x(80), 232, x(88), 228, x(93), 226);   // ponta
+    p.bezierCurveTo(x(92), 244, x(88), 268, x(78), 284);
+    p.bezierCurveTo(x(74), 290, x(70), 292, x(66), 292);
+    p.closePath();
+    const dentro = new Path2D();
+    dentro.moveTo(x(76), 242);
+    dentro.bezierCurveTo(x(83), 246, x(84), 262, x(77), 276);
+    return { p, dentro };
+  }
+  const ORELHAS = [orelha(-1), orelha(1)];
+
+  // reflexo especular: um fio fino na têmpora esquerda
+  const fio = new Path2D();
+  fio.moveTo(150, 150);
+  fio.bezierCurveTo(138, 170, 134, 205, 138, 250);
+  fio.bezierCurveTo(140, 222, 144, 186, 156, 156);
+  fio.closePath();
+
+  const gradRosto = ctx.createLinearGradient(0, 135, 0, 380);
+  gradRosto.addColorStop(0, '#1a1c23'); gradRosto.addColorStop(0.55, '#0e0f13'); gradRosto.addColorStop(1, '#08090b');
+  const gradAro = ctx.createLinearGradient(0, 135, 0, 380);
+  gradAro.addColorStop(0, 'rgba(80,140,255,0.25)'); gradAro.addColorStop(0.6, 'rgba(90,150,255,0.75)');
+  gradAro.addColorStop(1, 'rgba(110,170,255,0.95)');
+
+  // fundo pré-renderizado (sai do quadro)
+  const fundo = document.createElement('canvas');
+  fundo.width = cv.width; fundo.height = cv.height;
+  {
+    const f = fundo.getContext('2d');
+    f.fillStyle = '#141518'; f.fillRect(0, 0, fundo.width, fundo.height);
+    const g = f.createRadialGradient(fundo.width * 0.5, fundo.height * 0.4, 0, fundo.width * 0.5, fundo.height * 0.4, fundo.width * 0.55);
+    g.addColorStop(0, 'rgba(40,70,160,0.16)'); g.addColorStop(1, 'rgba(40,70,160,0)');
+    f.fillStyle = g; f.fillRect(0, 0, fundo.width, fundo.height);
+  }
+
+  // ---------- estado da simulação ----------
+  const PASSO = 1 / 60;
+  const est = {
+    t: 0, T: 0, mouse: null, mPrev: null, mvx: 0, mvy: 0,
+    look: { x: 0, y: 0, vx: 0, vy: 0 }, vento: { x: 0, y: 0, vx: 0, vy: 0 },
+    cab: { ang: 0, dx: 0, dy: 0, sc: 1 }, angPrev: 0, angVel: 0,
+    pesos: [1, 0, 0, 0], alvo: 0, P: Object.assign({}, PARAM.normal),
+    part: [], emis: new Float32Array(LINGUAS.length), estrelaAcc: 0, rng: mulberry32(20261019),
+    fala: 0,
+  };
+  const ini = ESTADOS.indexOf(q.get('estado') || 'normal');
+  if (ini > 0) { est.alvo = ini; est.pesos = [0, 0, 0, 0]; est.pesos[ini] = 1; }
+
+  // roteiro da gravação (tempo em s, mouse em coordenadas de tela 0..400)
+  const sstep = (x) => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+  const lerp2 = (a, b, u) => ({ x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u });
+  function roteiro(t) {
+    let mouse = null;
+    if (t >= 3.0 && t < 3.7) mouse = lerp2({ x: -20, y: 175 }, { x: 420, y: 120 }, sstep((t - 3.0) / 0.7));
+    else if (t >= 3.7 && t < 4.25) mouse = lerp2({ x: 420, y: 120 }, { x: 305, y: 55 }, sstep((t - 3.7) / 0.55));
+    else if (t >= 4.25 && t < 4.95) mouse = lerp2({ x: 305, y: 55 }, { x: -25, y: 265 }, sstep((t - 4.25) / 0.7));
+    return { mouse, estado: t >= 6 ? 2 : 0 };
+  }
+
+  function telaParaMundo(m) { return m ? { x: (m.x - OX) / K, y: (m.y - OY) / K } : null; }
+
+  function cabecaParaMundo(x, y, out) {
+    const c = est.cab, s = c.sc, ca = Math.cos(c.ang), sa = Math.sin(c.ang);
+    const lx = (x - PIVO.x) * s, ly = (y - PIVO.y) * s;
+    out.x = PIVO.x + c.dx + lx * ca - ly * sa;
+    out.y = PIVO.y + c.dy + lx * sa + ly * ca;
+  }
+  const tmp = { x: 0, y: 0 };
+
+  function misturaParametros() {
+    const p = est.pesos, P = est.P;
+    for (const k of ['vel', 'curl', 'tintAmt', 'emis', 'brilho']) {
+      P[k] = 0; for (let i = 0; i < 4; i++) P[k] += p[i] * PARAM[ESTADOS[i]][k];
+    }
+    for (const k of ['sig', 'tint']) {
+      const v = [0, 0, 0];
+      for (let i = 0; i < 4; i++) { const c = PARAM[ESTADOS[i]][k]; v[0] += p[i] * c[0]; v[1] += p[i] * c[1]; v[2] += p[i] * c[2]; }
+      P[k] = v;
+    }
+  }
+
+  // espinha integrada por ângulo: a onda de ruído anda para a ponta com o tempo (fumaça subindo)
+  function calculaEspinhas() {
+    const T = est.T, P = est.P, vx = est.vento.x, vy = est.vento.y;
+    for (const l of LINGUAS) {
+      const Lm = l.L * (0.86 + 0.16 * ruido(T * 0.42 + l.sd * 3.1, 9.1 + l.sd));
+      const seg = Lm / N;
+      let th = (l.ang + 8 * ruido(T * 0.23 + l.sd * 7.3, l.sd)) * RAD;
+      let x = l.x, y = l.y;
+      const flex = l.c === 0 ? 0.8 : l.c === 1 ? 1.0 : 1.15;
+      for (let k = 0; k <= N; k++) {
+        const s = k / N;
+        const sopro = s * s * flex;
+        l.px[k] = x + vx * sopro; l.py[k] = y + vy * sopro;
+        // perfil de chama: corpo cheio na raiz (escondida), afinando côncavo até a ponta
+        const larg = s < 0.22 ? 0.8 + 0.2 * s / 0.22 : Math.pow(1 - (s - 0.22) / 0.78, 0.95);
+        l.w[k] = l.W * larg * (1 + 0.16 * ruido(s * 2.2 - T * 0.9, l.sd + 3.3));
+        // ângulo do próximo segmento: onda que sobe + enrolar concentrado na ponta (voluta)
+        const onda = l.A * fbm(s * 1.9 - T * 0.85 + l.sd * 5.7, l.sd * 1.9 + T * 0.09) * (0.35 + 0.65 * s);
+        const enrola = l.curl * P.curl * 5.6 * s * s * (0.7 + 0.4 * ruido(T * 0.18 + l.sd, 4.4));
+        const dth = (onda * 2.2 + enrola) / N;
+        th += dth;
+        x += Math.cos(th) * seg; y += Math.sin(th) * seg;
+      }
+      // normais
+      for (let k = 0; k <= N; k++) {
+        const a = k > 0 ? k - 1 : 0, b = k < N ? k + 1 : N;
+        let tx = l.px[b] - l.px[a], ty = l.py[b] - l.py[a];
+        const m = Math.hypot(tx, ty) || 1; tx /= m; ty /= m;
+        l.nx[k] = -ty; l.ny[k] = tx;
+      }
+      cabecaParaMundo(l.px[N], l.py[N], tmp); l.ex = tmp.x; l.ey = tmp.y;
+    }
+  }
+
+  function passo(dt) {
+    if ((GRAVAR && !FIXO) || MEDIR) {
+      const r = roteiro(MEDIR ? est.t % 8 : est.t);
+      est.mouse = telaParaMundo(r.mouse); est.alvo = r.estado;
+    }
+    for (let i = 0; i < 4; i++) est.pesos[i] += ((i === est.alvo ? 1 : 0) - est.pesos[i]) * Math.min(1, dt * 4.5);
+    misturaParametros();
+    const P = est.P;
+    est.t += dt; est.T += dt * P.vel;
+    const t = est.t;
+
+    // velocidade do mouse (filtrada)
+    let rx = 0, ry = 0;
+    if (est.mouse && est.mPrev) { rx = (est.mouse.x - est.mPrev.x) / dt; ry = (est.mouse.y - est.mPrev.y) / dt; }
+    const fm = Math.min(1, dt / 0.06);
+    est.mvx += (rx - est.mvx) * fm; est.mvy += (ry - est.mvy) * fm;
+    est.mPrev = est.mouse ? { x: est.mouse.x, y: est.mouse.y } : null;
+
+    // olhar: mola criticamente amortecida em direção ao cursor
+    const lk = est.look, w0 = 6.5;
+    const tx = est.mouse ? clamp((est.mouse.x - 200) / 200, -1.2, 1.2) : 0;
+    const ty = est.mouse ? clamp((est.mouse.y - 230) / 220, -1.2, 1.2) : 0;
+    lk.vx += (w0 * w0 * (tx - lk.x) - 2 * w0 * lk.vx) * dt; lk.x += lk.vx * dt;
+    lk.vy += (w0 * w0 * (ty - lk.y) - 2 * w0 * lk.vy) * dt; lk.y += lk.vy * dt;
+
+    // cabeça: respira, oscila 1-2 graus, inclina para o cursor; no erro, treme
+    const we = est.pesos[3];
+    const c = est.cab;
+    c.ang = (1.4 * Math.sin(t * 2 * Math.PI / 6.5) + 0.6 * ruido(t * 0.21, 2.2) + lk.x * 4.5 +
+             we * 0.7 * ruido(t * 31, 5.5)) * RAD;
+    c.dx = lk.x * 7 + we * 1.4 * ruido(t * 27, 1.1);
+    c.dy = 1.6 * Math.sin(t * 2 * Math.PI / 4.2) + lk.y * 5;
+    c.sc = 1 + 0.006 * Math.sin(t * 2 * Math.PI / 4.2 + 0.6);
+    const av = (c.ang - est.angPrev) / dt; est.angPrev = c.ang;
+    est.angVel += (av - est.angVel) * Math.min(1, dt / 0.08);
+
+    // vento: só o movimento rápido sopra, na direção oposta; a mola dá o balanço de volta
+    const sp = Math.hypot(est.mvx, est.mvy);
+    const f = sp > 220 ? (sp - 220) / sp : 0;
+    let wx = -est.mvx * f * 0.09 - est.angVel * 140 - c.dx * 0.0;
+    let wy = -est.mvy * f * 0.06;
+    const wm = Math.hypot(wx, wy); if (wm > 85) { wx *= 85 / wm; wy *= 85 / wm; }
+    const vn = est.vento, kv = 38, cv2 = 6.5;
+    vn.vx += (kv * (wx - vn.x) - cv2 * vn.vx) * dt; vn.x += vn.vx * dt;
+    vn.vy += (kv * (wy - vn.y) - cv2 * vn.vy) * dt; vn.y += vn.vy * dt;
+
+    // ritmo da fala (sílabas) para o sigilo
+    const sil = Math.max(0, ruido(t * 7.5, 3.3) * 0.8 + ruido(t * 15, 8.1) * 0.4 + 0.15);
+    est.fala += (sil - est.fala) * Math.min(1, dt * 18);
+
+    calculaEspinhas();
+
+    // partículas que se soltam das pontas
+    const rng = est.rng;
+    for (let i = 0; i < LINGUAS.length; i++) {
+      const l = LINGUAS[i];
+      est.emis[i] += dt * P.emis * (l.c === 0 ? 0.75 : l.c === 1 ? 0.95 : 1.15);
+      while (est.emis[i] >= 1 && est.part.length < 140) {
+        est.emis[i] -= 1;
+        const u = 0.82 + rng() * 0.18, k = Math.round(u * N);
+        cabecaParaMundo(l.px[k], l.py[k], tmp);
+        est.part.push({ x: tmp.x + (rng() - 0.5) * 6, y: tmp.y + (rng() - 0.5) * 6,
+          vx: (rng() - 0.5) * 24 + vn.vx * 0.2, vy: -25 - rng() * 30,
+          r0: 2 + l.W * 0.06 * (0.6 + rng() * 0.8), vida: 1.3 + rng() * 1.2, idade: 0,
+          c: l.c, sd: rng() * 100, tipo: 0 });
+      }
+      if (est.emis[i] > 1) est.emis[i] = 1;
+    }
+    est.estrelaAcc += dt * 0.55 * (0.6 + 0.4 * P.emis);
+    if (est.estrelaAcc >= 1) {
+      est.estrelaAcc -= 1;
+      const l = FRENTE[Math.floor(rng() * FRENTE.length)], k = Math.round((0.5 + rng() * 0.4) * N);
+      cabecaParaMundo(l.px[k] + l.nx[k] * (rng() - 0.5) * l.w[k], l.py[k], tmp);
+      est.part.push({ x: tmp.x, y: tmp.y, vx: (rng() - 0.5) * 10, vy: -14 - rng() * 10,
+        r0: 2.5 + rng() * 2.5, vida: 2.4 + rng() * 1.2, idade: 0, c: 2, sd: rng() * 100, tipo: 1 });
+    }
+    const T = est.T;
+    for (let i = est.part.length - 1; i >= 0; i--) {
+      const p = est.part[i];
+      p.idade += dt;
+      if (p.idade >= p.vida) { est.part[i] = est.part[est.part.length - 1]; est.part.pop(); continue; }
+      const tur = p.tipo ? 15 : 55;
+      const ax = ruido(p.y * 0.016 + p.sd, T * 0.7) * tur + vn.x * 3.2 - p.vx * 0.9;
+      const ay = (p.tipo ? -6 : -20) + vn.y * 3 - p.vy * 0.5;
+      p.vx += ax * dt; p.vy += ay * dt;
+      p.x += p.vx * dt * (0.6 + 0.4 * P.vel); p.y += p.vy * dt * (0.6 + 0.4 * P.vel);
+    }
+  }
+
+  // ---------- desenho ----------
+  function contornoSuave(l, fracLarg, desloc) {
+    // lado esquerdo da raiz à ponta, depois o direito de volta; curvas quadráticas pelos pontos médios
+    const pts = [];
+    for (let k = 0; k <= N; k++) {
+      const h = l.w[k] * 0.5 * fracLarg, o = l.w[k] * desloc;
+      pts.push(l.px[k] + l.nx[k] * (h + o), l.py[k] + l.ny[k] * (h + o));
+    }
+    for (let k = N - 1; k >= 0; k--) {
+      const h = l.w[k] * 0.5 * fracLarg, o = l.w[k] * desloc;
+      pts.push(l.px[k] - l.nx[k] * (h - o), l.py[k] - l.ny[k] * (h - o));
+    }
+    const m = pts.length / 2;
+    ctx.beginPath();
+    ctx.moveTo(pts[0], pts[1]);
+    for (let i = 1; i < m - 1; i++) {
+      const x = pts[2 * i], y = pts[2 * i + 1];
+      ctx.quadraticCurveTo(x, y, (x + pts[2 * i + 2]) * 0.5, (y + pts[2 * i + 3]) * 0.5);
+    }
+    ctx.lineTo(pts[2 * (m - 1)], pts[2 * (m - 1) + 1]);
+    ctx.closePath();
+  }
+
+  function corCamada(c, chave) {
+    const P = est.P, base = PALETA[c][chave];
+    let v = mix(base, P.tint, P.tintAmt * (c === 2 ? 0.7 : 1));
+    if (P.brilho !== 1) v = v.map((x) => Math.min(255, x * P.brilho));
+    return v;
+  }
+
+  function desenhaCabelo() {
+    for (let camada = 0; camada < 3; camada++) {
+      const cb = corCamada(camada, 'base'), cp = corCamada(camada, 'ponta');
+      const cm = PALETA[camada].miolo ? corCamada(camada, 'miolo') : null;
+      for (const l of LINGUAS) {
+        if (l.c !== camada) continue;
+        const g = ctx.createLinearGradient(l.px[0], l.py[0], l.px[N], l.py[N]);
+        g.addColorStop(0, rgba(cb, 1)); g.addColorStop(1, rgba(cp, 1));
+        ctx.fillStyle = g;
+        contornoSuave(l, 1, 0); ctx.fill();
+        if (cm) {
+          ctx.fillStyle = rgba(cm, camada === 2 ? 0.9 : 0.55);
+          contornoSuave(l, 0.4, l.curl > 0 ? 0.16 : -0.16); ctx.fill();
+        }
+      }
+    }
+  }
+
+  function estrela(x, y, r) {
+    ctx.beginPath();
+    ctx.moveTo(x, y - r);
+    ctx.quadraticCurveTo(x, y, x + r, y); ctx.quadraticCurveTo(x, y, x, y + r);
+    ctx.quadraticCurveTo(x, y, x - r, y); ctx.quadraticCurveTo(x, y, x, y - r);
+    ctx.fill();
+  }
+
+  function desenhaEstrelas() {
+    const t = est.t, T = est.T;
+    for (const s of ESTRELAS) {
+      const pisca = 0.55 + 0.45 * Math.sin(t * s.f * 2 * Math.PI / 2 + s.ph) * (0.7 + 0.3 * ruido(t * 0.8, s.ph));
+      const x = s.x + 4 * ruido(T * 0.3 + s.ph, 1), y = s.y + 3 * ruido(T * 0.3, s.ph + 2);
+      if (s.tipo) {
+        const r = s.r * (0.6 + 0.5 * pisca);
+        ctx.fillStyle = `rgba(200,225,255,${(0.25 * pisca).toFixed(3)})`; estrela(x, y, r * 1.8);
+        ctx.fillStyle = `rgba(255,255,255,${(0.6 + 0.4 * pisca).toFixed(3)})`; estrela(x, y, r);
+      } else {
+        ctx.fillStyle = `rgba(225,238,255,${(0.35 + 0.6 * pisca).toFixed(3)})`;
+        ctx.beginPath(); ctx.arc(x, y, s.r * (0.7 + 0.3 * pisca), 0, 7); ctx.fill();
+      }
+    }
+  }
+
+  function desenhaParticulas() {
+    for (const p of est.part) {
+      const u = p.idade / p.vida;
+      const ent = Math.min(1, p.idade / 0.2);
+      if (p.tipo) {
+        const a = Math.sin(Math.PI * u) * (0.6 + 0.4 * Math.sin(p.idade * 9 + p.sd));
+        ctx.fillStyle = `rgba(240,248,255,${(0.9 * a).toFixed(3)})`;
+        estrela(p.x, p.y, p.r0 * (0.6 + 0.4 * a));
+      } else {
+        const r = p.r0 * (1 + 2.4 * u);
+        ctx.globalAlpha = 0.55 * Math.pow(1 - u, 1.4) * ent;
+        ctx.drawImage(sprites[p.c], p.x - r, p.y - r, 2 * r, 2 * r);
+        ctx.globalAlpha = 1;
+      }
+    }
+  }
+
+  // sprites macios de fumaça (um por camada), refeitos só quando a cor do estado muda
+  const sprites = [0, 1, 2].map(() => { const s = document.createElement('canvas'); s.width = s.height = 64; return s; });
+  let chaveSprites = '';
+  function atualizaSprites() {
+    const chave = est.P.tint.map((v) => v | 0).join() + '|' + est.P.tintAmt.toFixed(2) + '|' + est.P.brilho.toFixed(2);
+    if (chave === chaveSprites) return;
+    chaveSprites = chave;
+    for (let c = 0; c < 3; c++) {
+      const s = sprites[c], g2 = s.getContext('2d'), cor = corCamada(c, 'ponta');
+      g2.clearRect(0, 0, 64, 64);
+      const g = g2.createRadialGradient(32, 32, 0, 32, 32, 32);
+      g.addColorStop(0, rgba(cor, 0.9)); g.addColorStop(0.45, rgba(cor, 0.55)); g.addColorStop(1, rgba(cor, 0));
+      g2.fillStyle = g; g2.fillRect(0, 0, 64, 64);
+    }
+  }
+
+  // intensidade do sigilo por estado, misturada pelos pesos
+  function brilhoSigilo() {
+    const t = est.t, p = est.pesos;
+    const gn = 0.78 + 0.22 * Math.sin(t * 2 * Math.PI * 0.22);
+    const gp = 0.7 + 0.3 * Math.sin(t * 2 * Math.PI * 0.9);
+    const gf = 0.55 + 0.75 * clamp(est.fala, 0, 1);
+    const pisc = hash2(Math.floor(t * 13), 77) > 0.72 ? 0.25 : 1;
+    const ge = (0.8 + 0.2 * Math.sin(t * 2 * Math.PI * 2.5)) * pisc;
+    return p[0] * gn + p[1] * gp + p[2] * gf + p[3] * ge;
+  }
+
+  function desenhaSigilo() {
+    const P = est.P, p = est.pesos, t = est.t;
+    const g = brilhoSigilo();
+    const cor = P.sig, branco = mix(cor, [255, 255, 255], 0.55);
+    const jit = p[3] * (hash2(Math.floor(t * 20), 5) > 0.8 ? (hash2(Math.floor(t * 20), 6) - 0.5) * 6 : 0);
+    const ry = 19 * (1 + 0.1 * p[2] * clamp(est.fala, 0, 1.2)), rx = 14 * (1 + 0.06 * p[2] * clamp(est.fala, 0, 1.2));
+    const cx = 200 + jit, cy = 246;
+    const traco = new Path2D();
+    traco.moveTo(cx, 181); traco.lineTo(cx, 292);
+    traco.moveTo(cx + rx, cy); traco.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.lineCap = 'round';
+    const passes = [[17, 0.05], [10, 0.1], [5.5, 0.22]];
+    for (const [lw, a] of passes) {
+      ctx.lineWidth = lw; ctx.strokeStyle = rgba(cor, a * g); ctx.stroke(traco);
+      ctx.fillStyle = rgba(cor, a * g * 1.2); ctx.beginPath(); ctx.arc(cx, 168, 4.5 + lw * 0.45, 0, 7); ctx.fill();
+    }
+    ctx.lineWidth = 2.7; ctx.strokeStyle = rgba(mix(cor, branco, clamp(g - 0.5, 0, 1)), Math.min(1, 0.55 + 0.5 * g));
+    ctx.stroke(traco);
+    ctx.fillStyle = rgba(branco, Math.min(1, 0.6 + 0.4 * g)); ctx.beginPath(); ctx.arc(cx, 168, 4.6, 0, 7); ctx.fill();
+    // pensando: um cometa corre pelo anel
+    if (p[1] > 0.02) {
+      const a0 = t * 2 * Math.PI * 0.75;
+      ctx.lineWidth = 3.2;
+      for (let i = 0; i < 6; i++) {
+        ctx.strokeStyle = rgba([235, 225, 255], p[1] * (1 - i / 6) * 0.85);
+        ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, a0 - (i + 1) * 0.16, a0 - i * 0.16); ctx.stroke();
+      }
+    }
+  }
+
+  function desenhaRosto() {
+    const P = est.P, c = est.cab, lk = est.look;
+    const g = brilhoSigilo();
+    // aro de luz azul por fora (glow barato: traços largos e transparentes)
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 11; ctx.strokeStyle = 'rgba(60,120,255,0.07)'; ctx.stroke(rosto);
+    ctx.lineWidth = 6; ctx.strokeStyle = 'rgba(70,130,255,0.14)'; ctx.stroke(rosto);
+    for (const o of ORELHAS) {
+      ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(70,130,255,0.14)'; ctx.stroke(o.p);
+      ctx.fillStyle = '#0c0d11'; ctx.fill(o.p);
+      ctx.lineWidth = 1.6; ctx.strokeStyle = 'rgba(95,150,255,0.8)'; ctx.stroke(o.p);
+      ctx.lineWidth = 1.2; ctx.strokeStyle = 'rgba(95,150,255,0.35)'; ctx.stroke(o.dentro);
+    }
+    ctx.fillStyle = gradRosto; ctx.fill(rosto);
+    // volume: plano iluminado que escorrega ao contrário do olhar
+    const hx = 176 - lk.x * 10, hy = 215 - lk.y * 8;
+    const gh = ctx.createRadialGradient(hx, hy, 4, hx, hy, 105);
+    gh.addColorStop(0, 'rgba(120,140,190,0.13)'); gh.addColorStop(1, 'rgba(120,140,190,0)');
+    ctx.fillStyle = gh; ctx.fill(rosto);
+    // luz do sigilo na testa
+    const gs = ctx.createRadialGradient(200, 240, 2, 200, 240, 78);
+    gs.addColorStop(0, rgba(P.sig, 0.16 * g)); gs.addColorStop(1, rgba(P.sig, 0));
+    ctx.fillStyle = gs; ctx.fill(rosto);
+    ctx.save(); ctx.translate(-lk.x * 4, 0);
+    ctx.fillStyle = 'rgba(175,195,235,0.16)'; ctx.fill(fio);
+    ctx.restore();
+    ctx.lineWidth = 2.2; ctx.strokeStyle = gradAro; ctx.stroke(rosto);
+    desenhaSigilo();
+  }
+
+  function aplicaCabeca() {
+    const c = est.cab;
+    ctx.translate(PIVO.x + c.dx, PIVO.y + c.dy);
+    ctx.rotate(c.ang); ctx.scale(c.sc, c.sc);
+    ctx.translate(-PIVO.x, -PIVO.y);
+  }
+
+  function desenha() {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(fundo, 0, 0);
+    const base = [ESC * K, 0, 0, ESC * K, ESC * OX, ESC * OY];
+    ctx.setTransform(...base);
+    atualizaSprites();
+    ctx.save(); aplicaCabeca(); desenhaCabelo(); desenhaEstrelas(); ctx.restore();
+    desenhaParticulas();
+    ctx.save(); aplicaCabeca(); desenhaRosto(); ctx.restore();
+    if (GRAVAR) desenhaMarcas();
+  }
+
+  // marcas só da gravação: cursor simulado e rótulo do estado
+  function desenhaMarcas() {
+    ctx.setTransform(ESC, 0, 0, ESC, 0, 0);
+    const r = FIXO ? { mouse: null } : roteiro(est.t - 1e-6);
+    if (r.mouse) {
+      const { x, y } = r.mouse;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + 17); ctx.lineTo(x + 4.5, y + 12.5);
+      ctx.lineTo(x + 8, y + 19.5); ctx.lineTo(x + 10.5, y + 18.3); ctx.lineTo(x + 7, y + 11.5); ctx.lineTo(x + 12.5, y + 11.5);
+      ctx.closePath(); ctx.fillStyle = '#f2f4f8'; ctx.fill(); ctx.lineWidth = 1.2; ctx.strokeStyle = '#111'; ctx.stroke();
+    }
+    ctx.font = '11px system-ui, sans-serif'; ctx.fillStyle = 'rgba(150,160,180,0.75)';
+    const nome = ESTADOS[est.alvo];
+    ctx.fillText(`estado=${nome}${r.mouse ? '  · mouse' : ''}`, 10, 392);
+  }
+
+  // ---------- modos ----------
+  window.omniEstado = (nome) => {
+    const i = ESTADOS.indexOf(nome); if (i < 0) return false;
+    est.alvo = i; marcaLinks(); return true;
+  };
+  window.omniAte = (tAlvo) => { // gravador: avança em passos fixos até tAlvo e desenha
+    while (est.t < tAlvo - 1e-9) passo(PASSO);
+    desenha();
+    return est.t;
+  };
+  window.omniQuadroPNG = () => cv.toDataURL('image/png');
+
+  const medidas = { total: [], desenho: [], quadros: 0, inicio: 0 };
+  window.omniMedidas = () => {
+    const ord = (a) => a.slice().sort((x, y) => x - y);
+    const media = (a) => a.reduce((s, v) => s + v, 0) / (a.length || 1);
+    const p95 = (a) => { const o = ord(a); return o[Math.floor(o.length * 0.95)] || 0; };
+    const seg = (performance.now() - medidas.inicio) / 1000;
+    return { quadros: medidas.quadros, segundos: seg, fps: medidas.quadros / seg,
+      msTotalMedio: media(medidas.total), msTotalP95: p95(medidas.total),
+      msDesenhoMedio: media(medidas.desenho), msDesenhoP95: p95(medidas.desenho),
+      msTotalMax: Math.max(...medidas.total), particulasAgora: est.part.length };
+  };
+  window.omniZeraMedidas = () => { medidas.total = []; medidas.desenho = []; medidas.quadros = 0; medidas.inicio = performance.now(); };
+
+  function marcaLinks() {
+    for (const a of document.querySelectorAll('#estados a')) a.classList.toggle('ativo', a.dataset.e === ESTADOS[est.alvo]);
+  }
+  if (!GRAVAR && !MEDIR) {
+    const caixa = document.getElementById('estados');
+    for (const e of ESTADOS) {
+      const a = document.createElement('a'); a.textContent = e; a.dataset.e = e;
+      a.onclick = () => { window.omniEstado(e); const u = new URL(location.href); u.searchParams.set('estado', e); history.replaceState(null, '', u); };
+      caixa.appendChild(a);
+    }
+    marcaLinks();
+    window.addEventListener('keydown', (ev) => { const i = '1234'.indexOf(ev.key); if (i >= 0) window.omniEstado(ESTADOS[i]); });
+    window.addEventListener('mousemove', (ev) => {
+      const r = cv.getBoundingClientRect();
+      est.mouse = telaParaMundo({ x: (ev.clientX - r.left) * 400 / r.width, y: (ev.clientY - r.top) * 400 / r.height });
+    });
+    document.addEventListener('mouseleave', () => { est.mouse = null; });
+    window.addEventListener('blur', () => { est.mouse = null; });
+  }
+
+  if (GRAVAR) {
+    calculaEspinhas(); desenha();
+  } else {
+    let ultimo = performance.now(), acc = 0, ultimoDesenho = 0;
+    medidas.inicio = performance.now();
+    const quadro = (agora) => {
+      requestAnimationFrame(quadro);
+      if (FPS_TETO && agora - ultimoDesenho < 1000 / FPS_TETO - 2) return;
+      ultimoDesenho = agora;
+      const t0 = performance.now();
+      acc += Math.min(0.1, (agora - ultimo) / 1000); ultimo = agora;
+      let n = 0;
+      while (acc >= PASSO && n < 6) { passo(PASSO); acc -= PASSO; n++; }
+      if (n === 6) acc = 0;
+      const t1 = performance.now();
+      desenha();
+      const t2 = performance.now();
+      if (MEDIR) { medidas.total.push(t2 - t0); medidas.desenho.push(t2 - t1); medidas.quadros++; }
+    };
+    calculaEspinhas();
+    requestAnimationFrame(quadro);
+  }
+  document.body.dataset.pronto = '1';
+})();
+</script>
+</body>
+</html>

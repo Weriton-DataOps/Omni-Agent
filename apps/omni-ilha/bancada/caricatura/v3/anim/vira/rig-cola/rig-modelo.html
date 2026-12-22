@@ -1,0 +1,530 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Omni rig</title>
+<style>
+  :root { --fundo: #141518; --texto: #8a93a6; }
+  html, body { margin: 0; height: 100%; background: var(--fundo); color: var(--texto); font: 12px system-ui, sans-serif; }
+  body { display: grid; place-items: center; overflow: hidden; }
+  #palco { position: relative; width: var(--tam, 400px); height: var(--tam, 400px); max-width: 100vw; max-height: 100vw; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #erro { position: absolute; inset: 0; display: none; place-items: center; text-align: center; padding: 16px; }
+</style>
+</head>
+<body>
+<div id="palco">
+  <canvas id="tela"></canvas>
+  <div id="erro"></div>
+</div>
+<script>
+'use strict';
+// Omni virando a cabeça, técnica B: RIG DE RECORTES 2.5D sobre a pintura B2 (estilo Live2D). Um desenho só, zero troca.
+// Camadas (de trás para a frente), todas tiradas da mesma b2-arte:
+//   cabelo de trás -> laterais esq/dir -> topo/crista -> franja (presa na testa) -> orelha de trás -> crânio base (obsidiana + aro)
+//   -> BRILHO (reflexo, preso à luz do mundo) -> sigilo (pintado na superfície) -> orelha da frente
+// O cabelo é UMA malha com profundidade por camada (costuras suaves, nunca rasga); a franja usa exatamente a mesma
+// projeção do crânio, então a linha do cabelo nunca descola da testa. O crânio é um elipsoide por linha (comprime o lado
+// que se afasta); o brilho fica parado no mundo e desliza pela superfície; a luz do rosto é refeita pela normal girada.
+// Parâmetros: ?tam=400 ?gravar (tempo de fora: window.omniRender(t)) ?ang=graus (pose parada) ?max=30 ?fps=60 ?medir ?finish
+const P = new URLSearchParams(location.search);
+const TAM = Number(P.get('tam') || 400);
+const GRAVAR = P.has('gravar');
+const MEDIR = P.has('medir');
+const FINISH = P.has('finish');
+const FPS = Number(P.get('fps') || 60);
+const DPR = Number(P.get('dpr') || Math.min(window.devicePixelRatio || 1, 2));
+const ANG_FIXO = P.has('ang') ? Number(P.get('ang')) * Math.PI / 180 : null;
+const MAX = Number(P.get('max') || 30);
+const FUNDO = ((h) => [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255))(/^[0-9a-f]{6}$/i.test(P.get('fundo') || '') ? P.get('fundo') : '141518');
+document.getElementById('palco').style.setProperty('--tam', TAM + 'px');
+
+const IMG = { cabelo: '__CABELO__', rosto: '__ROSTO__', aux: '__AUX__', orelhas: '__ORELHAS__', prof: '__PROF__', brilho: '__BRILHO__', aro: '__ARO__' };
+const PERFIL = __PERFIL__;
+
+const tela = document.getElementById('tela');
+tela.width = Math.round(TAM * DPR); tela.height = Math.round(TAM * DPR);
+const gl = tela.getContext('webgl2', { alpha: false, antialias: false, premultipliedAlpha: true, preserveDrawingBuffer: GRAVAR, powerPreference: 'low-power' });
+function falha(msg) { const e = document.getElementById('erro'); e.textContent = msg; e.style.display = 'grid'; e.className = 'erro'; }
+if (!gl) falha('WebGL2 indisponível');
+
+const VS = `#version 300 es
+out vec2 vUv;
+void main(){
+  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  vUv = vec2(p.x, 1.0 - p.y);
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+const FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 saida;
+uniform sampler2D uCab, uRos, uAux, uOre, uProf, uBri, uAro;
+uniform float uT, uRolo, uAng, uAngC;
+uniform float uYaw, uYawC;     // guinada da cabeça e do cabelo (atrasado, mola)
+uniform vec2 uDesl, uVento;
+uniform float uResp;
+uniform vec3 uSigCor, uCorRef;
+uniform float uPulso, uTurb, uEmite;
+uniform vec3 uTint, uFundo;
+uniform vec3 uPerf[${PERFIL.n}];   // centro, meia-largura, meia-profundidade do crânio por linha
+uniform float uPerfY0, uPerfY1;
+
+const vec2 ORIG = vec2(-0.10, -0.19);
+const float ESC = 1.20;
+const vec2 PIV = vec2(0.5, 0.72);
+const float ZC = 0.030;     // queixo à frente do eixo do pescoço (pouco: muito vira "inclinar")
+const float BETA = 0.38;    // orelhas apontam um pouco para trás (rad)
+const float YE = 0.628;     // linha de encaixe das orelhas
+const vec2 LUZ = vec2(-0.50, 0.866);   // luz do mundo (x, z): de cima à esquerda, de frente
+const float MANTEM = 0.80;  // cabelo é volume: a silhueta quase não encolhe na horizontal (= MANTEM do rig-camadas.py)
+// a massa do cabelo é topete (está à frente do eixo, sobre a testa): sem isso ela anda 35% do sigilo e o rosto escorrega
+// por baixo dela ("cabelo deslocado"). Translação pura por S fora da franja: não muda a derivada, a malha não dobra.
+const float ZAVANCO = 0.055;
+const float ARO_PX = 1024.0; // o perfil do aro guarda a distância à borda em px da arte de 1024
+
+vec3 permuta(vec3 x){ return mod(((x * 34.0) + 1.0) * x, 289.0); }
+float ruido(vec2 v){
+  const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
+  vec2 i = floor(v + dot(v, C.yy));
+  vec2 x0 = v - i + dot(i, C.xx);
+  vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+  vec4 x12 = x0.xyxy + C.xxzz;
+  x12.xy -= i1;
+  i = mod(i, 289.0);
+  vec3 p = permuta(permuta(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
+  vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+  m = m * m; m = m * m;
+  vec3 x = 2.0 * fract(p * C.www) - 1.0;
+  vec3 h = abs(x) - 0.5;
+  vec3 ox = floor(x + 0.5);
+  vec3 a0 = x - ox;
+  m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
+  vec3 g;
+  g.x = a0.x * x0.x + h.x * x0.y;
+  g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+  return 130.0 * dot(m, g);
+}
+vec2 curl(vec2 p){
+  const float e = 0.08;
+  float n = ruido(p);
+  return vec2(ruido(p + vec2(0.0, e)) - n, -(ruido(p + vec2(e, 0.0)) - n)) / e;
+}
+mat2 gira(float a){ float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
+float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+
+vec3 perfil(float y){
+  float f = clamp((y - uPerfY0) / (uPerfY1 - uPerfY0), 0.0, 1.0) * float(${PERFIL.n - 1});
+  int i = int(floor(f));
+  int j = min(i + 1, ${PERFIL.n - 1});
+  return mix(uPerf[i], uPerf[j], fract(f));
+}
+float zcDe(float y){ return ZC * smoothstep(0.52, 0.92, y); }
+
+// superfície do crânio (elipse por linha), com a borda amaciada para a malha nunca dobrar
+float zCranio(float r){
+  float ar = abs(r);
+  if (ar < 0.6) return sqrt(1.0 - r * r);
+  return max(0.0, 0.8 - 0.75 * (ar - 0.6));   // tangente em r=0,6: fica sempre por fora do crânio (nunca abre vão) e não dobra
+}
+// profundidade do cabelo no ponto da arte p: franja = superfície do crânio; resto = camadas (trás, laterais, topo)
+// profundidade final pré-calculada (franja = mesma superfície do crânio; inclinação limitada para nunca dobrar), 16 bits
+// R = cola suave: 1 na franja (encolhe junto com o crânio, presa na testa), 0 no resto (mantém a largura: volume)
+vec2 zCabelo(vec2 p){
+  vec3 pr = texture(uProf, p).rgb;
+  return vec2((pr.g * 65280.0 + pr.b * 255.0) / 65535.0 * 0.5 - 0.25, pr.r);
+}
+// onde o ponto (x, y) da arte aparece na tela, girado pela guinada (S, C)
+float projeta(float x, float y, float S, float C){
+  vec3 pf = perfil(y);
+  vec2 zc = zCabelo(vec2(x, y));
+  float Ce = mix(C, 1.0, MANTEM * (1.0 - zc.y));
+  return pf.x + zcDe(y) * S + (x - pf.x) * Ce + (zc.x + ZAVANCO * (1.0 - zc.y)) * S;
+}
+
+vec4 orelha(vec2 p, float s, float S, float Cc){
+  vec2 pe = perfil(YE).xy;
+  float zc = zcDe(YE);
+  vec2 P0 = vec2(pe.x + s * pe.y, YE);
+  float xa = pe.x + s * pe.y * Cc + zc * S;
+  float esc = max(0.22, Cc - s * tan(BETA) * S);
+  vec2 q = vec2(P0.x + (p.x - xa) / esc, p.y);
+  if (s * (q.x - pe.x) < 0.0) return vec4(0.0);
+  return texture(uOre, q);
+}
+float lambert(vec2 n){ return 0.60 + 0.40 * max(dot(n, LUZ), 0.0); }
+
+void main(){
+  vec2 a = ORIG + vUv * ESC;
+  vec2 ar = PIV + gira(uAng) * (a - PIV) - uDesl;   // cabeça: inclinação e deslocamento
+  float S = sin(uYaw), Cc = cos(uYaw);
+
+  // ---------- cabelo: inverte a projeção da malha (Newton) ----------
+  // cabelo é corpo rígido com o crânio: mesma guinada e mesma inclinação (a mola própria fazia a massa atrasar,
+  // passar do ponto e escorregar sobre a cabeça = "cabelo descolado"). A vida fica na fumaça (curl + vento),
+  // que deforma a pintura sem tirar a massa do lugar.
+  float r0 = texture(uAux, ar).r;
+  float w = smoothstep(0.02, 0.85, r0);
+  float w2 = w * w;
+  vec2 ah = ar;
+  float yh = uYaw;
+  float Sh = sin(yh), Ch = cos(yh);
+  float xs = ah.x;
+  vec3 pf0 = perfil(ah.y);
+  vec2 z0 = zCabelo(ah);
+  float x = pf0.x + (xs - pf0.x - zcDe(ah.y) * Sh - (z0.x + ZAVANCO * (1.0 - z0.y)) * Sh) / mix(Ch, 1.0, MANTEM * (1.0 - z0.y));
+  for (int i = 0; i < 3; i++) {
+    float f = projeta(x, ah.y, Sh, Ch) - xs;
+    float fd = (projeta(x + 0.004, ah.y, Sh, Ch) - xs - f) / 0.004;
+    x -= f / max(fd, 0.30);
+  }
+  ah.x = x;
+  ah.y += (ah.y - 0.42) * uResp * 0.035 * w;
+
+  float s = uRolo;
+  vec2 q = ah * vec2(1.8, 1.4);
+  vec2 c1 = curl(q + vec2(0.0, s * 0.50));
+  vec2 c2 = curl(q * 2.1 + vec2(s * 0.09, s * 1.05) + 7.3);
+  vec2 d = (c1 * 0.0125 + c2 * 0.0030 * uTurb) * w2 * (0.55 + 0.45 * w);
+  d.y += 0.004 * w2 * (0.5 + 0.5 * ruido(q * 0.7 + vec2(0.0, s * 0.3)));
+  d -= uVento * w2;
+  vec2 pc = ah + d;
+  vec4 cab = texture(uCab, pc);
+  vec4 auxc = texture(uAux, pc);
+
+  float borda = 1.0 - smoothstep(0.30, 0.80, auxc.g);
+  float corte = smoothstep(0.55, 1.0, r0) * borda * (0.8 + 0.2 * uTurb);
+  float e = (ruido(ah * vec2(5.0, 3.4) + vec2(0.0, s * 1.6) + c1 * 0.15) * 0.75
+           + ruido(ah * vec2(10.0, 7.0) + vec2(0.0, s * 2.6)) * 0.25) * 0.5 + 0.5;
+  float lim = corte * 0.80;
+  cab *= smoothstep(lim - 0.03, lim + 0.03, e);
+  cab *= smoothstep(-0.18, -0.06, a.y);
+
+  vec3 cEsc = vec3(0.20, 0.31, 0.66) * uTint;
+  vec3 cMed = vec3(0.40, 0.56, 0.86) * uTint;
+  vec3 cCla = vec3(0.84, 0.90, 0.97) * mix(vec3(1.0), uTint, 0.4);
+
+  vec4 fum = vec4(0.0);
+  float em = 0.0;
+  for (int i = 1; i <= 4; i++) {
+    float fi = float(i);
+    vec2 o = vec2(0.0, 0.028 * fi) + c1 * 0.010 * fi - uVento * 0.6 * fi;
+    vec4 xx = texture(uAux, ah + d * 1.4 + o);
+    em += xx.g * smoothstep(0.45, 0.90, xx.r) * (1.10 - 0.24 * fi);
+  }
+  em *= uEmite;
+  if (em > 0.01) {
+    float n = (ruido(ah * vec2(3.6, 2.5) + vec2(0.0, s * 1.5) + c1 * 0.35 + 3.1) * 0.72
+             + ruido(ah * vec2(7.5, 5.2) + vec2(s * 0.2, s * 2.4) + 9.7) * 0.28) * 0.5 + 0.5;
+    float dens = min(em, 1.15) * n * 1.25;
+    dens *= smoothstep(-0.18, -0.02, a.y);
+    float t1 = smoothstep(0.36, 0.39, dens);
+    float t2 = smoothstep(0.60, 0.63, dens);
+    float t3 = smoothstep(0.90, 0.93, dens);
+    vec3 col = mix(cEsc, cMed, t2);
+    col = mix(col, cCla, t3);
+    float al = t1 * mix(0.55, 0.95, t2);
+    fum = vec4(col * al, al);
+  }
+  cab.rgb *= mix(vec3(1.0), uTint, 0.35);
+
+  vec2 ge = (ah + vec2(0.0, s * 0.05)) * 13.0;
+  vec2 ce = floor(ge);
+  float hs = hash(ce);
+  vec2 pe = ce + 0.2 + 0.6 * vec2(hash(ce + 1.7), hash(ce + 4.1));
+  vec2 de = (ge - pe) * 13.0;
+  float pisca = smoothstep(0.55, 1.0, sin(uT * (1.2 + hs * 2.0) + hs * 40.0)) * step(0.6, hs);
+  float est = pisca * (exp(-abs(de.x) * 2.2 - abs(de.y) * 9.0) + exp(-abs(de.y) * 2.2 - abs(de.x) * 9.0));
+
+  vec4 cor = fum;
+  cor = cab + cor * (1.0 - cab.a);
+  float dentro = max(cab.a, fum.a);
+  cor.rgb += vec3(0.9, 0.95, 1.0) * est * dentro * 0.9;
+
+  // ---------- orelha de trás ----------
+  float sTras = S >= 0.0 ? 1.0 : -1.0;
+  vec4 oT = orelha(ar, sTras, S, Cc);
+  oT.rgb *= 1.0 - 0.70 * abs(S);
+  cor = oT + cor * (1.0 - oT.a);
+
+  // ---------- crânio base: secção elíptica por linha, pintura presa à superfície ----------
+  vec3 pf = perfil(ar.y);
+  float cx = pf.x, hw = pf.y, hd = pf.z;
+  float zc = zcDe(ar.y);
+  float A = length(vec2(hw * Cc, hd * S));
+  float del = atan(hd * S, hw * Cc);
+  float u = (ar.x - cx - zc * S) / A;                 // posição na silhueta girada (-1..1)
+  float phi = asin(clamp(u, -1.0, 1.0)) - del;        // longitude da superfície que aparece ali
+  float phc = clamp(phi, -1.5708, 1.5708);
+  float rim = smoothstep(0.80, 0.97, abs(u));         // contorno (alfa) preso à silhueta
+  float sw = mix(sin(phc), u, rim);
+  // a base não tem aro (faixa da borda refeita escura): o lado que aparece no giro é obsidiana lisa, sem listras
+  vec4 ros = texture(uRos, vec2(cx + hw * sw, ar.y));
+  // silhueta analítica (elipse da linha) onde o crânio tem lado: nas linhas da orelha a pintura só tem o contorno ajustado,
+  // que esticado deixava o lado de perto meio transparente. Cor do miolo liso (a faixa da borda já é obsidiana lisa).
+  float linha = smoothstep(0.462, 0.475, ar.y) * (1.0 - smoothstep(0.86, 0.875, ar.y));
+  float aN = linha * clamp((1.0 - abs(u)) * A * ARO_PX * 0.7 + 0.5, 0.0, 1.0);
+  if (aN > ros.a) {
+    vec4 miolo = texture(uRos, vec2(cx + hw * 0.93 * sign(u), ar.y));
+    ros = vec4(ros.rgb + miolo.rgb / max(miolo.a, 0.05) * (aN - ros.a), aN);
+  }
+  // luz do mundo: tira a luz da pose de frente e põe a da normal girada (com a longitude verdadeira, além do contorno)
+  vec2 nO = normalize(vec2(sin(phc) * hd, cos(phc) * hw));
+  float phw = clamp(phi, -2.6, 2.6);
+  vec2 nV = normalize(vec2(sin(phw) * hd, cos(phw) * hw));
+  vec2 nW = vec2(nV.x * Cc + nV.y * S, -nV.x * S + nV.y * Cc);
+  ros.rgb *= lambert(nW) / lambert(nO);
+
+  // ARO: perfil por distância à silhueta girada (largura constante na tela; nunca estica na bochecha de perto)
+  float dpx = clamp(A * (1.0 - abs(u)) * ARO_PX, 0.5, 63.5);
+  vec4 aro = texture(uAro, vec2(((u < 0.0 ? 0.0 : 64.0) + dpx) / 128.0, ar.y));
+  // o aro é luz de recorte: a silhueta é sempre de lado para quem olha, então ele fica como na pose de frente
+  ros.rgb = mix(ros.rgb, aro.rgb * ros.a, aro.a);
+
+  // BRILHO: camada própria, parada no mundo (fica na silhueta e escorrega pela superfície ao contrário do giro)
+  float ub = clamp(u + 0.16 * S, -1.0, 1.0);
+  float br = texture(uBri, vec2(cx + hw * ub, ar.y - 0.010 * abs(S))).r;
+  br *= (1.0 + 0.55 * abs(S)) * ros.a;
+  ros.rgb += uCorRef * br * 1.05;
+
+  // sigilo: pintado na superfície (anda e encurta com a curvatura)
+  vec2 asg = vec2(cx + hw * sin(phi), ar.y);
+  float vis = (1.0 - smoothstep(1.30, 1.50, abs(phi))) * step(abs(u), 1.0);
+  float sg = texture(uAux, asg).b * vis;
+  float glo = textureLod(uAux, asg, 3.6).b * vis;
+  vec3 rr = ros.rgb;
+  vec3 nucleo = mix(uSigCor, vec3(1.0), 0.45 * sg) * clamp(0.45 + 0.65 * uPulso, 0.0, 1.6);
+  rr = mix(rr, nucleo * ros.a, sg * ros.a);
+  rr += uSigCor * glo * 1.25 * uPulso * ros.a;
+  ros.rgb = rr;
+  // contato: o crânio faz sombra no cabelo onde encosta (testa, topo, têmporas). Calculada no mapeamento do
+  // próprio crânio girado, então o halo anda grudado na silhueta e o cabelo "senta" na cabeça.
+  float halo = textureLod(uRos, vec2(cx + hw * sw, ar.y + 0.008), 3.6).a;
+  halo = max(halo, 0.80 * textureLod(uRos, vec2(cx + hw * sw, ar.y + 0.026), 4.8).a);
+  cor.rgb *= 1.0 - 0.60 * smoothstep(0.0, 0.75, halo) * (1.0 - ros.a);
+  cor = ros + cor * (1.0 - ros.a);
+
+  // ---------- orelha da frente ----------
+  vec4 oF = orelha(ar, -sTras, S, Cc);
+  oF.rgb *= 1.0 + 0.25 * abs(S);
+  cor = oF + cor * (1.0 - oF.a);
+
+  saida = vec4(cor.rgb + uFundo * (1.0 - cor.a), 1.0);
+#if DBG == 1
+  saida = vec4(cab.a, fum.a, 0.0, 1.0);
+#elif DBG == 2
+  saida = vec4(oT.a, oF.a, ros.a, 1.0);
+#endif
+}`.replace('#version 300 es', '#version 300 es\n#define DBG ' + (Number(P.get('dbg')) || 0));
+
+function compila(tipo, src) {
+  const s = gl.createShader(tipo); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+let prog, U = {};
+function montaPrograma() {
+  prog = gl.createProgram();
+  gl.attachShader(prog, compila(gl.VERTEX_SHADER, VS));
+  gl.attachShader(prog, compila(gl.FRAGMENT_SHADER, FS));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+  const n = gl.getProgramParameter(prog, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) { const nome = gl.getActiveUniform(prog, i).name.replace(/\[0\]$/, ''); U[nome] = gl.getUniformLocation(prog, nome); }
+  gl.bindVertexArray(gl.createVertexArray());
+}
+function carregaImg(src) { return new Promise((ok, erro) => { const i = new Image(); i.onload = () => ok(i); i.onerror = erro; i.src = src; }); }
+function textura(unid, img, dados, semMip) {
+  const t = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unid); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !dados);
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, dados ? gl.NONE : gl.BROWSER_DEFAULT_WEBGL);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, img);
+  if (!semMip) gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, semMip ? gl.LINEAR : gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+}
+
+// ---------------- roteiro (graus; + = rosto vai para a direita da tela) ----------------
+// cada chave é um extremo (velocidade zero). Curva por trecho: 'l' = lenta nas pontas e rápida no meio (giro grande),
+// 's' = suave (assentar/segurar). Antecipação antes de cada giro, passada do ponto depois.
+const D = Math.PI / 180;
+function chaves() {
+  const m = MAX;
+  return [
+    [0.00, 0, 's'], [1.05, 0.6, 's'],
+    [1.34, 4.5, 's'],            // antecipação: recua para o outro lado
+    [2.00, -m - 4.5, 'l'],       // vira para a esquerda da tela e passa do ponto
+    [2.42, -m, 's'], [3.46, -m + 1.2, 's'],   // assenta e segura (deriva de leve, não congela)
+    [3.68, -m - 2.5, 's'],       // antecipação
+    [4.48, m + 4.5, 'l'],        // cruza a frente até a direita e passa do ponto (0,8 s = 24 quadros)
+    [4.90, m, 's'], [5.94, m - 1.2, 's'],
+    [6.16, m + 2.5, 's'],        // antecipação
+    [6.90, -4.0, 'l'],           // volta, passa da frente
+    [7.34, 1.2, 's'], [7.80, 0, 's'], [9.00, 0, 's'],
+  ];
+}
+let K = chaves();
+let DUR = K[K.length - 1][0];
+function curva(u, tipo) {
+  if (tipo === 'l') { // ease in/out de potência 2,3: sai e chega devagar sem ficar parado (a cúbica "trava" nas pontas)
+    const p = 2.3;
+    return u < 0.5 ? 0.5 * Math.pow(2 * u, p) : 1 - 0.5 * Math.pow(2 - 2 * u, p);
+  }
+  return u * u * (3 - 2 * u);
+}
+function roteiro(t) {
+  t = ((t % DUR) + DUR) % DUR;
+  for (let i = 0; i < K.length - 1; i++) {
+    const [t0, v0] = K[i], [t1, v1, tipo] = K[i + 1];
+    if (t <= t1) return (v0 + (v1 - v0) * curva((t - t0) / (t1 - t0), tipo)) * D;
+  }
+  return 0;
+}
+
+const COR = [0.32, 0.90, 1.00];
+const S = {};
+let manual = null;  // alvo de window.omniVira (rad) ou null = roteiro
+function zera() {
+  Object.assign(S, { t: 0, rolo: 0, ang: 0, angC: 0, angCv: 0, deslX: 0, deslY: 0, ventoX: 0, ventoY: 0,
+    yaw: 0, yawV: 0, yawC: 0, yawCv: 0, omega: 0, agito: 0, tRot: 0, mouse: S.mouse || null });
+  if (ANG_FIXO !== null) { S.yaw = S.yawC = ANG_FIXO; }
+}
+zera();
+
+window.addEventListener('mousemove', (ev) => {
+  if (GRAVAR) return;
+  const r = tela.getBoundingClientRect();
+  S.mouse = [(ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height];
+});
+document.addEventListener('mouseleave', () => { S.mouse = null; });
+
+function passo(dt) {
+  S.t += dt; S.tRot += dt;
+  const t = S.t;
+  const ant = S.yaw;
+  if (ANG_FIXO !== null) S.yaw = ANG_FIXO;
+  else {
+    let alvo = null;
+    if (manual !== null) alvo = manual;
+    else if (S.mouse && !GRAVAR) {
+      const mx = Math.max(-0.25, Math.min(1.25, S.mouse[0]));
+      alvo = Math.max(-1, Math.min(1, (mx - 0.5) * 2.2)) * MAX * D;
+    }
+    if (alvo !== null) {
+      // mola quase crítica: acelera, passa um tico do ponto e assenta
+      const ac = -70 * (S.yaw - alvo) - 14 * S.yawV;
+      S.yawV += ac * dt; S.yaw += S.yawV * dt;
+      S.tRot = 0;
+    } else { S.yaw = roteiro(S.tRot); S.yawV = 0; }
+  }
+  const om = (S.yaw - ant) / dt;
+  S.omega += (om - S.omega) * (1 - Math.exp(-dt * 12));
+  const ag = Math.min(1, Math.abs(S.omega) / 2.2);
+  S.agito += (ag - S.agito) * (1 - Math.exp(-dt * (ag > S.agito ? 8 : 1.6)));
+  S.rolo = (S.rolo + dt * 0.30 * (1 + 0.8 * S.agito)) % 2000;
+
+  // cabelo segue a guinada com mola (atrasa, passa do ponto e volta)
+  const acY = -38 * (S.yawC - S.yaw) - 5.2 * S.yawCv;
+  S.yawCv += acY * dt; S.yawC += S.yawCv * dt;
+  // sopro: a fumaça fica para trás do giro
+  S.ventoX += (-S.omega * 0.007 - S.ventoX) * (1 - Math.exp(-dt * 5));
+  S.ventoX = Math.max(-0.035, Math.min(0.035, S.ventoX));
+
+  // respiração + inclinação na direção do giro + mergulho no meio da virada (arco)
+  const osc = 0.020 * Math.sin(t * 0.52) + 0.009 * Math.sin(t * 1.31 + 1.0) + 0.004 * Math.sin(t * 2.7 + 2.0);
+  const k = 1 - Math.exp(-dt * 3.5);
+  const inclina = -0.008 * Math.sin(S.yaw) - 0.012 * Math.max(-1, Math.min(1, S.omega / 3));  // quase nada: giro limpo no eixo vertical
+  S.ang += (osc * 0.7 + inclina - S.ang) * k;
+  S.deslX += (0.022 * Math.sin(S.yaw) - S.deslX) * k;
+  const mergulho = 0.010 * Math.min(1, Math.abs(S.omega) / 2.0);
+  S.deslY += (0.0035 * Math.sin(t * 0.9) + mergulho - S.deslY) * (1 - Math.exp(-dt * 6));
+  const ac = -55 * (S.angC - S.ang) - 7.5 * S.angCv;
+  S.angCv += ac * dt; S.angC += S.angCv * dt;
+}
+
+function uniformes() {
+  const t = S.t;
+  gl.uniform1f(U.uT, t % 3600);
+  gl.uniform1f(U.uRolo, S.rolo);
+  gl.uniform1f(U.uAng, S.ang);
+  gl.uniform1f(U.uAngC, S.angC);
+  gl.uniform1f(U.uYaw, S.yaw);
+  gl.uniform1f(U.uYawC, S.yawC);
+  gl.uniform2f(U.uDesl, S.deslX, S.deslY);
+  gl.uniform2f(U.uVento, S.ventoX, S.ventoY);
+  gl.uniform1f(U.uResp, Math.sin(t * 0.9));
+  gl.uniform3fv(U.uSigCor, COR);
+  gl.uniform3fv(U.uCorRef, PERFIL.corReflexo);
+  gl.uniform1f(U.uPulso, 0.78 + 0.16 * Math.sin(t * 1.6) + 0.04 * Math.sin(t * 4.1));
+  gl.uniform1f(U.uTurb, 1.0 + 0.35 * S.agito);
+  gl.uniform1f(U.uEmite, 1.0 + 0.22 * S.agito);
+  gl.uniform3f(U.uTint, 1, 1, 1);
+  gl.uniform3fv(U.uFundo, FUNDO);
+}
+
+const medidas = [];
+function desenha() {
+  const t0 = performance.now();
+  gl.viewport(0, 0, tela.width, tela.height);
+  uniformes();
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  if (FINISH) gl.finish();
+  if (MEDIR) medidas.push(performance.now() - t0);
+}
+
+// gravador: tempo exato vindo de fora, passos fixos de 1/240 s (determinístico)
+window.omniRender = (t) => {
+  const SUB = 1 / 240;
+  if (t < S.t) zera();
+  while (S.t < t - 1e-9) passo(Math.min(SUB, t - S.t));
+  desenha();
+  return true;
+};
+// vira para um ângulo (graus, + = direita da tela, limitado a ±MAX) com mola; null volta ao roteiro
+window.omniVira = (graus) => {
+  if (graus === null || graus === undefined) { manual = null; return null; }
+  const g = Math.max(-MAX, Math.min(MAX, Number(graus)));
+  manual = g * D; return g;
+};
+window.omniDuracao = DUR;
+window.omniMax = MAX;
+window.omniMedidas = () => medidas.slice();
+
+(async () => {
+  try {
+    montaPrograma();
+    const [ic, ir, ia, io, ip, ib, iaro] = await Promise.all([carregaImg(IMG.cabelo), carregaImg(IMG.rosto), carregaImg(IMG.aux), carregaImg(IMG.orelhas), carregaImg(IMG.prof), carregaImg(IMG.brilho), carregaImg(IMG.aro)]);
+    textura(0, ic, false); textura(1, ir, false); textura(2, ia, true); textura(3, io, false); textura(4, ip, true, true); textura(5, ib, true); textura(6, iaro, true, true);
+    gl.uniform1i(U.uCab, 0); gl.uniform1i(U.uRos, 1); gl.uniform1i(U.uAux, 2); gl.uniform1i(U.uOre, 3); gl.uniform1i(U.uProf, 4); gl.uniform1i(U.uBri, 5); gl.uniform1i(U.uAro, 6);
+    gl.uniform3fv(U.uPerf, new Float32Array(PERFIL.cxhw.flat()));
+    gl.uniform1f(U.uPerfY0, PERFIL.y0); gl.uniform1f(U.uPerfY1, PERFIL.y1);
+    window.omniPronto = true;
+    if (GRAVAR) { window.omniRender(0); return; }
+    const laco = (dt) => { let resto = Math.min(0.1, dt); while (resto > 1e-6) { const d = Math.min(1 / 120, resto); passo(d); resto -= d; } desenha(); };
+    if (P.get('laco') === 'timer') {
+      let antT = performance.now();
+      setInterval(() => { const agora = performance.now(); laco((agora - antT) / 1000); antT = agora; }, 1000 / FPS);
+    } else {
+      let ant = performance.now(), acum = 0;
+      const passoQuadro = 1000 / FPS - 0.5;
+      const raf = (agora) => {
+        requestAnimationFrame(raf);
+        acum += agora - ant; ant = agora;
+        if (acum < passoQuadro) return;
+        const dt = acum / 1000; acum = 0;
+        laco(dt);
+      };
+      requestAnimationFrame(raf);
+    }
+  } catch (e) { falha(String(e && e.message || e)); console.error(e); }
+})();
+</script>
+</body>
+</html>

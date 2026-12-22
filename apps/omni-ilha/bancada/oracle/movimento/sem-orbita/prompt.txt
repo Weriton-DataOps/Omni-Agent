@@ -1,0 +1,1 @@
+﻿Edit this image: remove completely the thin glowing orbit lines and all the small glowing dots around the sphere. Keep the armored sphere exactly as it is: same pose, same lens direction, same panels, colors, lighting, size and position. Pure black background where the orbits were. No text.

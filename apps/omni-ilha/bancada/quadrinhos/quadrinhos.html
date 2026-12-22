@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Omni em quadrinhos</title>
+<style>
+  :root { --fundo: #050608; --tinta: #e8ecf2; --apagado: #7d8592; --fio: rgba(255,255,255,.07); }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--fundo); color: var(--tinta); font: 13px/1.4 "Segoe UI", system-ui, sans-serif; }
+  main { display: flex; gap: 28px; padding: 24px; align-items: flex-start; }
+  .principal { width: 600px; height: 652px; flex: none; perspective: 1500px; border-radius: 22px; background: #000; overflow: hidden; }
+  .cartao { width: 100%; height: 100%; transform-style: preserve-3d; will-change: transform; }
+  .lado { flex: 1; min-width: 0; }
+  h1 { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
+  p.nota { color: var(--apagado); margin: 0 0 14px; max-width: 720px; }
+  .botoes { display: flex; flex-wrap: wrap; gap: 6px; }
+  .botoes button { background: #14161a; color: var(--tinta); border: 1px solid var(--fio); border-radius: 999px; padding: 6px 12px; font: inherit; cursor: pointer; }
+  .botoes button.on { background: #1d3a5c; border-color: #2f6ea8; }
+  #grade, #mini { display: none; }
+  body.modo-grade main { display: block; padding: 16px 20px; }
+  body.modo-grade #palco, body.modo-grade .botoes { display: none; }
+  body.modo-grade #grade { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-top: 8px; }
+  body.modo-grade #mini { display: flex; gap: 10px; margin-top: 14px; align-items: flex-end; }
+  figure { margin: 0; }
+  .celula { aspect-ratio: 884 / 960; background: #000; border-radius: 14px; overflow: hidden; border: 1px solid var(--fio); }
+  .pequena { width: 64px; height: 70px; background: #000; border-radius: 8px; overflow: hidden; border: 1px solid var(--fio); }
+  figcaption { text-align: center; padding: 5px 0 0; color: var(--apagado); font-size: 12px; }
+  body.modo-grande main { padding: 0; }
+  body.modo-grande .lado { display: none; }
+  body.modo-grande .principal { width: 884px; height: 960px; border-radius: 0; }
+  .principal { position: relative; }
+  .rotulo { position: absolute; left: 0; right: 0; bottom: 22px; text-align: center; color: #cfeeff; font: 600 30px/1 "Segoe UI", system-ui, sans-serif; letter-spacing: .14em; text-transform: uppercase; text-shadow: 0 0 14px #2fb4ff, 0 2px 0 #000; }
+  .erro { position: fixed; left: 0; right: 0; bottom: 0; background: #5a1010; color: #fff; padding: 8px 12px; font: 12px monospace; }
+</style>
+</head>
+<body>
+<main>
+  <div id="palco"></div>
+  <div class="lado">
+    <h1 id="titulo">Omni em quadrinhos</h1>
+    <p class="nota" id="nota"></p>
+    <div class="botoes" id="botoes"></div>
+    <div id="grade"></div>
+    <div id="mini"></div>
+  </div>
+</main>
+<script src="cena.js"></script>
+</body>
+</html>

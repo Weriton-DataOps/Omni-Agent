@@ -1,0 +1,788 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Omni elementos</title>
+<style>
+  :root { --fundo: #141518; --texto: #8a93a6; }
+  html, body { margin: 0; height: 100%; background: var(--fundo); color: var(--texto); font: 12px system-ui, sans-serif; }
+  body { display: grid; place-items: center; overflow: hidden; }
+  #palco { position: relative; width: var(--tam, 400px); height: var(--tam, 400px); max-width: 100vw; max-height: 100vw; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #erro { position: absolute; inset: 0; display: none; place-items: center; text-align: center; padding: 16px; }
+</style>
+</head>
+<body>
+<div id="palco">
+  <canvas id="tela"></canvas>
+  <div id="erro"></div>
+</div>
+<script>
+'use strict';
+// Omni virando a cabeça, montado de ELEMENTOS do B2:
+//   rosto, orelhas e sigilo = geometria analítica (contorno de frente do b2-rosto, perfil das vistas-b), obsidiana com aro
+//   azul de espessura constante, reflexos recortados com a luz parada no mundo, sigilo vetorial emissivo colado na superfície
+//   cabelo = cards de chama recortados do próprio b2-cabelo (frente) e das vistas desenhadas (nuca e lados), ancorados em
+//   pontos 3D do couro, ordenados por profundidade a cada quadro, cada um com a ondulação e a fumaça do B2
+// Mesmo roteiro, mola e enquadramento das rodadas proj.
+// Parâmetros: ?tam=400 ?gravar (tempo de fora: window.omniRender(t)) ?ang=graus ?pit=graus ?max=90 ?fps=60
+//             ?medir&finish ?dbg=1 (cores por casca) | 2 (só cabeça) | 3 (só cabelo) ?fundo=141518 ?dpr ?enq=arte ?piso=0.30 ?casca=0 (cards planos)
+const P = new URLSearchParams(location.search);
+const TAM = Number(P.get('tam') || 400);
+const GRAVAR = P.has('gravar');
+const MEDIR = P.has('medir');
+const FINISH = P.has('finish');
+const FPS = Number(P.get('fps') || 60);
+const DPR = Number(P.get('dpr') || Math.min(window.devicePixelRatio || 1, 2));
+const ANG_FIXO = P.has('ang') ? Number(P.get('ang')) * Math.PI / 180 : null;
+const PIT_FIXO = P.has('pit') ? Number(P.get('pit')) * Math.PI / 180 : null;
+const MAX = Number(P.get('max') || 90);
+const DBG = Number(P.get('dbg')) || 0;
+const ARTE = P.get('enq') === 'arte';
+const FUNDO = ((h) => [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255))(/^[0-9a-f]{6}$/i.test(P.get('fundo') || '') ? P.get('fundo') : '141518');
+document.getElementById('palco').style.setProperty('--tam', TAM + 'px');
+
+const CABECA = __CABECA__;
+const CARDS = __CARDS__;
+const ATLAS = '__ATLAS__';
+const ATLAS_AUX = '__ATLASAUX__';
+const CASCA_MAPA = '__CASCA__';
+const SDF_MAPA = '__SDF__';   // 512x512 float16: elem-sdf.py   // 128x128 RGBA float: zF, zB, w (elem-casca.py)
+const MODO = P.get('casca') === '1' ? 1 : 0;   // 0 (padrão): planos em cruz; 1: experimento de casca curva
+const LAM = Number(P.has('lam') ? P.get('lam') : 0.35);   // 0 = planos no meio do volume (cruz), 1 = na casca de fora
+const SETOR = [Number(P.get('setf') || 60), Number(P.get('setl') || 30), Number(P.get('faixa') || 12)];   // meia-abertura F/B, L/R e faixa de costura (graus)   // 1: cada pixel do card vestido na casca 3D; 0: plano tangente
+const PISO = Number(P.get('piso') || CARDS.piso || 0.30);
+
+const tela = document.getElementById('tela');
+tela.width = Math.round(TAM * DPR); tela.height = Math.round(TAM * DPR);
+const gl = tela.getContext('webgl2', { alpha: false, antialias: true, depth: true, stencil: true, premultipliedAlpha: true, preserveDrawingBuffer: GRAVAR, powerPreference: 'low-power' });
+function falha(msg) { const e = document.getElementById('erro'); e.textContent = msg; e.style.display = 'grid'; e.className = 'erro'; }
+if (!gl) falha('WebGL2 indisponível');
+
+const COMUM = `
+uniform vec2 uOrig;
+uniform float uEsc;
+const vec2 PIV = vec2(0.5, 0.72);
+const float CX0 = 0.5045;
+const float YP = 0.628;
+uniform float uS, uC, uSp, uCp;   // seno/cosseno do yaw e do pitch
+uniform float uAng;               // inclinação 2D da cabeça (rolo)
+uniform vec2 uDesl;
+mat2 gira(float a){ float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
+vec3 paraTela(vec3 v){ float xs = v.x * uC + v.z * uS; float zz = -v.x * uS + v.z * uC; return vec3(xs, v.y * uCp - zz * uSp, v.y * uSp + zz * uCp); }
+vec3 ponto(vec3 p){ return paraTela(p - vec3(CX0, YP, 0.0)) + vec3(CX0, YP, 0.0); }
+vec4 clip(vec3 t){
+  vec2 a = PIV + gira(-uAng) * (t.xy + uDesl - PIV);
+  vec2 uv = (a - uOrig) / uEsc;
+  return vec4(2.0 * uv.x - 1.0, 1.0 - 2.0 * uv.y, -t.z * 0.8, 1.0);
+}
+vec3 direcao(vec3 v){ vec3 t = paraTela(v); return vec3(gira(-uAng) * t.xy, t.z); }
+`;
+const RUIDO = `
+vec3 permuta(vec3 x){ return mod(((x * 34.0) + 1.0) * x, 289.0); }
+float ruido(vec2 v){
+  const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
+  vec2 i = floor(v + dot(v, C.yy));
+  vec2 x0 = v - i + dot(i, C.xx);
+  vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+  vec4 x12 = x0.xyxy + C.xxzz;
+  x12.xy -= i1;
+  i = mod(i, 289.0);
+  vec3 p = permuta(permuta(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
+  vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+  m = m * m; m = m * m;
+  vec3 x = 2.0 * fract(p * C.www) - 1.0;
+  vec3 h = abs(x) - 0.5;
+  vec3 ox = floor(x + 0.5);
+  vec3 a0 = x - ox;
+  m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
+  vec3 g;
+  g.x = a0.x * x0.x + h.x * x0.y;
+  g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+  return 130.0 * dot(m, g);
+}
+vec2 curl(vec2 p){
+  const float e = 0.08;
+  float n = ruido(p);
+  float nx = ruido(p + vec2(e, 0.0));
+  float ny = ruido(p + vec2(0.0, e));
+  return vec2(ny - n, -(nx - n)) / e;
+}
+float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+`;
+
+// ---------------- cabeça: obsidiana ----------------
+const VS_CAB = `#version 300 es
+precision highp float;
+${COMUM}
+layout(location = 0) in vec3 aP;
+layout(location = 1) in vec3 aN;
+layout(location = 2) in vec4 aA;
+out vec3 vO;
+out vec3 vNo;
+out float vCo;
+out float vReg;
+out float vFora;
+out float vRo;
+void main(){
+  vO = aP; vNo = aN;
+  vRo = aA.z;
+  vCo = aA.x * 2.0 - 1.0;
+  vReg = aA.y;
+  vFora = aA.w;
+  gl_Position = clip(ponto(aP));
+}`;
+const FS_CAB = `#version 300 es
+precision highp float;
+${COMUM}
+in vec3 vO;
+in vec3 vNo;
+in float vCo;
+in float vReg;
+in float vFora;
+in float vRo;
+out vec4 saida;
+uniform float uHL[97];
+uniform vec2 uHLr;
+uniform float uPx;        // pixels de tela por pixel da arte
+uniform float uPulso;
+uniform vec3 uSigCor;
+uniform int uDbg;
+uniform int uMarca;
+uniform sampler2D uSdf;   // distância ao contorno do rosto (px da arte, + dentro), vista de frente
+float faixa(float v, float a, float b, float m){ return smoothstep(a - m, a + m, v) * (1.0 - smoothstep(b - m, b + m, v)); }
+float linhaCabelo(float x){
+  float f = clamp((x - uHLr.x) / (uHLr.y - uHLr.x), 0.0, 1.0) * 96.0;
+  int i = int(floor(f)); int j = min(i + 1, 96);
+  return mix(uHL[i], uHL[j], fract(f));
+}
+// ambiente parado no mundo (espaço de tela): janelas verticais recortadas + céu fraco
+float ambiente(vec3 R){
+  float e = 0.0;
+  e += 0.62 * faixa(R.x, -0.66, -0.47, 0.012) * faixa(R.y, -0.98, 0.05, 0.06);
+  e += 0.22 * faixa(R.x, -0.40, -0.35, 0.008) * faixa(R.y, -0.95, -0.05, 0.06);
+  e += 0.18 * faixa(R.x, 0.52, 0.62, 0.012) * faixa(R.y, -0.90, 0.10, 0.08);
+  e += 0.05 * smoothstep(0.1, -0.9, R.y);
+  return e;
+}
+float dSeg(vec2 p, vec2 a, vec2 b){ vec2 pa = p - a, ba = b - a; float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0); return length(pa - ba * h); }
+void main(){
+  vec2 ap = vO.xy * 1024.0;                       // posição na arte (px), a mesma de frente
+  bool rosto = vReg < 0.5 && vCo > -0.02 && vO.y > linhaCabelo(vO.x) - 0.002;
+  bool orelha = vReg > 0.5;
+  // faceta do terço de baixo: o V de vidro lapidado do B2
+  vec3 no = vNo;
+  float vy = 765.0 - 1.35 * abs(ap.x - 515.0);
+  float baixo = (rosto && vCo > 0.25) ? smoothstep(vy - 1.5, vy + 1.5, ap.y) : 0.0;
+  no = normalize(no + baixo * vec3(0.10 * sign(515.0 - ap.x), -0.16, 0.0));
+  vec3 N = normalize(direcao(no));
+  vec3 R = vec3(2.0 * N.z * N.x, 2.0 * N.z * N.y, 2.0 * N.z * N.z - 1.0);
+  // distância até a silhueta e até o contorno do rosto, em px da arte e com espessura constante na tela:
+  // valor / |gradiente na tela| (gradiente pelo comprimento, não por fwidth, que infla na diagonal e serrilha)
+  float dSil = max(N.z, 0.0) / max(length(vec2(dFdx(N.z), dFdy(N.z))), 1e-5) / uPx;
+  float dCos = abs(vCo) / max(length(vec2(dFdx(vCo), dFdy(vCo))), 1e-5) / uPx;
+  float sd = texture(uSdf, vO.xy).r;
+  float dOre = max(1.0 - vRo, 0.0) / max(length(vec2(dFdx(vRo), dFdy(vRo))), 1e-5) / uPx;   // até a borda da folha
+  // contorno do rosto: a distância é medida na arte de frente; para a tela, multiplica pelo encurtamento da superfície
+  // na direção do gradiente (tangente 3D pela normal suave), sem derivadas de tela
+  const float EP = 1.0 / 512.0;
+  vec2 gs = vec2(texture(uSdf, vO.xy + vec2(EP, 0.0)).r - texture(uSdf, vO.xy - vec2(EP, 0.0)).r,
+                 texture(uSdf, vO.xy + vec2(0.0, EP)).r - texture(uSdf, vO.xy - vec2(0.0, EP)).r);
+  float lgs = length(gs);
+  gs = lgs > 1e-4 ? gs / lgs : vec2(1.0, 0.0);   // no miolo o campo satura (60 px) e o gradiente zera
+  vec3 nobj = normalize(vNo);
+  vec3 t3 = vec3(gs, -(nobj.x * gs.x + nobj.y * gs.y) / max(nobj.z, 0.12));
+  float dRos = lgs > 1e-4 ? max(sd, 0.0) * length(paraTela(t3).xy) : 1e3;
+  vec3 tinta = vec3(0.008, 0.010, 0.018);
+  vec3 azul = vec3(0.22, 0.48, 0.96);
+  // luz parada no mundo: o aro mais aceso embaixo à esquerda (como no B2)
+  vec2 n2 = normalize(N.xy + 1e-5);
+  float lado = 0.55 + 0.45 * clamp(dot(n2, normalize(vec2(-0.75, 0.45))), -1.0, 1.0);
+  vec3 cor;
+  if (orelha) {
+    // orelha do B2: folha escura com concha mais funda, aro azul por fora e traço preto
+    vec3 base = vec3(0.050, 0.058, 0.078);
+    float d = min(dOre, dSil);
+    float l2 = clamp((lado - 0.30) / 0.70, 0.0, 1.0);
+    cor = base + vec3(0.40, 0.46, 0.58) * ambiente(R) * 0.6;
+    cor *= mix(0.45, 1.0, smoothstep(0.35, 0.75, vRo));
+    if (vFora < 0.5) cor *= 0.45;
+    cor = mix(cor, mix(vec3(0.24, 0.36, 0.60), vec3(0.42, 0.68, 0.95), l2), faixa(d, 3.0, 7.5, 0.5));
+    cor = mix(cor, tinta, 1.0 - smoothstep(2.5, 3.5, d));
+  } else if (rosto) {
+    vec3 base = vec3(0.028, 0.031, 0.040);
+    cor = base + vec3(0.50, 0.56, 0.66) * ambiente(R);
+    cor *= 1.0 - 0.25 * baixo * step(515.0, ap.x);
+    // aro medido no B2 (px da arte, de fora para dentro): traço preto 0-5, azul 5-10.5, vão escuro, faixa marinho
+    // 11-22; tudo mais aceso embaixo à esquerda (lado = luz parada no mundo)
+    float d = min(dSil, dRos);
+    float l2 = clamp((lado - 0.30) / 0.70, 0.0, 1.0);
+    cor += vec3(0.03, 0.05, 0.08) * smoothstep(0.55, 0.85, vO.y);
+    cor = mix(cor, mix(vec3(0.10, 0.12, 0.16), vec3(0.21, 0.29, 0.43), l2), faixa(d, 11.0, 22.0, 0.8));
+    cor = mix(cor, vec3(0.012, 0.016, 0.026), faixa(d, 10.0, 11.5, 0.5));
+    cor = mix(cor, mix(vec3(0.30, 0.44, 0.68), vec3(0.45, 0.73, 0.96), l2), faixa(d, 5.0, 10.3, 0.5));
+    cor = mix(cor, tinta, 1.0 - smoothstep(4.5, 5.5, d));
+    // sigilo vetorial: ponto, anel e traço (px da arte, colado na superfície)
+    float dp = length(ap - vec2(515.0, 473.0)) - 12.5;
+    float da = abs(length(ap - vec2(515.0, 576.0)) - 47.0) - 3.5;
+    float dt = dSeg(ap, vec2(514.5, 488.0), vec2(514.5, 669.0)) - 3.2;
+    float ds = min(dp, min(da, dt));
+    float aa = max(fwidth(ds), 0.5);
+    float nucleo = 1.0 - smoothstep(-aa, aa, ds);
+    float fora = max(ds, 0.0);
+    float glo = 0.55 * exp(-fora / 5.0) + 0.20 * exp(-fora / 16.0);
+    float inten = uPulso;
+    float frente = smoothstep(0.05, 0.25, vCo);
+    vec3 nuc = mix(uSigCor, vec3(1.0), 0.45) * clamp(0.45 + 0.65 * inten, 0.0, 1.6);
+    cor = mix(cor, nuc, nucleo * frente);
+    cor += uSigCor * glo * 1.1 * inten * frente * (1.0 - nucleo);
+  } else {
+    // lateral e nuca: obsidiana mais fosca; no alto, a sombra do cabelo
+    bool couro = vO.y < 0.70 || vCo > 0.0;
+    vec3 base = couro ? vec3(0.07, 0.10, 0.26) : vec3(0.024, 0.027, 0.036);
+    cor = base + (couro ? vec3(0.04, 0.06, 0.14) : vec3(0.30, 0.34, 0.42)) * ambiente(R);
+    float d = dSil;
+    if (!couro) {
+      cor = mix(cor, azul * (0.35 + 0.45 * lado), faixa(d, 3.5, 7.0, 0.6));
+      cor = mix(cor, tinta, 1.0 - smoothstep(3.0, 4.0, d));
+      cor = mix(cor, tinta, 1.0 - smoothstep(2.0, 3.0, dCos));
+    }
+  }
+  if (uDbg == 1 || uDbg == 5) cor = rosto ? vec3(0.1, 0.1, 0.12) : (orelha ? vec3(0.4, 0.1, 0.1) : vec3(0.1, 0.3, 0.1));
+  if (uMarca == 1 && (rosto || orelha)) discard;
+  saida = vec4(cor, 1.0);
+}`;
+const FS_SOLTA = `#version 300 es
+precision highp float;
+out vec4 saida;
+void main(){ gl_FragDepth = 1.0; saida = vec4(0.0); }`;
+
+// ---------------- cards de cabelo ----------------
+const VS_CARD = `#version 300 es
+precision highp float;
+${COMUM}
+layout(location = 0) in vec2 aQ;
+layout(location = 1) in vec3 iA;
+layout(location = 2) in vec2 iS;
+layout(location = 3) in vec4 iR;
+layout(location = 4) in vec4 iT;
+layout(location = 5) in vec3 iU;
+layout(location = 6) in float iK;
+layout(location = 7) in float iKw;
+uniform float uPiso;
+uniform sampler2D uCasca;
+uniform int uModo;
+out vec2 vSrc;
+flat out vec4 vR;
+flat out vec4 vT;
+flat out float vK;
+out float vFaceia;
+// a casca: superfície única do volume do cabelo. Cada pintura (F frente, B nuca, L/R perfis) é vestida nela
+// pela sua projeção de projeto, então na vista de projeto cai pixel a pixel sobre a arte e nas vistas do meio
+// as pinturas vizinhas se sobrepõem no mesmo lugar do volume, em vez de virarem duas massas lado a lado.
+vec3 casca(vec2 s){
+  if (iK < 0.5) return vec3(s, textureLod(uCasca, s, 0.0).r);
+  if (iK < 1.5) { float x = CX0 - (s.x - 510.0 / 1024.0); return vec3(x, s.y, textureLod(uCasca, vec2(x, s.y), 0.0).g); }
+  float z = iK < 2.5 ? s.x - 517.0 / 1024.0 : 517.0 / 1024.0 - s.x;
+  float w = textureLod(uCasca, vec2(z + 0.5, s.y), 0.0).b;
+  return vec3(iK < 2.5 ? CX0 - w : CX0 + w, s.y, z);
+}
+// dono de cada pedaço da casca: duas pinturas não pintam o mesmo lugar do volume. Setores fixos no objeto
+// (giram junto com a cabeça, nada depende da câmera): frente e nuca ficam com 120 graus cada, perfis com 60.
+// Labareda fora do volume (aleta no plano do meio) é sempre da pintura que a desenhou.
+uniform float uSetF, uSetL, uFaixa, uLam;
+float dono(vec3 P){
+  vec3 q = (P - vec3(CX0, 0.43, -0.02)) / vec3(0.33, 0.37, 0.235);
+  float th = degrees(atan(q.x, q.z));
+  float c = iK < 0.5 ? 0.0 : iK < 1.5 ? 180.0 : iK < 2.5 ? -90.0 : 90.0;
+  float hw = iK < 1.5 ? uSetF : uSetL;
+  float d = abs(mod(th - c + 540.0, 360.0) - 180.0);
+  float own = 1.0 - smoothstep(hw - uFaixa, hw + uFaixa, d);
+  float g = iK < 1.5 ? 1.0 - q.x * q.x - q.y * q.y : 1.0 - q.z * q.z - q.y * q.y;
+  return mix(1.0, own, smoothstep(-0.06, 0.0, g));
+}
+void main(){
+  vec2 src = mix(iR.xy, iR.zw, aQ);
+  vec2 off = src - iS;
+  if (uModo == 1) {
+    const float E = 0.004;
+    vec3 t = ponto(casca(src));
+    vec2 tx = ponto(casca(src + vec2(E, 0.0))).xy - t.xy;
+    vec2 ty = ponto(casca(src + vec2(0.0, E))).xy - t.xy;
+    // área na tela / área na arte: 1 na vista de projeto, < 0 quando a casca mostra o avesso (fica atrás do volume)
+    float det = (tx.x * ty.y - tx.y * ty.x) / (E * E);
+    vSrc = src; vR = iR; vT = iT; vK = iK;
+    vFaceia = smoothstep(0.12, 0.38, det) * dono(casca(src));
+    gl_Position = clip(t);
+    return;
+  }
+  // plano de verdade, preso na âncora: eixo horizontal tangente ao volume, eixo vertical para cima.
+  // Na vista de projeto da casca (F 0°, L +90°, B 180°, R -90°) o card cai pixel a pixel sobre a arte de origem.
+  // posição: puxada para o meio do volume (frente/nuca em z, perfis em x). Os planos de frente e de perfil se
+  // cruzam perto do eixo da cabeça, como cards em X: no meio do giro as duas pinturas caem no mesmo lugar.
+  // A profundidade de teste continua a da âncora na casca de fora.
+  vec3 A = iA;
+  if (iK < 1.5) A.z = mix(-0.02, iA.z, uLam); else A.x = mix(CX0, iA.x, uLam);
+  vec3 P = A + iU * (off.x / iKw) + vec3(0.0, off.y, 0.0);
+  vec3 t = ponto(P);
+  t.z = ponto(iA).z;   // profundidade de teste: a da âncora (o card não se enterra no crânio)
+  vSrc = src; vR = iR; vT = iT; vK = iK;
+  vFaceia = smoothstep(0.10, 0.32, abs(paraTela(vec3(-iU.z, 0.0, iU.x)).z));
+  gl_Position = clip(t);
+}`;
+const FS_CARD = `#version 300 es
+precision highp float;
+in vec2 vSrc;
+flat in vec4 vR;
+flat in vec4 vT;
+flat in float vK;
+in float vFaceia;
+out vec4 saida;
+uniform sampler2D uCol, uAux;
+uniform float uT, uRolo, uTurb, uResp, uMola, uEmissor;
+uniform vec2 uVento;
+uniform int uDbg;
+${RUIDO}
+vec2 noAtlas(vec2 p){ return vT.xy + (p - vR.xy) / (vR.zw - vR.xy) * (vT.zw - vT.xy); }
+float dentro(vec2 p){ vec2 q = (p - vR.xy) / (vR.zw - vR.xy); return step(0.0, q.x) * step(q.x, 1.0) * step(0.0, q.y) * step(q.y, 1.0); }
+void main(){
+  vec2 a = vSrc;
+  vec4 a0 = texture(uAux, noAtlas(a));
+  if (uEmissor > 0.5) {   // passada da fumaça: só quanto esta ponta emite
+    float e = a0.g * smoothstep(0.45, 0.90, a0.r);
+    if (vK > 0.5) e *= smoothstep(0.2, 0.8, texture(uCol, noAtlas(a)).a);   // vistas desenhadas: só onde há chama
+    saida = vec4(e, 0.0, 0.0, 1.0);
+    gl_FragDepth = gl_FragCoord.z;
+    return;
+  }
+  float r0 = a0.r;
+  float w = smoothstep(0.02, 0.85, r0);
+  float w2 = w * w;
+  vec2 ah = a;
+  ah.y += (ah.y - 0.42) * uResp * 0.035 * w;
+  ah.x += uMola * w;
+  vec2 sem = vK < 0.5 ? vec2(0.0) : vec2(vK * 1.73, vK * 2.31);   // a frente usa o campo exato do B2
+  float s = uRolo;
+  vec2 q = ah * vec2(1.8, 1.4) + sem;
+  vec2 c1 = curl(q + vec2(0.0, s * 0.50));
+  vec2 c2 = curl(q * 2.1 + vec2(s * 0.09, s * 1.05) + 7.3);
+  vec2 d = (c1 * 0.0125 + c2 * 0.0030 * uTurb) * w2 * (0.55 + 0.45 * w);
+  d.y += 0.004 * w2 * (0.5 + 0.5 * ruido(q * 0.7 + vec2(0.0, s * 0.3)));
+  d -= uVento * w2;
+  vec2 pc = ah + d;
+  float ok = dentro(pc);
+  vec4 cab = texture(uCol, noAtlas(pc)) * ok;
+  vec4 auxc = texture(uAux, noAtlas(pc));
+  float borda = 1.0 - smoothstep(0.30, 0.80, auxc.g);
+  float corte = smoothstep(0.55, 1.0, r0) * borda * (0.8 + 0.2 * uTurb);
+  vec2 ae = ah + sem * 0.1;
+  float e = (ruido(ae * vec2(5.0, 3.4) + vec2(0.0, s * 1.6) + c1 * 0.15) * 0.75
+           + ruido(ae * vec2(10.0, 7.0) + vec2(0.0, s * 2.6)) * 0.25) * 0.5 + 0.5;
+  float lim = corte * 0.80;
+  cab *= smoothstep(lim - 0.03, lim + 0.03, e);
+  // estrelinhas que piscam, presas à mecha (sobem devagar com ela)
+  vec2 ge = (ah + sem * 0.37 + vec2(0.0, s * 0.05)) * 13.0;
+  vec2 ce = floor(ge);
+  float hs = hash(ce);
+  vec2 pe = ce + 0.2 + 0.6 * vec2(hash(ce + 1.7), hash(ce + 4.1));
+  vec2 de = (ge - pe) * 13.0;
+  float pisca = smoothstep(0.55, 1.0, sin(uT * (1.2 + hs * 2.0) + hs * 40.0)) * step(0.6, hs);
+  float est = pisca * (exp(-abs(de.x) * 2.2 - abs(de.y) * 9.0) + exp(-abs(de.y) * 2.2 - abs(de.x) * 9.0));
+  cab.rgb += vec3(0.9, 0.95, 1.0) * est * cab.a * 0.9;
+  if (uDbg == 1) cab.rgb = mix(cab.rgb, cab.a * (vK < 0.5 ? vec3(1.0, 0.3, 0.3) : vK < 1.5 ? vec3(0.3, 1.0, 0.3) : vK < 2.5 ? vec3(0.3, 0.5, 1.0) : vec3(1.0, 1.0, 0.3)), 0.5);
+  // card de quina vira um risco: some só nessa faixa estreita, a casca vizinha (que está de frente) cobre
+  cab *= vFaceia;
+  if (cab.a < 0.002) discard;
+  // o pedaço que no B2 fica atrás do rosto vai para trás da cabeça: só aparece onde a cabeça não está
+  float sob = auxc.b;
+  gl_FragDepth = min(1.0, gl_FragCoord.z + 0.25 * step(0.5, sob));
+  saida = cab;
+}`;
+
+// ---------------- fundo + fumaça (tela inteira, atrás de tudo) ----------------
+const VS_TELA = `#version 300 es
+out vec2 vUv;
+void main(){
+  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  vUv = vec2(p.x, 1.0 - p.y);
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+const FS_FUMO = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 saida;
+uniform sampler2D uEmi;
+uniform vec2 uOrig;
+uniform float uEsc;
+uniform float uT, uRolo, uTurb;
+uniform vec2 uVento;
+uniform vec3 uFundo;
+uniform int uDbg;
+${RUIDO}
+vec2 tela(vec2 a){ vec2 uv = (a - uOrig) / uEsc; return vec2(uv.x, 1.0 - uv.y); }
+void main(){
+  vec2 a = uOrig + vUv * uEsc;
+  float s = uRolo;
+  vec2 q = a * vec2(1.8, 1.4);
+  vec2 c1 = curl(q + vec2(0.0, s * 0.50));
+  vec2 c2 = curl(q * 2.1 + vec2(s * 0.09, s * 1.05) + 7.3);
+  vec2 d = c1 * 0.0125 + c2 * 0.0030 * uTurb;
+  float em = 0.0;
+  for (int i = 1; i <= 4; i++) {
+    float fi = float(i);
+    vec2 o = vec2(0.0, 0.028 * fi) + c1 * 0.010 * fi - uVento * 0.6 * fi;
+    em += texture(uEmi, tela(a + d * 1.4 + o)).r * (1.10 - 0.24 * fi);
+  }
+  vec4 fum = vec4(0.0);
+  if (em > 0.01) {
+    float n = (ruido(a * vec2(3.6, 2.5) + vec2(0.0, s * 1.5) + c1 * 0.35 + 3.1) * 0.72
+             + ruido(a * vec2(7.5, 5.2) + vec2(s * 0.2, s * 2.4) + 9.7) * 0.28) * 0.5 + 0.5;
+    float dens = min(em, 1.15) * n * 1.25;
+    dens *= smoothstep(-0.18, -0.02, a.y);
+    float t1 = smoothstep(0.36, 0.39, dens);
+    float t2 = smoothstep(0.60, 0.63, dens);
+    float t3 = smoothstep(0.90, 0.93, dens);
+    vec3 col = mix(vec3(0.20, 0.31, 0.66), vec3(0.40, 0.56, 0.86), t2);
+    col = mix(col, vec3(0.84, 0.90, 0.97), t3);
+    float al = t1 * mix(0.55, 0.95, t2);
+    fum = vec4(col * al, al);
+    vec2 ge = (a + vec2(0.0, s * 0.05)) * 13.0;
+    vec2 ce = floor(ge);
+    float hs = hash(ce);
+    vec2 pe = ce + 0.2 + 0.6 * vec2(hash(ce + 1.7), hash(ce + 4.1));
+    vec2 de = (ge - pe) * 13.0;
+    float pisca = smoothstep(0.55, 1.0, sin(uT * (1.2 + hs * 2.0) + hs * 40.0)) * step(0.6, hs);
+    float est = pisca * (exp(-abs(de.x) * 2.2 - abs(de.y) * 9.0) + exp(-abs(de.y) * 2.2 - abs(de.x) * 9.0));
+    fum.rgb += vec3(0.9, 0.95, 1.0) * est * fum.a * 0.9;
+  }
+  saida = vec4(fum.rgb + uFundo * (1.0 - fum.a), 1.0);
+  if (uDbg == 4) saida = vec4(texture(uEmi, vUv * vec2(1.0, -1.0) + vec2(0.0, 1.0)).rrr, 1.0);
+}`;
+
+function compila(tipo, src) {
+  const s = gl.createShader(tipo); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+function montaPrograma(vs, fs) {
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compila(gl.VERTEX_SHADER, vs));
+  gl.attachShader(prog, compila(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  const U = {};
+  const n = gl.getProgramParameter(prog, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) { const nome = gl.getActiveUniform(prog, i).name.replace(/\[0\]$/, ''); U[nome] = gl.getUniformLocation(prog, nome); }
+  return { prog, U };
+}
+function carregaImg(src) { return new Promise((ok, erro) => { const i = new Image(); i.onload = () => ok(i); i.onerror = erro; i.src = src; }); }
+function textura(unid, img, dados) {
+  const t = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unid); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !dados);
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, dados ? gl.NONE : gl.BROWSER_DEFAULT_WEBGL);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, img);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+}
+function b64(s, Tipo) { const bin = atob(s); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Tipo(u.buffer); }
+
+// ---------------- geometria ----------------
+let vaoCab, nIdx, vaoCard, bufInst, vaoVazio, nGrade;
+const NI = 20;   // floats por instância
+const inst = new Float32Array(CARDS.cards.length * NI);
+const CASCA = { F: 0, B: 1, L: 2, R: 3 };
+function malhas() {
+  vaoCab = gl.createVertexArray(); gl.bindVertexArray(vaoCab);
+  const pos = b64(CABECA.pos, Float32Array), nor = b64(CABECA.nor, Int16Array), att = b64(CABECA.att, Uint8Array), idx = b64(CABECA.idx, Uint16Array);
+  const bp = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bp); gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+  const bn = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bn); gl.bufferData(gl.ARRAY_BUFFER, nor, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.SHORT, true, 0, 0);
+  const ba = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, ba); gl.bufferData(gl.ARRAY_BUFFER, att, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+  const bi = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, bi); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+  nIdx = idx.length;
+
+  vaoCard = gl.createVertexArray(); gl.bindVertexArray(vaoCard);
+  const G = 16, vq = [], iq = [];
+  for (let j = 0; j <= G; j++) for (let i = 0; i <= G; i++) vq.push(i / G, j / G);
+  for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) { const a = j * (G + 1) + i; iq.push(a, a + 1, a + G + 1, a + 1, a + G + 2, a + G + 1); }
+  const bq = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bq);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vq), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  const bqi = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, bqi);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(iq), gl.STATIC_DRAW);
+  nGrade = iq.length;
+  bufInst = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bufInst); gl.bufferData(gl.ARRAY_BUFFER, inst.byteLength, gl.DYNAMIC_DRAW);
+  const campos = [[1, 3, 0], [2, 2, 3], [3, 4, 5], [4, 4, 9], [5, 3, 13], [6, 1, 16], [7, 1, 17]];
+  for (const [loc, n, o] of campos) {
+    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, n, gl.FLOAT, false, NI * 4, o * 4); gl.vertexAttribDivisor(loc, 1);
+  }
+  vaoVazio = gl.createVertexArray();
+}
+// ordena de trás para a frente: profundidade da âncora + quem está de frente para a câmera fica por cima
+function ordena() {
+  const sy = Math.sin(S.yaw), cy = Math.cos(S.yaw), sp = Math.sin(S.pit), cp = Math.cos(S.pit);
+  const chave = CARDS.cards.map((c, i) => {
+    const x = c.a[0] - 0.5045, y = c.a[1] - 0.628, z = c.a[2];
+    const zz = -x * sy + z * cy;
+    const prof = y * sp + zz * cp;
+    const nz = (-c.n[0] * sy + c.n[2] * cy) * cp + c.n[1] * sp;
+    return [prof + 0.30 * nz, i];
+  });
+  chave.sort((p, q) => p[0] - q[0]);
+  chave.forEach(([, i], j) => {
+    const c = CARDS.cards[i], o = j * NI;
+    inst.set(c.a, o); inst.set(c.s, o + 3); inst.set(c.r, o + 5); inst.set(c.t, o + 9); inst.set(c.u, o + 13);
+    inst[o + 16] = CASCA[c.c]; inst[o + 17] = c.k;
+  });
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufInst); gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+}
+
+let fboEmi, texEmi, EW, EH;
+function quadroEmissor() {
+  EW = Math.max(64, Math.round(tela.width / 2)); EH = Math.max(64, Math.round(tela.height / 2));
+  texEmi = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, texEmi);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, EW, EH);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  fboEmi = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fboEmi);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texEmi, 0);
+  const st = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  if (st !== gl.FRAMEBUFFER_COMPLETE) throw new Error('quadro do emissor incompleto: ' + st);
+}
+
+// ---------------- roteiro (graus; yaw + = rosto vai para a direita da tela; pitch + = olha para cima) ----------------
+const D = Math.PI / 180;
+const K = [[0.0, 0, 0], [0.8, 0, 0], [12.8, 360, 0], [13.6, 360, 0],
+  [15.2, 360, 25], [15.8, 360, 25], [17.4, 360, 0], [18.0, 360, 0], [19.6, 360, -25], [20.2, 360, -25], [21.8, 360, 0], [22.4, 360, 0],
+  [24.0, 400, 0], [24.4, 400, 0], [26.0, 400, 25], [26.4, 400, 25], [28.0, 400, -25], [28.4, 400, -25], [29.8, 360, 0], [30.4, 360, 0]];
+const DUR = K[K.length - 1][0];
+const MOLA = [55, 7.5];
+function curva(u) { return u * u * (3 - 2 * u); }
+function roteiro(t) {
+  const volta = Math.floor(t / DUR);
+  t -= volta * DUR;
+  for (let i = 0; i < K.length - 1; i++) {
+    const [t0, y0, p0] = K[i], [t1, y1, p1] = K[i + 1];
+    if (t <= t1) { const c = curva((t - t0) / (t1 - t0)); return [(y0 + (y1 - y0) * c + 360 * volta) * D, (p0 + (p1 - p0) * c) * D]; }
+  }
+  return [(K[K.length - 1][1] + 360 * volta) * D, 0];
+}
+
+const COR = [0.32, 0.90, 1.00];
+const S = {};
+let manual = null;
+function zera() {
+  Object.assign(S, { t: 0, rolo: 0, ang: 0, deslX: 0, deslY: 0, ventoX: 0, ventoY: 0,
+    yaw: roteiro(0)[0], yawV: 0, pit: 0, pitV: 0, yawC: 0, yawCv: 0, omega: 0, agito: 0, tRot: 0, mouse: S.mouse || null });
+  if (ANG_FIXO !== null) S.yaw = ANG_FIXO;
+  if (PIT_FIXO !== null) S.pit = PIT_FIXO;
+  S.yawC = S.yaw;
+  S.deslX = 0.022 * Math.sin(S.yaw);
+}
+zera();
+
+window.addEventListener('mousemove', (ev) => {
+  if (GRAVAR) return;
+  const r = tela.getBoundingClientRect();
+  S.mouse = [(ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height];
+});
+document.addEventListener('mouseleave', () => { S.mouse = null; });
+
+function passo(dt) {
+  S.t += dt; S.tRot += dt;
+  const t = S.t;
+  const ant = S.yaw;
+  let [alvo, alvoP] = roteiro(S.tRot);
+  if (manual !== null) { alvo = manual; alvoP = 0; S.tRot = 0; }
+  else if (S.mouse && !GRAVAR) {
+    const mx = Math.max(-0.25, Math.min(1.25, S.mouse[0])), my = Math.max(-0.25, Math.min(1.25, S.mouse[1]));
+    alvo = Math.max(-1, Math.min(1, (mx - 0.5) * 2.2)) * MAX * D;
+    alvoP = -Math.max(-1, Math.min(1, (my - 0.5) * 2.2)) * 25 * D;
+    S.tRot = 0;
+  }
+  if (ANG_FIXO !== null) S.yaw = ANG_FIXO;
+  else { S.yawV += (-MOLA[0] * (S.yaw - alvo) - MOLA[1] * S.yawV) * dt; S.yaw += S.yawV * dt; }
+  if (PIT_FIXO !== null) S.pit = PIT_FIXO;
+  else { S.pitV += (-MOLA[0] * (S.pit - alvoP) - MOLA[1] * S.pitV) * dt; S.pit += S.pitV * dt; }
+  // o cabelo segue o giro com mola (as pontas atrasam e passam do ponto)
+  const acY = -38 * (S.yawC - S.yaw) - 5.2 * S.yawCv;
+  S.yawCv += acY * dt; S.yawC += S.yawCv * dt;
+  const om = (S.yaw - ant) / dt;
+  S.omega += (om - S.omega) * (1 - Math.exp(-dt * 12));
+  const ag = Math.min(1, Math.abs(S.omega) / 2.2);
+  S.agito += (ag - S.agito) * (1 - Math.exp(-dt * (ag > S.agito ? 8 : 1.6)));
+  S.rolo = (S.rolo + dt * 0.30 * (1 + 0.8 * S.agito)) % 2000;
+  S.ventoX += (-S.omega * 0.007 - S.ventoX) * (1 - Math.exp(-dt * 5));
+  S.ventoX = Math.max(-0.035, Math.min(0.035, S.ventoX));
+  const osc = 0.020 * Math.sin(t * 0.52) + 0.009 * Math.sin(t * 1.31 + 1.0) + 0.004 * Math.sin(t * 2.7 + 2.0);
+  const k = 1 - Math.exp(-dt * 3.5);
+  const inclina = -0.008 * Math.sin(S.yaw) - 0.012 * Math.max(-1, Math.min(1, S.omega / 3));
+  S.ang += (osc * 0.7 + inclina - S.ang) * k;
+  S.deslX += (0.022 * Math.sin(S.yaw) - S.deslX) * k;
+  const mergulho = 0.010 * Math.min(1, Math.abs(S.omega) / 2.0);
+  S.deslY += (0.0035 * Math.sin(t * 0.9) + mergulho - S.deslY) * (1 - Math.exp(-dt * 6));
+}
+
+const ENQ = ARTE ? [0, 0, 1] : [-0.10, -0.19, 1.20];
+function comuns(U) {
+  gl.uniform2f(U.uOrig, ENQ[0], ENQ[1]);
+  gl.uniform1f(U.uEsc, ENQ[2]);
+  gl.uniform1f(U.uS, Math.sin(S.yaw)); gl.uniform1f(U.uC, Math.cos(S.yaw));
+  gl.uniform1f(U.uSp, Math.sin(S.pit)); gl.uniform1f(U.uCp, Math.cos(S.pit));
+  gl.uniform1f(U.uAng, ARTE ? 0 : S.ang);
+  gl.uniform2f(U.uDesl, ARTE ? 0 : S.deslX, ARTE ? 0 : S.deslY);
+}
+function tempo(U) {
+  gl.uniform1f(U.uT, S.t % 3600);
+  gl.uniform1f(U.uRolo, S.rolo);
+  gl.uniform1f(U.uTurb, 1.0 + 0.35 * S.agito);
+  gl.uniform2f(U.uVento, S.ventoX, S.ventoY);
+}
+
+let pCab, pCard, pFumo, pSolta, texCol, texAux;
+const medidas = [];
+const PIXEL = new Uint8Array(4);
+function cards(emissor) {
+  gl.useProgram(pCard.prog);
+  comuns(pCard.U); tempo(pCard.U);
+  gl.uniform1f(pCard.U.uResp, Math.sin(S.t * 0.9));
+  gl.uniform1f(pCard.U.uMola, ARTE ? 0 : (S.yaw - S.yawC) * 0.045);
+  gl.uniform1f(pCard.U.uEmissor, emissor ? 1 : 0);
+  gl.uniform1f(pCard.U.uPiso, PISO);
+  gl.bindVertexArray(vaoCard);
+  gl.drawElementsInstanced(gl.TRIANGLES, nGrade, gl.UNSIGNED_SHORT, 0, CARDS.cards.length);
+}
+function desenha() {
+  const t0 = performance.now();
+  ordena();
+  // 1) emissor da fumaça (meia resolução, MAX)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fboEmi);
+  gl.viewport(0, 0, EW, EH);
+  gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.disable(gl.DEPTH_TEST);
+  gl.enable(gl.BLEND); gl.blendEquation(gl.MAX); gl.blendFunc(gl.ONE, gl.ONE);
+  if (DBG !== 2 && DBG !== 5) cards(true);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, tela.width, tela.height);
+  // 2) fundo + fumaça
+  gl.disable(gl.BLEND);
+  gl.useProgram(pFumo.prog);
+  gl.uniform2f(pFumo.U.uOrig, ENQ[0], ENQ[1]); gl.uniform1f(pFumo.U.uEsc, ENQ[2]);
+  tempo(pFumo.U);
+  gl.bindVertexArray(vaoVazio);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  // 3) cabeça
+  gl.clear(gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS); gl.depthMask(true);
+  if (DBG !== 3 && DBG !== 4) {
+    gl.useProgram(pCab.prog);
+    comuns(pCab.U);
+    gl.uniform1f(pCab.U.uPulso, 0.78 + 0.16 * Math.sin(S.t * 1.6) + 0.04 * Math.sin(S.t * 4.1));
+    gl.bindVertexArray(vaoCab);
+    gl.uniform1i(pCab.U.uMarca, 0);
+    gl.drawElements(gl.TRIANGLES, nIdx, gl.UNSIGNED_SHORT, 0);
+    // o crânio não esconde cabelo (o cabelo é casca por fora dele): marca no stencil onde a superfície visível é
+    // crânio/nuca e solta a profundidade ali; rosto e orelhas continuam tapando o que passa atrás deles
+    gl.enable(gl.STENCIL_TEST);
+    gl.stencilFunc(gl.ALWAYS, 1, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
+    gl.colorMask(false, false, false, false); gl.depthMask(false); gl.depthFunc(gl.LEQUAL);
+    gl.uniform1i(pCab.U.uMarca, 1);
+    gl.drawElements(gl.TRIANGLES, nIdx, gl.UNSIGNED_SHORT, 0);
+    gl.stencilFunc(gl.EQUAL, 1, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+    gl.depthFunc(gl.ALWAYS); gl.depthMask(true);
+    gl.useProgram(pSolta.prog);
+    gl.bindVertexArray(vaoVazio);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.colorMask(true, true, true, true);
+    gl.disable(gl.STENCIL_TEST);
+  }
+  // 4) cabelo, de trás para a frente, testando contra a cabeça sem escrever profundidade
+  if (DBG !== 2 && DBG !== 4 && DBG !== 5) {
+    gl.depthMask(false); gl.depthFunc(gl.LEQUAL);
+    gl.enable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    cards(false);
+    gl.disable(gl.BLEND); gl.depthMask(true);
+  }
+  if (FINISH) gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, PIXEL);
+  if (MEDIR) medidas.push(performance.now() - t0);
+}
+
+window.omniRender = (t) => {
+  const SUB = 1 / 240;
+  if (t < S.t) zera();
+  while (S.t < t - 1e-9) passo(Math.min(SUB, t - S.t));
+  desenha();
+  return true;
+};
+window.omniVira = (graus) => {
+  if (graus === null || graus === undefined) { manual = null; return null; }
+  const g = Math.max(-MAX, Math.min(MAX, Number(graus)));
+  manual = g * D; return g;
+};
+window.omniDuracao = DUR;
+window.omniMax = MAX;
+window.omniMedidas = () => medidas.slice();
+
+(async () => {
+  try {
+    pCab = montaPrograma(VS_CAB, FS_CAB);
+    pCard = montaPrograma(VS_CARD, FS_CARD);
+    pFumo = montaPrograma(VS_TELA, FS_FUMO);
+    pSolta = montaPrograma(VS_TELA, FS_SOLTA);
+    const [ic, ia] = await Promise.all([ATLAS, ATLAS_AUX].map(carregaImg));
+    texCol = textura(0, ic, false); texAux = textura(1, ia, true);
+    const ts = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, ts);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, 512, 512, 0, gl.RED, gl.HALF_FLOAT, b64(SDF_MAPA, Uint16Array));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const tc = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, tc);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 128, 128, 0, gl.RGBA, gl.FLOAT, b64(CASCA_MAPA, Float32Array));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    malhas();
+    quadroEmissor();
+    gl.useProgram(pCab.prog);
+    gl.uniform1fv(pCab.U.uHL, new Float32Array(CABECA.hl));
+    gl.uniform2f(pCab.U.uHLr, CABECA.hl0, CABECA.hl1);
+    gl.uniform1f(pCab.U.uPx, tela.width / (1024 * ENQ[2]));
+    gl.uniform3fv(pCab.U.uSigCor, COR);
+    gl.uniform1i(pCab.U.uDbg, DBG);
+    gl.uniform1i(pCab.U.uSdf, 6);
+    gl.useProgram(pCard.prog);
+    gl.uniform1i(pCard.U.uCol, 0); gl.uniform1i(pCard.U.uAux, 1); gl.uniform1i(pCard.U.uCasca, 5); gl.uniform1i(pCard.U.uModo, MODO);
+    gl.uniform1f(pCard.U.uSetF, SETOR[0]); gl.uniform1f(pCard.U.uSetL, SETOR[1]); gl.uniform1f(pCard.U.uFaixa, SETOR[2]); gl.uniform1f(pCard.U.uLam, LAM);
+    gl.uniform1i(pCard.U.uDbg, DBG);
+    gl.useProgram(pFumo.prog);
+    gl.uniform1i(pFumo.U.uEmi, 4); gl.uniform1i(pFumo.U.uDbg, DBG);
+    gl.uniform3fv(pFumo.U.uFundo, FUNDO);
+    window.omniPronto = true;
+    if (GRAVAR) { window.omniRender(0); return; }
+    const laco = (dt) => { let resto = Math.min(0.1, dt); while (resto > 1e-6) { const d = Math.min(1 / 120, resto); passo(d); resto -= d; } desenha(); };
+    let ant = performance.now(), acum = 0;
+    const passoQuadro = 1000 / FPS - 0.5;
+    const raf = (agora) => {
+      requestAnimationFrame(raf);
+      acum += agora - ant; ant = agora;
+      if (acum < passoQuadro) return;
+      const dt = acum / 1000; acum = 0;
+      laco(dt);
+    };
+    requestAnimationFrame(raf);
+  } catch (e) { falha(String(e && e.message || e)); console.error(e); }
+})();
+</script>
+</body>
+</html>

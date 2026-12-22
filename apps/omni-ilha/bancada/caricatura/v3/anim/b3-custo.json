@@ -1,0 +1,36 @@
+{
+  "peca": "b3.html (B3 bold ink comic, canvas 2D procedural)",
+  "ponta": "meio",
+  "maquina": {
+    "gpu": "NVIDIA GeForce GTX 1650",
+    "cpu": "Intel(R) Core(TM) i5-10500H CPU @ 2.50GHz",
+    "nucleosLogicos": 12,
+    "electron": "33.4.11"
+  },
+  "condicao": "janela Electron escondida 400x400 (show:false, backgroundThrottling:false), 20 s, alvo 60 fps, mouse sintético em oito e os 4 estados (5 s cada)",
+  "desenho": {
+    "quadros": 1213,
+    "fpsReal": 60.6,
+    "loop": "intervalo",
+    "msMedio": 0.764,
+    "msP95": 1.2,
+    "msMax": 4.2,
+    "heapMB": 9.5
+  },
+  "processoRender": {
+    "percentCPUUsage_bruto_medio": 0.55,
+    "percentCPUUsage_bruto_max": 0.7,
+    "leitura": "No Windows o percentCPUUsage do Electron sai normalizado pela máquina toda (12 núcleos), não por 1 núcleo: 0,55% da máquina ≈ 6,6% de um núcleo. Confere com a conta independente: 0,764 ms × 60 quadros/s = 46 ms de JS por segundo ≈ 4,6% de um núcleo só no desenho, mais o resto do render.",
+    "cpuPctMedio_maquinaToda": 0.55,
+    "cpuPctMedio_1nucleo_estimado": 6.6,
+    "memoriaMB_workingSet": 93.36,
+    "memoriaMB_privada": 34.57
+  },
+  "processoGPU": {
+    "percentCPUUsage_bruto_medio": 0.98,
+    "memoriaMB_workingSet": 128.66,
+    "nota": "processo GPU do Chromium é compartilhado; aqui só esta janela usa"
+  },
+  "amostras": 21,
+  "erros": []
+}

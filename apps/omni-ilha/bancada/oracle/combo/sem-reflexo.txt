@@ -1,0 +1,1 @@
+﻿Edit this image: remove completely the mirror reflection of the sphere below it, leaving pure black background under the sphere. Keep the sphere itself exactly as it is: same pose, same lens, panels, colors, lighting, size and position. No floor, no shadow, no text.

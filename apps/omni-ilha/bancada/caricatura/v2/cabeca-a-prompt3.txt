@@ -1,0 +1,15 @@
+Refine the FIRST reference image (simple vector mascot head with smoke hair and pointed ears). Keep its flat clean vector style, its hair colors and big smoke volutes, its high pointed ears, its star sparkles, its neon cyan sigil, its plain dark charcoal background (#141518) and the smoke wisp under the chin. The SECOND reference shows the smooth, clean face surface wanted. Fix the face:
+
+FACE: one clean, smooth, perfectly symmetrical face shape: a slim elongated oval, like a narrow almond or an elegant elongated egg pointing down. Width about 60% of its height. Smooth continuous outline: gently narrow temples, soft cheekbones at the widest point, then smooth straight lines tapering to a refined pointed chin. NO bumps, NO lumps, NO jaw notches, NO shield shape, NO heart-shaped notch at the top. The face must read clearly as a face of a slender, serious, adult being. More face visible than in the first reference: the face is the main shape, the hair frames it.
+
+HAIRLINE: the smoke hair covers the top of the skull and meets the forehead along a soft smooth rounded arch (very slight centered widow's peak at most). Hair rises above and flows out to both sides in 4-6 big soft rounded volutes, blue to icy blue-white, 5-8 small white sparkles. Simple shapes, no strands, no particle noise.
+
+EARS: long sharp pointed elf ears on both sides, at mid-face height, tips sweeping up and outward, black obsidian with a thin cyan rim line. Symmetrical.
+
+SURFACE: polished black obsidian, deep navy-black, 2-3 tones, one crisp glossy highlight on the upper left of the forehead and a soft cheekbone plane on each side, thin cyan rim light around the outline. NO eyes, NO mouth, NO nose.
+
+SIGIL: centered on the upper forehead, neon cyan: thin ring, one vertical line through it extending a bit below the ring, small dot at the top of the line.
+
+Only the head: no body, no shoulders, no collar. Front view, centered, head and hair fill about 75% of the frame. Must read at 64x64 px.
+
+AVOID: chibi, kawaii, cute, big eyes, round chubby cheeks, wide head, helmet, alien grey, mask, shield, beak, painterly realism, galaxy texture in the face, clothing, text, watermark.

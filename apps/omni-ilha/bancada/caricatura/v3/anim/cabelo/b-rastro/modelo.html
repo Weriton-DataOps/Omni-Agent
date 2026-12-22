@@ -1,0 +1,563 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Omni B2 rastro</title>
+<style>
+  :root { --fundo: #141518; --texto: #8a93a6; }
+  html, body { margin: 0; height: 100%; background: var(--fundo); color: var(--texto); font: 12px system-ui, sans-serif; }
+  body { display: grid; place-items: center; overflow: hidden; }
+  #palco { position: relative; width: var(--tam, 400px); height: var(--tam, 400px); }
+  canvas { display: block; width: 100%; height: 100%; }
+  #cursor { position: absolute; left: 0; top: 0; width: 14px; height: 20px; pointer-events: none; display: none; }
+  #erro { position: absolute; inset: 0; display: none; place-items: center; text-align: center; padding: 16px; }
+</style>
+</head>
+<body>
+<div id="palco">
+  <canvas id="tela"></canvas>
+  <svg id="cursor" viewBox="0 0 14 20"><path d="M1 1 L1 16 L5 12 L8 19 L10.5 18 L7.5 11 L13 11 Z" fill="#e8eef8" stroke="#141518" stroke-width="1.2"/></svg>
+  <div id="erro"></div>
+</div>
+<script>
+'use strict';
+// Omni B2 com rastro de fumaça por realimentação (ping-pong).
+// Dois passes por quadro: (1) simulação: lê o buffer anterior, advecta por um campo curl que sobe,
+// decai e recebe o que as pontas do cabelo emitem; (2) composição: fumaça quantizada em degraus cel
+// < cabelo pintado (balanço leve) < rosto rígido.
+// Parâmetros: ?estado=normal|pensando|falando|erro  ?tam=400  ?fps=60|30  ?gravar  ?medir  ?finish  ?laco=timer
+const P = new URLSearchParams(location.search);
+const TAM = Number(P.get('tam') || 400);
+const GRAVAR = P.has('gravar');
+const MEDIR = P.has('medir');
+const FINISH = P.has('finish');
+const FPS = Number(P.get('fps') || 60);
+const DPR = Number(P.get('dpr') || Math.min(window.devicePixelRatio || 1, 2));
+document.getElementById('palco').style.setProperty('--tam', TAM + 'px');
+
+const IMG = { cabelo: '__CABELO__', rosto: '__ROSTO__', aux: '__AUX__' };
+
+const tela = document.getElementById('tela');
+tela.width = Math.round(TAM * DPR); tela.height = Math.round(TAM * DPR);
+const SIM = Math.min(512, tela.width);   // lado do buffer de fumaça (no máximo 512)
+const gl = tela.getContext('webgl2', { alpha: false, antialias: false, premultipliedAlpha: true, preserveDrawingBuffer: GRAVAR, powerPreference: 'low-power' });
+function falha(msg) { const e = document.getElementById('erro'); e.textContent = msg; e.style.display = 'grid'; e.className = 'erro'; }
+if (!gl) falha('WebGL2 indisponível');
+
+const VS = `#version 300 es
+out vec2 vUv;
+void main(){
+  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  vUv = vec2(p.x, 1.0 - p.y);   // y para baixo, igual à arte
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+// ---------- trecho comum aos dois passes: ruído, curl e a geometria do cabelo ----------
+const COMUM = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 saida;
+uniform sampler2D uCab, uRos, uAux;
+uniform float uT, uRolo, uAng, uAngC, uResp, uTurb;
+uniform vec2 uDesl, uVento;
+
+const vec2 ORIG = vec2(-0.10, -0.19);
+const float ESC = 1.20;
+const vec2 PIV = vec2(0.5, 0.72);
+const vec2 SIG_C = vec2(0.502, 0.563);
+
+vec3 permuta(vec3 x){ return mod(((x * 34.0) + 1.0) * x, 289.0); }
+float ruido(vec2 v){ // simplex 2D
+  const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
+  vec2 i = floor(v + dot(v, C.yy));
+  vec2 x0 = v - i + dot(i, C.xx);
+  vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+  vec4 x12 = x0.xyxy + C.xxzz;
+  x12.xy -= i1;
+  i = mod(i, 289.0);
+  vec3 p = permuta(permuta(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
+  vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+  m = m * m; m = m * m;
+  vec3 x = 2.0 * fract(p * C.www) - 1.0;
+  vec3 h = abs(x) - 0.5;
+  vec3 ox = floor(x + 0.5);
+  vec3 a0 = x - ox;
+  m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
+  vec3 g;
+  g.x = a0.x * x0.x + h.x * x0.y;
+  g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+  return 130.0 * dot(m, g);
+}
+vec2 curl(vec2 p){
+  const float e = 0.08;
+  float n = ruido(p);
+  float nx = ruido(p + vec2(e, 0.0));
+  float ny = ruido(p + vec2(0.0, e));
+  return vec2(ny - n, -(nx - n)) / e;
+}
+mat2 gira(float a){ float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
+float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+
+// geometria do cabelo no ponto da tela: coordenada rígida (rosto), coordenada do cabelo, deslocamento
+struct Cab { vec2 a; vec2 ar; vec2 ah; vec2 pc; float r0; vec2 c1; };
+Cab cabelo(vec2 uv){
+  Cab k;
+  k.a = ORIG + uv * ESC;
+  k.ar = PIV + gira(uAng) * (k.a - PIV) - uDesl;
+  k.r0 = texture(uAux, k.ar).r;
+  float w = smoothstep(0.02, 0.85, k.r0);
+  float w2 = w * w;
+  k.ah = PIV + gira(mix(uAng, uAngC, w)) * (k.a - PIV) - uDesl;
+  k.ah.y += (k.ah.y - 0.42) * uResp * 0.03 * w;
+  // balanço leve (a fumaça é que escoa; aqui só a língua inteira respira junta, sem esticar para cima)
+  vec2 q = k.ah * vec2(1.8, 1.4);
+  k.c1 = curl(q + vec2(0.0, uRolo * 0.50));
+  vec2 c2 = curl(q * 2.1 + vec2(uRolo * 0.09, uRolo * 1.05) + 7.3);
+  vec2 d = (k.c1 * 0.0080 + c2 * 0.0022 * uTurb) * w2 * (0.55 + 0.45 * w);
+  d -= uVento * w2 * 0.6;
+  k.pc = k.ah + d;
+  return k;
+}
+`;
+
+// ---------- passe 1: simulação da fumaça (ping-pong) ----------
+const FS_SIM = COMUM + `
+uniform sampler2D uAnt;     // buffer do passo anterior: r = densidade, g = densidade*tom
+uniform float uDt;
+uniform float uSobe;        // velocidade de subida (uv/s)
+uniform float uCurlA;       // força do redemoinho
+uniform float uDecai;       // decaimento (1/s)
+uniform float uEmite;       // quanto as pontas soltam
+uniform float uBafo;        // baforada (falando)
+uniform vec2 uVentoV;       // vento do mouse (uv/s)
+uniform vec2 uMouse, uMouseV; // posição e velocidade do cursor (para mexer a fumaça perto dele)
+
+vec2 campo(vec2 p){
+  float s = uRolo;
+  vec2 q = p * vec2(3.0, 2.4);
+  float alto = smoothstep(0.55, 0.08, p.y);                 // 0 na altura do rosto, 1 lá em cima
+  // redemoinho cresce conforme sobe: perto da cabeça a matéria sobe reto, lá em cima se enrola
+  vec2 v = (curl(q + vec2(s * 0.15, s * 0.95)) * 0.022
+          + curl(q * 2.4 + vec2(-s * 0.25, s * 1.9) + 5.1) * 0.009 * uTurb) * uCurlA * (0.25 + 1.9 * alto);
+  v.y -= uSobe * (0.85 + 0.6 * alto) * (1.0 + 0.9 * uBafo);
+  v.x += (p.x - 0.5) * 0.12 * uSobe;                         // abre um pouco para os lados ao subir
+  v += uVentoV;
+  vec2 dm = p - uMouse;
+  v += uMouseV * 0.30 * exp(-dot(dm, dm) / 0.010);
+  return v;
+}
+
+// fonte de fumaça num ponto da tela: (emissão, emissão*tom). Geometria barata (só a rotação com
+// inércia, sem o curl do balanço, que mexe 4 px): a fonte é lisa de propósito.
+vec2 fonte(vec2 uv){
+  vec2 a = ORIG + uv * ESC;
+  vec2 ar = PIV + gira(uAng) * (a - PIV) - uDesl;
+  float r0 = texture(uAux, ar).r;
+  float w = smoothstep(0.02, 0.85, r0);
+  vec2 ah = PIV + gira(mix(uAng, uAngC, w)) * (a - PIV) - uDesl - uVento * w * w * 0.6;
+  vec4 ax = texture(uAux, ah);
+  float ponta = smoothstep(0.40, 0.85, r0);
+  float borda = mix(0.25, 1.0, 1.0 - smoothstep(0.50, 0.92, ax.g)); // a casca externa solta mais
+  float cima = smoothstep(0.54, 0.30, ah.y);                // só a metade de cima (mechas do lado do rosto não fumegam)
+  // casca do alfa borrado (aux.g), não o alfa duro da pintura
+  float casca = smoothstep(0.18, 0.55, ax.g) * mix(1.0, 0.35, smoothstep(0.70, 0.98, ax.g));
+  // pulsos que sobem pela mecha: a matéria sai em línguas separadas, não em lençol
+  float pul = (ruido(ah * vec2(4.2, 2.8) + vec2(0.0, uRolo * 1.9)) * 0.7
+             + ruido(ah * vec2(9.0, 6.0) + vec2(0.0, uRolo * 3.1) + 8.1) * 0.3) * 0.5 + 0.5;
+  float jan = smoothstep(0.52 - 0.22 * uBafo, 0.72 - 0.22 * uBafo, pul);
+  float em = casca * ponta * borda * cima * jan;
+  vec4 cabM = textureLod(uCab, ah, 3.0);                    // tom médio da região (sem degrau)
+  vec3 cc = cabM.rgb / max(cabM.a, 1e-3);
+  float tom = smoothstep(0.38, 0.88, dot(cc, vec3(0.30, 0.50, 0.20)));
+  return vec2(em, em * tom);
+}
+
+void main(){
+  vec2 p0 = vUv - campo(vUv) * uDt;
+  vec4 ant = texture(uAnt, vec2(p0.x, 1.0 - p0.y));   // o buffer guarda y de GL (de baixo para cima)
+  if (p0.x < 0.0 || p0.x > 1.0 || p0.y < 0.0 || p0.y > 1.0) ant = vec4(0.0);
+
+  // decaimento irregular: um ruído que viaja com a fumaça come pedaços, a língua se parte em fiapos
+  float nq = ruido(vUv * vec2(7.0, 4.5) + vec2(0.0, uRolo * 1.10) + 3.3) * 0.5 + 0.5;
+  float alto = smoothstep(0.30, 0.04, vUv.y);                 // acima da cabeça a matéria se gasta mais rápido
+  float dec = exp(-uDt * uDecai * (0.35 + 1.6 * nq * nq) * (1.0 + 1.4 * alto));
+  dec *= mix(1.0, exp(-uDt * 8.0), smoothstep(0.16, 0.0, vUv.y));   // teto: some antes da borda
+  dec *= mix(1.0, exp(-uDt * 5.0), smoothstep(0.08, 0.0, min(vUv.x, 1.0 - vUv.x)));
+  // gasto constante: a densidade chega a zero e o fiapo afina e parte (em vez de desbotar inteiro)
+  float gasto = uDt * uDecai * (0.10 + 0.30 * alto) * (0.6 + 0.8 * nq);
+  float dens = max(0.0, ant.r * dec - gasto);
+  float tomd = min(dens, max(0.0, ant.g * dec - gasto * 1.2));
+
+  // emissão integrada ao longo do caminho do passo (p0 -> x): carimbar a fonte uma vez por passo,
+  // com a fonte balançando em relação ao fluido, deixa um pente de listras no período do passo.
+  vec2 f = (fonte(vUv) + fonte(mix(vUv, p0, 0.3333)) + fonte(mix(vUv, p0, 0.6667))) / 3.0;
+  float em = f.x * uEmite;
+  float tom = f.y / max(f.x, 1e-4);
+  float ganho = em * (1.0 - dens) * min(1.0, uDt * 16.0);
+  dens += ganho;
+  tomd += ganho * tom;
+
+  saida = vec4(dens, min(tomd, dens), 0.0, 1.0);
+}`;
+
+// ---------- passe 2: composição ----------
+const FS_COMP = COMUM + `
+uniform sampler2D uFum;
+uniform vec3 uSigCor;
+uniform float uPulso, uVarre, uEmite;
+uniform vec3 uTint, uFundo;
+
+void main(){
+  Cab k = cabelo(vUv);
+  vec4 cab = texture(uCab, k.pc);
+  vec4 auxc = texture(uAux, k.pc);
+  float s = uRolo;
+
+  // pontas se desfazendo (a fumaça por baixo continua a matéria)
+  float borda = 1.0 - smoothstep(0.30, 0.80, auxc.g);
+  float corte = smoothstep(0.55, 1.0, k.r0) * borda * (0.8 + 0.2 * uTurb);
+  float e = (ruido(k.ah * vec2(5.0, 3.4) + vec2(0.0, s * 1.6) + k.c1 * 0.15) * 0.75
+           + ruido(k.ah * vec2(10.0, 7.0) + vec2(0.0, s * 2.6)) * 0.25) * 0.5 + 0.5;
+  float lim = corte * 0.85;
+  cab *= smoothstep(lim - 0.03, lim + 0.03, e);
+  cab.rgb *= mix(vec3(1.0), uTint, 0.35);
+
+  // fumaça do buffer, quantizada em degraus secos (cel)
+  vec4 fb = texture(uFum, vec2(vUv.x, 1.0 - vUv.y));
+  float d = fb.r;
+  float tom = fb.g / max(fb.r, 1e-3);
+  vec3 cOut = vec3(0.17, 0.26, 0.60) * uTint;
+  vec3 cMed = vec3(0.36, 0.52, 0.86) * uTint;
+  vec3 cCla = vec3(0.62, 0.74, 0.95) * mix(vec3(1.0), uTint, 0.6);
+  vec3 cBra = vec3(0.86, 0.91, 0.98) * mix(vec3(1.0), uTint, 0.3);
+  float aa = 0.018;
+  float t1 = smoothstep(0.10, 0.10 + aa, d);
+  float t2 = smoothstep(0.24, 0.24 + aa, d);
+  float t3 = smoothstep(0.50, 0.50 + aa, d * (0.55 + 0.8 * tom));
+  float t4 = smoothstep(0.62, 0.62 + aa, d * tom * 1.15);
+  vec3 col = mix(cOut, cMed, t2);
+  col = mix(col, cCla, t3);
+  col = mix(col, cBra, t4);
+  float al = t1 * 0.96;
+  vec4 fum = vec4(col * al, al);
+
+  // estrelinhas que piscam dentro do cabelo e da fumaça
+  vec2 ge = (k.ah + vec2(0.0, s * 0.05)) * 13.0;
+  vec2 ce = floor(ge);
+  float hs = hash(ce);
+  vec2 pe = ce + 0.2 + 0.6 * vec2(hash(ce + 1.7), hash(ce + 4.1));
+  vec2 de = (ge - pe) * 13.0;
+  float pisca = smoothstep(0.55, 1.0, sin(uT * (1.2 + hs * 2.0) + hs * 40.0)) * step(0.6, hs);
+  float est = pisca * (exp(-abs(de.x) * 2.2 - abs(de.y) * 9.0) + exp(-abs(de.y) * 2.2 - abs(de.x) * 9.0));
+
+  vec4 cor = fum;
+  cor = cab + cor * (1.0 - cab.a);
+  float dentro = max(cab.a, fum.a * t2);
+  cor.rgb += vec3(0.9, 0.95, 1.0) * est * dentro * 0.9;
+
+  vec4 ros = texture(uRos, k.ar);
+  float sg = texture(uAux, k.ar).b;
+  float glo = textureLod(uAux, k.ar, 3.6).b;
+  vec2 sc = k.ar - SIG_C;
+  float ang = atan(sc.y, sc.x);
+  float varre = pow(0.5 + 0.5 * cos(ang - uT * 3.2), 8.0);
+  float inten = uPulso * (1.0 + uVarre * varre * 1.6);
+  vec3 rr = ros.rgb;
+  vec3 nucleo = mix(uSigCor, vec3(1.0), 0.45 * sg) * clamp(0.45 + 0.65 * inten, 0.0, 1.6);
+  rr = mix(rr, nucleo * ros.a, sg);
+  rr += uSigCor * glo * 1.1 * inten * ros.a;
+  ros.rgb = rr;
+  cor = ros + cor * (1.0 - ros.a);
+
+  saida = vec4(cor.rgb + uFundo * (1.0 - cor.a), 1.0);
+}`;
+
+function compila(tipo, src) {
+  const s = gl.createShader(tipo); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+function programa(fs) {
+  const p = gl.createProgram();
+  gl.attachShader(p, compila(gl.VERTEX_SHADER, VS));
+  gl.attachShader(p, compila(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const U = {};
+  const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) { const nome = gl.getActiveUniform(p, i).name; U[nome] = gl.getUniformLocation(p, nome); }
+  return { p, U };
+}
+let PS, PC; // programas: simulação e composição
+function carregaImg(src) { return new Promise((ok, erro) => { const i = new Image(); i.onload = () => ok(i); i.onerror = erro; i.src = src; }); }
+function textura(unid, img, dados) {
+  const t = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unid); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !dados);
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, dados ? gl.NONE : gl.BROWSER_DEFAULT_WEBGL);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, img);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+}
+
+// ---------------- buffer de fumaça (ping-pong) ----------------
+const FB = { tex: [], fbo: [], leitura: 0 };
+function montaBuffer() {
+  const meiaFloat = !!gl.getExtension('EXT_color_buffer_float') || !!gl.getExtension('EXT_color_buffer_half_float');
+  for (let i = 0; i < 2; i++) {
+    const t = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, t);
+    if (meiaFloat) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, SIM, SIM, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, SIM, SIM, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const f = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('framebuffer da fumaça incompleto');
+    FB.tex.push(t); FB.fbo.push(f);
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  zeraBuffer();
+}
+function zeraBuffer() {
+  gl.clearColor(0, 0, 0, 0);
+  for (const f of FB.fbo) { gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.clear(gl.COLOR_BUFFER_BIT); }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  FB.leitura = 0;
+}
+
+// ---------------- estados ----------------
+// vel/turb/emite/tint/varre como no B2; sobe/curl/decai/fonte regem a fumaça do buffer
+const ESTADOS = {
+  normal:   { cor: [0.32, 0.90, 1.00], vel: 1.00, turb: 1.0, emite: 1.00, tint: [1.00, 1.00, 1.00], varre: 0, sobe: 0.20, curl: 1.0, decai: 1.50, fonte: 1.00 },
+  pensando: { cor: [0.62, 0.68, 1.00], vel: 0.50, turb: 1.4, emite: 0.85, tint: [0.92, 0.90, 1.08], varre: 1, sobe: 0.11, curl: 0.6, decai: 0.80, fonte: 1.25 },
+  falando:  { cor: [0.55, 1.00, 1.00], vel: 1.40, turb: 1.2, emite: 1.12, tint: [1.04, 1.10, 1.10], varre: 0, sobe: 0.22, curl: 1.1, decai: 1.60, fonte: 0.85 },
+  erro:     { cor: [1.00, 0.20, 0.26], vel: 2.20, turb: 2.4, emite: 1.15, tint: [1.20, 0.62, 0.78], varre: 0, sobe: 0.40, curl: 2.0, decai: 2.40, fonte: 1.20 },
+};
+const NOMES = Object.keys(ESTADOS);
+function pulsoDo(nome, t) {
+  if (nome === 'normal') return 0.78 + 0.16 * Math.sin(t * 1.6) + 0.04 * Math.sin(t * 4.1);
+  if (nome === 'pensando') return 0.75 + 0.20 * Math.sin(t * 3.0);
+  if (nome === 'falando') { const v = Math.abs(Math.sin(t * 9.0) * Math.sin(t * 3.7 + 1.0)) + 0.35 * Math.abs(Math.sin(t * 13.3)); return 0.55 + 0.75 * Math.min(1, v); }
+  const k = Math.floor(t * 14); const h = Math.abs(Math.sin(k * 91.7) * 4375.85) % 1;
+  return h < 0.18 ? 0.15 : 0.95 + 0.25 * Math.sin(t * 30);
+}
+// baforada: envelope mais lento que o pulso do sigilo (sílabas), para a fumaça sair em golfadas legíveis
+function bafoDo(t) {
+  const f = Math.max(0, Math.sin(t * 4.4) * Math.sin(t * 1.7 + 0.6)) + 0.3 * Math.max(0, Math.sin(t * 6.9 + 2.0));
+  return Math.min(1, f * 1.4);
+}
+
+const AQUECE = 2.5;     // a fumaça já está correndo quando a cena começa (pré-rolagem determinística)
+const PASSO_SIM = 1 / 30; // maior passo da simulação (pulos maiores viram vários passos)
+function estadoZero() {
+  return { t: -AQUECE, tSim: -AQUECE, rolo: 0, ang: 0, angC: 0, angCv: 0, deslX: 0, deslY: 0, ventoX: 0, ventoY: 0,
+    mouse: null, mouseAnt: null, mPos: [0.5, -1], mvX: 0, mvY: 0 };
+}
+const S = Object.assign(estadoZero(), { peso: Object.fromEntries(NOMES.map((n) => [n, 0])), alvo: 'normal' });
+const inicial = ESTADOS[P.get('estado')] ? P.get('estado') : 'normal';
+S.alvo = inicial; S.peso[inicial] = 1;
+
+window.addEventListener('mousemove', (ev) => {
+  if (GRAVAR) return;
+  const r = tela.getBoundingClientRect();
+  S.mouse = [(ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height];
+});
+document.addEventListener('mouseleave', () => { if (!GRAVAR) S.mouse = null; });
+
+const TRAJ = [[3.00, 1.10, 0.18], [3.55, -0.05, 0.38], [4.10, 0.22, 0.72], [4.45, 0.95, 0.55], [4.75, 0.78, 0.26], [5.00, 0.80, 0.24]];
+function mouseSimulado(t) {
+  if (t < TRAJ[0][0] || t > TRAJ[TRAJ.length - 1][0]) return null;
+  for (let i = 0; i < TRAJ.length - 1; i++) {
+    const [t0, x0, y0] = TRAJ[i], [t1, x1, y1] = TRAJ[i + 1];
+    if (t <= t1) { let u = (t - t0) / (t1 - t0); u = u * u * (3 - 2 * u); return [x0 + (x1 - x0) * u, y0 + (y1 - y0) * u]; }
+  }
+  return null;
+}
+
+function passo(dt) {
+  S.t += dt;
+  const t = S.t;
+  const kE = 1 - Math.exp(-dt * 5);
+  for (const n of NOMES) S.peso[n] += ((n === S.alvo ? 1 : 0) - S.peso[n]) * kE;
+  let vel = 0; for (const n of NOMES) vel += S.peso[n] * ESTADOS[n].vel;
+  S.rolo = (S.rolo + dt * 0.30 * vel) % 2000;
+
+  let alvoAng = 0, alvoX = 0, alvoY = 0;
+  if (S.mouse) {
+    const mx = Math.max(-0.6, Math.min(1.6, S.mouse[0])), my = Math.max(-0.6, Math.min(1.6, S.mouse[1]));
+    alvoAng = Math.max(-1, Math.min(1, (mx - 0.5) * 1.6)) * 0.10;
+    alvoX = (mx - 0.5) * 0.020; alvoY = (my - 0.5) * 0.012;
+    if (S.mouseAnt) {
+      const vx = (S.mouse[0] - S.mouseAnt[0]) / dt, vy = (S.mouse[1] - S.mouseAnt[1]) / dt;
+      const vel2 = Math.hypot(vx, vy);
+      const ganho = Math.min(1, Math.max(0, (vel2 - 0.4) / 2.0));
+      S.ventoX += -vx * 0.010 * ganho * dt * 6; S.ventoY += -vy * 0.010 * ganho * dt * 6;
+      // velocidade do cursor (suavizada) para mexer a fumaça perto dele
+      const km = 1 - Math.exp(-dt * 14);
+      S.mvX += (Math.max(-1.5, Math.min(1.5, vx)) - S.mvX) * km; S.mvY += (Math.max(-1.5, Math.min(1.5, vy)) - S.mvY) * km;
+    }
+    S.mPos = S.mouse.slice();
+  } else { const dm = Math.exp(-dt * 5); S.mvX *= dm; S.mvY *= dm; }
+  S.mouseAnt = S.mouse ? S.mouse.slice() : null;
+  const vl = Math.hypot(S.ventoX, S.ventoY), vmax = 0.05;
+  if (vl > vmax) { S.ventoX *= vmax / vl; S.ventoY *= vmax / vl; }
+  const dec = Math.exp(-dt * 1.8); S.ventoX *= dec; S.ventoY *= dec;
+
+  const osc = 0.020 * Math.sin(t * 0.52) + 0.009 * Math.sin(t * 1.31 + 1.0) + 0.004 * Math.sin(t * 2.7 + 2.0);
+  const k = 1 - Math.exp(-dt * 3.5);
+  S.ang += (alvoAng + osc - S.ang) * k;
+  S.deslX += (alvoX - S.deslX) * k;
+  S.deslY += (alvoY + 0.0035 * Math.sin(t * 0.9) - S.deslY) * k;
+  const ac = -55 * (S.angC - S.ang) - 7.5 * S.angCv;
+  S.angCv += ac * dt; S.angC += S.angCv * dt;
+}
+
+const mixE = (f) => { let v = 0; for (const n of NOMES) v += S.peso[n] * f(n); return v; };
+const mix3 = (f) => [0, 1, 2].map((i) => mixE((n) => f(n)[i]));
+function uniformesComuns(U) {
+  const t = S.t;
+  gl.uniform1f(U.uT, ((t % 3600) + 3600) % 3600);
+  gl.uniform1f(U.uRolo, S.rolo);
+  gl.uniform1f(U.uAng, S.ang);
+  gl.uniform1f(U.uAngC, S.angC);
+  gl.uniform2f(U.uDesl, S.deslX, S.deslY);
+  gl.uniform2f(U.uVento, S.ventoX, S.ventoY);
+  gl.uniform1f(U.uResp, Math.sin(t * 0.9));
+  gl.uniform1f(U.uTurb, mixE((n) => ESTADOS[n].turb));
+  gl.uniform1i(U.uCab, 0); gl.uniform1i(U.uRos, 1); gl.uniform1i(U.uAux, 2);
+}
+
+// passe 1: um passo da simulação de fumaça, dt em segundos
+function passoFumaca(dt) {
+  const { p, U } = PS;
+  gl.useProgram(p);
+  const escrita = 1 - FB.leitura;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, FB.fbo[escrita]);
+  gl.viewport(0, 0, SIM, SIM);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, FB.tex[FB.leitura]);
+  uniformesComuns(U);
+  gl.uniform1i(U.uAnt, 3);
+  gl.uniform1f(U.uDt, dt);
+  const fala = S.peso.falando;
+  const bafo = fala * bafoDo(S.t);
+  gl.uniform1f(U.uSobe, mixE((n) => ESTADOS[n].sobe));
+  gl.uniform1f(U.uCurlA, mixE((n) => ESTADOS[n].curl));
+  gl.uniform1f(U.uDecai, mixE((n) => ESTADOS[n].decai));
+  gl.uniform1f(U.uEmite, mixE((n) => ESTADOS[n].fonte) * (1 + 0.9 * bafo));
+  gl.uniform1f(U.uBafo, bafo);
+  gl.uniform2f(U.uVentoV, S.ventoX * 9, S.ventoY * 9);
+  gl.uniform2f(U.uMouse, S.mPos[0], S.mPos[1]);
+  gl.uniform2f(U.uMouseV, S.mvX, S.mvY);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  FB.leitura = escrita;
+}
+
+// passe 2: composição na tela
+function compoe() {
+  const { p, U } = PC;
+  gl.useProgram(p);
+  gl.viewport(0, 0, tela.width, tela.height);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, FB.tex[FB.leitura]);
+  uniformesComuns(U);
+  gl.uniform1i(U.uFum, 3);
+  gl.uniform3fv(U.uSigCor, mix3((n) => ESTADOS[n].cor));
+  gl.uniform1f(U.uPulso, mixE((n) => pulsoDo(n, S.t)));
+  gl.uniform1f(U.uVarre, mixE((n) => ESTADOS[n].varre));
+  gl.uniform1f(U.uEmite, mixE((n) => ESTADOS[n].emite));
+  gl.uniform3fv(U.uTint, mix3((n) => ESTADOS[n].tint));
+  gl.uniform3f(U.uFundo, 0x14 / 255, 0x15 / 255, 0x18 / 255);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+// avança o relógio até t: passos de CPU de 1/240 s, simulação de fumaça a cada PASSO_SIM (em sequência de 30 fps: 1 passo por quadro)
+function avancaAte(t, roteiro) {
+  const SUB = 1 / 240;
+  while (S.tSim < t - 1e-9) {
+    const alvo = Math.min(t, S.tSim + PASSO_SIM);
+    while (S.t < alvo - 1e-9) {
+      const dt = Math.min(SUB, alvo - S.t);
+      if (roteiro) { S.mouse = mouseSimulado(S.t + dt); S.alvo = (S.t + dt) >= 6 ? 'falando' : inicial; }
+      passo(dt);
+    }
+    passoFumaca(alvo - S.tSim);
+    S.tSim = alvo;
+  }
+}
+
+const medidas = [];
+function quadroTempoReal(dt) {
+  const t0 = performance.now();
+  let resto = dt; while (resto > 1e-6) { const d = Math.min(1 / 120, resto); passo(d); resto -= d; }
+  passoFumaca(Math.min(dt, 1 / 20));
+  S.tSim = S.t;
+  compoe();
+  if (FINISH) gl.finish();
+  if (MEDIR) medidas.push(performance.now() - t0);
+}
+
+const cursorEl = document.getElementById('cursor');
+function mostraCursor() {
+  if (!GRAVAR || !S.mouse) { cursorEl.style.display = 'none'; return; }
+  cursorEl.style.display = 'block';
+  cursorEl.style.transform = `translate(${S.mouse[0] * TAM}px, ${S.mouse[1] * TAM}px)`;
+}
+
+// gravador: tempo exato vindo de fora; voltar no tempo zera tudo (buffer incluso) e pré-rola de novo
+window.omniRender = (t) => {
+  if (t < S.t - 1e-9 || !S.iniciado) {
+    Object.assign(S, estadoZero());
+    for (const n of NOMES) S.peso[n] = n === inicial ? 1 : 0;
+    S.alvo = inicial; S.iniciado = true;
+    zeraBuffer();
+  }
+  avancaAte(t, true);
+  compoe();
+  mostraCursor();
+  return true;
+};
+window.omniMedidas = () => medidas.slice();
+window.omniEstado = (n) => { if (ESTADOS[n]) S.alvo = n; };
+
+(async () => {
+  try {
+    PS = programa(FS_SIM); PC = programa(FS_COMP);
+    gl.bindVertexArray(gl.createVertexArray());
+    const [ic, ir, ia] = await Promise.all([carregaImg(IMG.cabelo), carregaImg(IMG.rosto), carregaImg(IMG.aux)]);
+    textura(0, ic, false); textura(1, ir, false); textura(2, ia, true);
+    montaBuffer();
+    window.omniPronto = true;
+    if (GRAVAR) { window.omniRender(0); return; }
+    avancaAte(0, false);   // pré-rolagem: abre com a fumaça já correndo
+    S.iniciado = true;
+    compoe();
+    let ant = performance.now(), acum = 0;
+    const passoQuadro = 1000 / FPS - 0.5;
+    const laco = (agora) => {
+      requestAnimationFrame(laco);
+      acum += agora - ant;
+      if (acum < passoQuadro) { ant = agora; return; }
+      const dt = Math.min(0.1, acum / 1000); acum = 0; ant = agora;
+      quadroTempoReal(dt);
+    };
+    if (P.get('laco') === 'timer') {
+      let antT = performance.now();
+      setInterval(() => {
+        const agora = performance.now(); const dt = Math.min(0.1, (agora - antT) / 1000); antT = agora;
+        quadroTempoReal(dt);
+      }, 1000 / FPS);
+    } else requestAnimationFrame(laco);
+  } catch (e) { falha(String(e && e.message || e)); console.error(e); }
+})();
+</script>
+</body>
+</html>

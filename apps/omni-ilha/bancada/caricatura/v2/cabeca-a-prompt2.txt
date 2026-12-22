@@ -1,0 +1,13 @@
+Refine the FIRST reference image (the simple vector mascot head). Keep its clean flat vector style, its smoke-hair colors, its neon cyan sigil, its plain dark charcoal background (#141518) and its smoke-wisp neck stub. Use the SECOND reference only for the character's identity and head anatomy. Fix these points:
+
+1. FACE SHAPE, much slimmer: a narrow, elongated, elegant face, clearly taller than wide (about 1 : 1.7). Temples narrower, NOT a wide egg or helmet dome. Slight inward curve below the cheekbones, then a long tapered pointed chin. Cheekbones marked by one soft highlight plane on each side. Adult, serious, mysterious, a little ironic. Not cute.
+
+2. HAIR GROWS FROM THE HEAD: the smoke hair must start at the hairline and cover the top of the skull, like in the second reference: the crown is hidden under the smoke, with a soft widow's-peak edge descending a little onto the upper forehead above the sigil. The smoke then rises up and flows out to both sides in 4-6 big soft rounded volutes. No bald dome, no flame halo floating behind the head. Keep 5-8 small white star sparkles. Still simple: no fine strands, no curls, no particle noise.
+
+3. EARS: long, sharp pointed elf ears, larger than before, set at eye height on the sides of the head, tips sweeping up and outward to about the level of the upper forehead. Black obsidian with a thin cyan rim light, clearly readable in silhouette.
+
+4. SIGIL: keep exactly: thin neon cyan ring, one vertical line through it extending below the ring, small dot at the top of the line. Centered on the forehead, slightly smaller than before.
+
+Face surface: smooth polished black obsidian, 2-3 tones plus a crisp glossy highlight, one or two very faint thin cyan veins at most. NO eyes, NO mouth, NO nose. Only the head: no body, no shoulders, no collar. Front view, centered, symmetrical, head and hair fill about 75% of the frame. Silhouette must read at 64x64 px.
+
+AVOID: chibi, kawaii, big eyes, round cheeks, wide head, egg shape, helmet, alien grey, painterly realism, galaxy texture in the face, clothing, text, watermark.

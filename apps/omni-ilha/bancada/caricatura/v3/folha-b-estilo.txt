@@ -1,0 +1,7 @@
+Character design STYLE EXPLORATION SHEET: a 4x3 grid of 12 small head portraits, numbered 1 to 12, on a flat dark charcoal background (#141518), evenly spaced, same size each. Head only — no body, no shoulders.
+
+The SAME character in all 12: "Omni", a cosmic entity. Slim narrow face of smooth polished black obsidian with NO eyes and NO nose; a neon cyan sigil on the forehead (thin glowing ring with a vertical line through it, small dot on top); small ears tight to the head, only slightly pointed, mostly hidden by hair (NOT big elf ears); hair of blue-white nebula smoke with a few stars, flowing upward. Serious, mysterious, slightly ironic. NOT cute, NOT chibi, NOT big-headed.
+
+Each thumbnail is a DIFFERENT RENDERING STYLE, all simple enough to animate as a small desktop character:
+1 flat vector icon with soft glow, 2 cel-shaded animation (two tones), 3 bold ink outline comic, 4 minimalist neon line art only, 5 low-poly faceted, 6 soft gradient glassy 3D, 7 matte clay 3D render, 8 paper cut-out layers, 9 pixel art 64x64 style, 10 brush painterly but simple, 11 geometric shapes only (circle, triangle), 12 silhouette with only the sigil and hair glowing.
+Small clean label under each with the style name.

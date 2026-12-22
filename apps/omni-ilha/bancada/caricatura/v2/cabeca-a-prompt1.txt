@@ -1,0 +1,19 @@
+Redraw the character from the reference image as a SIMPLE, clean desktop-app mascot head. Same identity, far less detail.
+
+SUBJECT: only the head of Omni, an original cosmic entity. Front view, centered, symmetrical, head fills about 70% of the frame. NO body, no shoulders, no collar, no robe. At most a very short thin neck stub that dissolves into a soft wisp of smoke.
+
+FACE SHAPE: narrow, elongated oval face, slim and elegant; tapered pointed chin; subtle high cheekbones suggested by one soft highlight plane on each side. NOT round, NOT chubby, NOT a big head on a small body. Adult proportions, serious and mysterious presence, a little ironic.
+
+FACE SURFACE: smooth polished black obsidian, deep navy-black, flat and clean. Shading limited to 2-3 tones plus one crisp glossy rim highlight along one side. At most two or three faint thin cyan vein lines, very subtle. NO eyes, NO mouth, NO nose detail: the face is blank and smooth.
+
+SIGIL: on the forehead, one bold neon cyan glyph: a thin perfect ring with a single vertical line passing through it, extending below the ring, with a small dot at the top of the line. Clean glowing line art, the brightest element in the image.
+
+EARS: two long pointed elf ears, swept slightly up and outward, same black obsidian with a thin cyan rim light. Clearly readable in silhouette.
+
+HAIR: smoke-like nebula hair rising up and out to the sides, made of only 4-6 large soft rounded smoke swirls (big simple volutes), blue to icy blue-white gradient, smooth and soft-edged like stylized vector smoke. A handful of small white star sparkles (5-8 total). NO fine strands, NO curls, NO wispy filigree, NO noisy particle texture.
+
+STYLE: flat-ish vector mascot illustration, bold simple shapes, clean silhouette that still reads at 64x64 pixels, minimal texture, soft neon glow only on the sigil and ear rims. Palette: black, deep navy, neon cyan, blue-white, optional tiny touch of gold.
+
+BACKGROUND: plain flat dark neutral charcoal #141518, no gradient, no vignette, no stars in the background.
+
+AVOID: chibi, kawaii, cute, big eyes, baby proportions, round cheeks, cartoon smile, realistic painterly rendering, heavy detail, galaxy texture inside the face, body, clothing, text, logos, watermark.

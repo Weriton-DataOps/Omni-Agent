@@ -1,0 +1,9 @@
+Refine the FIRST reference image (the simple mascot head). Keep its simple style, flat dark background, smoke hair colors, stars and neon sigil exactly as they are. Change only the face shape and the ears. Use the SECOND reference image for the face structure (temples, cheekbones, narrow chin).
+
+Face shape: a slim, elegant, mask-like face, not a capsule and not an egg. The top of the head is narrower and the forehead slightly taller. The sides curve in gently at the temples, then come out a little at subtle high cheekbones, then taper in a clean V down to a NARROW, POINTED chin. The face is clearly taller than wide (about 1 : 1.7). Show the structure with only two soft flat shadow planes: one under each cheekbone, running diagonally toward the chin. Smooth blank mask: no eyes, no mouth, no nose.
+
+Ears: slender pointed elf ears, narrower and a bit shorter than in the first image. They start at the sides of the head at cheekbone height and point UP and slightly outward (about 45 degrees), with their tips reaching around forehead level, partly overlapping the smoke behind them. Same black obsidian, thin cyan rim light on the edge. Not horizontal, not bat-like.
+
+Keep: polished black obsidian with navy undertone, 2-3 flat tones plus a clean highlight on the forehead, two or three very faint cyan veins. Neon cyan sigil on the forehead: thin circle ring crossed by one vertical line with a small dot at the top. Few large soft smoke volutes in blue-white and cyan rising upward, small handful of white stars. Thin neck stump fading into smoke. No body, no collar.
+
+Front view, centered, symmetrical. Flat plain dark neutral background, solid #141518. Clean modern vector-like illustration, large readable shapes, reads at 64 pixels. Serious, mysterious, slightly ironic presence. Not cute, not chibi, not kawaii. No text, no logo, no frame.

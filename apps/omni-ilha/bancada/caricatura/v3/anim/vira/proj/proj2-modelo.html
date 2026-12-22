@@ -1,0 +1,744 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Omni projeção</title>
+<style>
+  :root { --fundo: #141518; --texto: #8a93a6; }
+  html, body { margin: 0; height: 100%; background: var(--fundo); color: var(--texto); font: 12px system-ui, sans-serif; }
+  body { display: grid; place-items: center; overflow: hidden; }
+  #palco { position: relative; width: var(--tam, 400px); height: var(--tam, 400px); max-width: 100vw; max-height: 100vw; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #erro { position: absolute; inset: 0; display: none; place-items: center; text-align: center; padding: 16px; }
+</style>
+</head>
+<body>
+<div id="palco">
+  <canvas id="tela"></canvas>
+  <div id="erro"></div>
+</div>
+<script>
+'use strict';
+// Omni virando a cabeça, técnica C: PROJEÇÃO POR PEÇAS. Um objeto só, zero troca, zero dissolve.
+//   crânio, sigilo, aro, brilho e orelhas = a geometria do rig-cola (elipse por linha sobre a pintura B2)
+//   cabelo = UM volume 3D (esculpido pelas silhuetas das 5 vistas-b, proj-volume.py), percorrido por raio;
+//            a cor de cada ponto vem da vista que melhor o enxerga (cos(normal, vista)^k x visibilidade x máscara),
+//            então a pintura fica presa ao objeto e gira junto com o crânio (a franja nunca descola da testa)
+//   luz do mundo: cada vista traz a luz pintada na câmera dela; o shader tira essa e põe a da câmera atual
+// Rodada 2: 10 vistas (vistas-b + vistas-c: 67°, costas 135/180/225), giro de 360°, pitch (olhar para cima/baixo, eixo
+// das orelhas) com a mola aprovada do b2 (55 / 7,5: passa um pouco do ponto e assenta).
+// Parâmetros: ?tam=400 ?gravar (tempo de fora: window.omniRender(t)) ?ang=graus ?pit=graus (pose parada) ?kp=6 ?max=90
+//             ?fps=60 ?dbg=1|2
+const P = new URLSearchParams(location.search);
+const TAM = Number(P.get('tam') || 400);
+const GRAVAR = P.has('gravar');
+const MEDIR = P.has('medir');
+const FINISH = P.has('finish');
+const FPS = Number(P.get('fps') || 60);
+const DPR = Number(P.get('dpr') || Math.min(window.devicePixelRatio || 1, 2));
+const ANG_FIXO = P.has('ang') ? Number(P.get('ang')) * Math.PI / 180 : null;
+const PIT_FIXO = P.has('pit') ? Number(P.get('pit')) * Math.PI / 180 : null;
+const KP = Number(P.get('kp') || 6);
+const MAX = Number(P.get('max') || 90);
+const FUNDO = ((h) => [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255))(/^[0-9a-f]{6}$/i.test(P.get('fundo') || '') ? P.get('fundo') : '141518');
+document.getElementById('palco').style.setProperty('--tam', TAM + 'px');
+
+const IMG = { vol: '__VOL__', vistas: __VISTAS__, profs: __PROFS__, rosto: '__ROSTO__', aux: '__AUX__',
+  orelhas: '__ORELHAS__', brilho: '__BRILHO__', aro: '__ARO__' };
+const PERFIL = __PERFIL__;
+const REG = __REG__;
+const NV = REG.vistas.length;
+const f1 = (x) => Number(x).toFixed(6);
+
+const tela = document.getElementById('tela');
+tela.width = Math.round(TAM * DPR); tela.height = Math.round(TAM * DPR);
+const gl = tela.getContext('webgl2', { alpha: false, antialias: false, premultipliedAlpha: true, preserveDrawingBuffer: GRAVAR, powerPreference: 'low-power' });
+function falha(msg) { const e = document.getElementById('erro'); e.textContent = msg; e.style.display = 'grid'; e.className = 'erro'; }
+if (!gl) falha('WebGL2 indisponível');
+
+const VS = `#version 300 es
+out vec2 vUv;
+void main(){
+  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  vUv = vec2(p.x, 1.0 - p.y);
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+const FS = `#version 300 es
+precision highp float;
+precision highp sampler3D;
+precision highp sampler2DArray;
+in vec2 vUv;
+out vec4 saida;
+uniform sampler3D uVol;            // R = densidade do cabelo, G = distância ao crânio (0 colado .. 1 = 40 voxels)
+uniform sampler2DArray uVis;       // cor do cabelo de cada vista (A = máscara do cabelo)
+uniform sampler2DArray uProf;      // profundidade de cada vista no R, (z + 0,5); 0 = vazio
+uniform sampler2D uRos, uAux, uOre, uBri, uAro;
+uniform float uT, uRolo, uAng, uYaw, uPit;
+uniform vec2 uDesl, uVento;
+uniform vec3 uSigCor, uCorRef;
+uniform float uPulso, uTurb, uEmite, uSopro, uCola, uKP;
+uniform vec3 uTint, uFundo;
+uniform vec3 uPerf[${PERFIL.n}];
+uniform float uPerfY0, uPerfY1;
+uniform vec4 uVReg[${NV}];             // por vista: seno, cosseno, ax, ay (u = ax + x_tela * k, v = ay + y * k)
+uniform float uVK[${NV}];
+// pitch (olhar para cima/baixo) em torno do eixo das orelhas: seno e cosseno, fixados no começo do main
+float gSp = 0.0, gCp = 1.0;
+
+const vec2 ORIG = vec2(-0.10, -0.19);
+const float ESC = 1.20;
+const vec2 PIV = vec2(0.5, 0.72);
+const float ZC = 0.030;
+const float BETA = 0.38;
+const float YE = 0.628;
+const vec2 LUZ = vec2(-0.50, 0.866);
+const float ARO_PX = 1024.0;
+const vec3 V0 = vec3(${f1(REG.X0)}, ${f1(REG.Y0)}, ${f1(REG.Z0)});
+const float VL = ${f1(REG.L)};
+const float VN = ${f1(REG.N)};
+const float CX0 = ${f1(REG.CX0)};   // eixo do giro (o mesmo do volume)
+const float YP = YE;                // eixo do pitch: a altura das orelhas, no centro de profundidade do crânio
+// uKP = nitidez da escolha da vista: alto = troca seca (costura), baixo = mistura (fantasma)
+
+vec3 permuta(vec3 x){ return mod(((x * 34.0) + 1.0) * x, 289.0); }
+float ruido(vec2 v){
+  const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
+  vec2 i = floor(v + dot(v, C.yy));
+  vec2 x0 = v - i + dot(i, C.xx);
+  vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+  vec4 x12 = x0.xyxy + C.xxzz;
+  x12.xy -= i1;
+  i = mod(i, 289.0);
+  vec3 p = permuta(permuta(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
+  vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+  m = m * m; m = m * m;
+  vec3 x = 2.0 * fract(p * C.www) - 1.0;
+  vec3 h = abs(x) - 0.5;
+  vec3 ox = floor(x + 0.5);
+  vec3 a0 = x - ox;
+  m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
+  vec3 g;
+  g.x = a0.x * x0.x + h.x * x0.y;
+  g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+  return 130.0 * dot(m, g);
+}
+vec2 curl(vec2 p){
+  const float e = 0.08;
+  float n = ruido(p);
+  return vec2(ruido(p + vec2(0.0, e)) - n, -(ruido(p + vec2(e, 0.0)) - n)) / e;
+}
+mat2 gira(float a){ float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
+float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float hash3(vec3 p){ return hash(p.xy + vec2(p.z * 7.13, p.z * 3.71)); }
+
+vec3 perfil(float y){
+  float f = clamp((y - uPerfY0) / (uPerfY1 - uPerfY0), 0.0, 1.0) * float(${PERFIL.n - 1});
+  int i = int(floor(f));
+  int j = min(i + 1, ${PERFIL.n - 1});
+  return mix(uPerf[i], uPerf[j], fract(f));
+}
+float zcDe(float y){ return ZC * smoothstep(0.52, 0.92, y); }
+
+// ponto do objeto que aparece em (x, y) da tela na profundidade zs: desfaz o pitch (eixo y = YP, z = 0) e depois o giro
+// (S, C) em torno de CX0. Ida: y_t = YP + (y - YP) cp - z sp, z_t = (y - YP) sp + z cp; + = olha para cima
+vec3 raio(vec2 xy, float zs, float S, float C){
+  float yy = YP + (xy.y - YP) * gCp + zs * gSp;
+  float zz = -(xy.y - YP) * gSp + zs * gCp;
+  float dx = xy.x - CX0;
+  return vec3(CX0 + dx * C - zz * S, yy, dx * S + zz * C);
+}
+vec3 tcv(vec3 p){ return (p - V0) / VL; }
+// trecho do raio dentro da caixa do volume (o raio é uma reta no objeto; com pitch ele cruza linhas)
+bool caixa(vec2 xy, float S, float C, out float z0, out float z1){
+  vec3 b = tcv(raio(xy, 0.0, S, C));
+  vec3 d = tcv(raio(xy, 1.0, S, C)) - b;
+  z0 = -1e3; z1 = 1e3;
+  for (int e = 0; e < 3; e++) {
+    if (abs(d[e]) > 1e-6) { float ta = -b[e] / d[e], tb = (1.0 - b[e]) / d[e]; z0 = max(z0, min(ta, tb)); z1 = min(z1, max(ta, tb)); }
+    else if (b[e] < 0.0 || b[e] > 1.0) return false;
+  }
+  return z1 > z0;
+}
+// fumaça: a pintura desliza dentro do volume, no espaço do objeto (gira junto), com peso zero colada no crânio
+vec3 sopro(vec3 p, float S, float C){
+  float g = textureLod(uVol, tcv(p), 1.0).g;
+  float w = smoothstep(0.15, 0.60, g);   // só as pontas: perto do crânio a pintura fica quieta
+  if (w < 0.001) return vec3(0.0);
+  float s = uRolo;
+  vec2 q = p.xy * vec2(1.8, 1.4) + vec2(p.z * 1.6, 0.0);
+  vec2 c1 = curl(q + vec2(0.0, s * 0.50));
+  vec2 c2 = curl(q * 2.1 + vec2(s * 0.09, s * 1.05) + 7.3);
+  float w2 = w * w;
+  vec2 d = (c1 * 0.0125 + c2 * 0.0030 * uTurb) * w2 * (0.55 + 0.45 * w);
+  d.y += 0.004 * w2 * (0.5 + 0.5 * ruido(q * 0.7 + vec2(0.0, s * 0.3)));
+  return (vec3(d, 0.0) - vec3(C, 0.0, S) * uVento.x * w2) * uSopro;
+}
+float densW(vec3 p, float S, float C, out vec3 q){
+  q = p + sopro(p, S, C);
+  return textureLod(uVol, tcv(q), 0.0).r;
+}
+vec3 normalV(vec3 q){
+  vec3 t = tcv(q);
+  float e = 1.5 / VN;
+  vec3 g = vec3(textureLod(uVol, t + vec3(e, 0, 0), 1.0).r - textureLod(uVol, t - vec3(e, 0, 0), 1.0).r,
+                textureLod(uVol, t + vec3(0, e, 0), 1.0).r - textureLod(uVol, t - vec3(0, e, 0), 1.0).r,
+                textureLod(uVol, t + vec3(0, 0, e), 1.0).r - textureLod(uVol, t - vec3(0, 0, e), 1.0).r);
+  return -g / max(length(g), 1e-5);
+}
+float lambert(vec2 n){ return 0.60 + 0.40 * max(dot(n, LUZ), 0.0); }
+// luz da câmera (giro S, C; pitch sp, cp) levada para o objeto: a luz mora no mundo, o objeto gira por baixo dela
+vec3 luzObj(float S, float C, float sp, float cp){
+  return vec3(LUZ.x * C - LUZ.y * cp * S, LUZ.y * sp, LUZ.x * S + LUZ.y * cp * C);
+}
+float profV(int v, vec2 uv){ return texture(uProf, vec3(uv, float(v))).r; }
+// frente e fundo do crânio do rig na linha y do objeto, para o x da tela (giro só): profundidade de tela de cada lado
+bool linhaCranio(float x, float y, float S, float Cc, out float zf, out float zb){
+  vec3 pf = perfil(y);
+  float cx = pf.x, hw = pf.y, hd = pf.z, zc = zcDe(y);
+  float A = length(vec2(hw * Cc, hd * S));
+  float del = atan(hd * S, hw * Cc);
+  float u = (x - CX0 - (cx - CX0) * Cc - zc * S) / A;
+  float a1 = asin(clamp(u, -1.0, 1.0));
+  float pf1 = a1 - del, pb1 = 3.14159265 - a1 - del;
+  zf = -(cx - CX0 + hw * sin(pf1)) * S + (hd * cos(pf1) + zc) * Cc;
+  zb = -(cx - CX0 + hw * sin(pb1)) * S + (hd * cos(pb1) + zc) * Cc;
+  if (zb > zf) { float t = zf; zf = zb; zb = t; }
+  return abs(u) <= 1.0 && y >= uPerfY0 && y <= uPerfY1;
+}
+// o raio da tela entra no crânio: sem pitch é a linha da tela (igual ao rig); com pitch marcha e refina
+bool cranioRaio(vec2 ar, float S, float Cc, out float zsH, out float yH){
+  zsH = -1e3; yH = ar.y;
+  float zf, zb;
+  if (abs(gSp) < 1e-4) {
+    bool ok = linhaCranio(ar.x, ar.y, S, Cc, zf, zb);
+    zsH = zf;
+    return ok;
+  }
+  yH = YP + (ar.y - YP) / gCp;   // sem acerto: a linha do plano do meio, para o halo e o aro
+  if (abs(ar.x - CX0) > 0.26) return false;
+  float zAnt = 0.42;
+  for (int i = 0; i < 100; i++) {
+    float zt = 0.42 - float(i) * 0.0085;
+    float yy = YP + (ar.y - YP) * gCp + zt * gSp;
+    float zz = -(ar.y - YP) * gSp + zt * gCp;
+    if (linhaCranio(ar.x, yy, S, Cc, zf, zb) && zz <= zf && zz >= zb) {
+      float za = zAnt, zc2 = zt;
+      for (int k = 0; k < 7; k++) {
+        float zm = 0.5 * (za + zc2);
+        float ym = YP + (ar.y - YP) * gCp + zm * gSp;
+        float zzm = -(ar.y - YP) * gSp + zm * gCp;
+        if (linhaCranio(ar.x, ym, S, Cc, zf, zb) && zzm <= zf && zzm >= zb) zc2 = zm; else za = zm;
+      }
+      zsH = zc2; yH = YP + (ar.y - YP) * gCp + zc2 * gSp;
+      return true;
+    }
+    zAnt = zt;
+  }
+  return false;
+}
+float lam3(vec3 n, vec3 l){ return 0.60 + 0.40 * max(dot(n, l), 0.0); }
+// nuca: a pintura das costas acaba no toco de pescoço (que o rig não tem); a casca colada no crânio por trás é cabelo
+float nuca(vec3 q){
+  vec3 pf = perfil(q.y);
+  float ez = (q.z - zcDe(q.y)) / pf.z;
+  return smoothstep(0.62, 0.70, q.y) * (1.0 - smoothstep(-0.55, -0.25, ez));
+}
+// uv da vista v para o ponto q do objeto, e a profundidade dele na câmera dela
+vec2 uvVista(int v, vec3 q, out float zs){
+  vec4 R = uVReg[v];
+  float dx = q.x - CX0;
+  float xs = CX0 + dx * R.y + q.z * R.x;
+  zs = -dx * R.x + q.z * R.y;
+  return vec2(R.z + xs * uVK[v], R.w + q.y * uVK[v]);
+}
+// quanto das vistas que enxergam o ponto q o chamam de cabelo (0..1). A casca esculpida só pelas silhuetas sobra
+// em alguns cantos (pingos sob a franja, perto das orelhas): nenhuma vista pinta cabelo ali, então o raio atravessa.
+float cabeleira(vec3 q, vec3 n){
+  float sim = 0.0, tot = 0.0;
+  for (int v = 0; v < ${NV}; v++) {
+    float zs;
+    vec2 uv = uvVista(v, q, zs);
+    float pm = profV(v, uv);
+    float vis = pm <= 0.0 ? 1.0 : 1.0 - smoothstep(0.020, 0.050, (pm - 0.5) - zs);
+    float wc = pow(max(dot(n, vec3(-uVReg[v].x, 0.0, uVReg[v].y)), 0.0) + 0.05, uKP) * vis;
+    sim += wc * textureLod(uVis, vec3(uv, float(v)), 1.0).a; tot += wc;
+  }
+  return tot > 1e-30 ? sim / tot : 0.0;
+}
+// cor do cabelo no ponto q do objeto: cada vista pesa pelo quanto encara a superfície, se enxerga o ponto e se ali é cabelo.
+// Rasante (o topo quando olha para baixo, a franja por baixo quando olha para cima): nenhuma vista encara, a pintura
+// projetada vira risco esticado; ali a amostra sobe de mip (mancha a cor média do lugar) e o peso mínimo divide entre vizinhas.
+vec3 corCabelo(vec3 q, vec3 n, float S, float C, out vec3 dbgPeso){
+  vec3 soma = vec3(0.0), reserva = vec3(0.0);
+  float ws = 0.0, wr = 0.0;
+  dbgPeso = vec3(0.0);
+  float lCur = lam3(n, luzObj(S, C, gSp, gCp));
+  for (int v = 0; v < ${NV}; v++) {
+    vec4 R = uVReg[v];
+    float zs;
+    vec2 uv = uvVista(v, q, zs);
+    float co = max(dot(n, vec3(-R.x, 0.0, R.y)), 0.0);
+    float lod = 0.5 + 3.5 * (1.0 - smoothstep(0.12, 0.45, co));
+    vec4 cv = textureLod(uVis, vec3(uv, float(v)), lod);
+    float pm = profV(v, uv);
+    float vis = pm <= 0.0 ? 1.0 : 1.0 - smoothstep(0.020, 0.050, (pm - 0.5) - zs);
+    float wc = pow(co + 0.04, uKP);
+    // luz: a pintura desta vista foi iluminada na câmera dela; troca pela da câmera atual
+    float lV = lam3(n, luzObj(R.x, R.y, 0.0, 1.0));
+    vec3 c = cv.rgb * (lCur / lV);
+    float w = wc * vis * cv.a;
+    soma += c * w; ws += w;
+    reserva += c * wc; wr += wc;
+    vec3 pal = 0.5 + 0.5 * cos(6.2831853 * (float(v) / float(${NV}) + vec3(0.0, 0.33, 0.67)));
+    dbgPeso += pal * w;
+  }
+  dbgPeso /= max(ws, 1e-30);
+  float k = smoothstep(0.0, 0.15, ws / max(wr, 1e-30));
+  return mix(reserva / max(wr, 1e-30), soma / max(ws, 1e-30), k);
+}
+
+// orelha: cartão na raiz (altura YE), largura pelo giro com sinal (de costas o cartão vira do avesso, espelhado);
+// zE = profundidade da raiz na tela, para saber se o cabelo da nuca passa na frente
+vec4 orelha(vec2 p, float s, float S, float Cc, out float zE){
+  vec2 pe = perfil(YE).xy;
+  float zc = zcDe(YE);
+  vec2 P0 = vec2(pe.x + s * pe.y, YE);
+  float xa = CX0 + (pe.x - CX0) * Cc + s * pe.y * Cc + zc * S;
+  float zr = -(pe.x - CX0 + s * pe.y) * S + zc * Cc;
+  zE = zr * gCp;
+  float esc = Cc - s * tan(BETA) * S;
+  esc = esc >= 0.0 ? max(esc, 0.15) : min(esc, -0.15);
+  vec2 q = vec2(P0.x + (p.x - xa) / esc, YP + (p.y - YP + zr * gSp) / gCp);
+  if (s * (q.x - pe.x) < 0.0) return vec4(0.0);
+  return texture(uOre, q);
+}
+
+void main(){
+  vec2 a = ORIG + vUv * ESC;
+  vec2 ar = PIV + gira(uAng) * (a - PIV) - uDesl;
+  float S = sin(uYaw), Cc = cos(uYaw);
+  gSp = sin(uPit); gCp = cos(uPit);
+  float s = uRolo;
+
+  // ---------- crânio (rig-cola): secção elíptica por linha, pintura presa à superfície ----------
+  // com pitch o raio da tela cruza linhas: Yr = linha do objeto onde ele entra no crânio (sem pitch, a própria linha da tela)
+  float zsk, Yr;
+  bool bate = cranioRaio(ar, S, Cc, zsk, Yr);
+  vec3 pf = perfil(Yr);
+  float cx = pf.x, hw = pf.y, hd = pf.z;
+  float zc = zcDe(Yr);
+  float cxr = CX0 + (cx - CX0) * Cc;                  // centro da linha girado em torno do mesmo eixo do volume
+  float A = length(vec2(hw * Cc, hd * S));
+  float del = atan(hd * S, hw * Cc);
+  float u = (ar.x - cxr - zc * S) / A;
+  float phi = asin(clamp(u, -1.0, 1.0)) - del;
+  phi = mod(phi + 3.14159265, 6.2831853) - 3.14159265;   // -pi..pi: 0 = frente, +-pi = nuca
+  // a metade de trás usa a pintura da frente espelhada pelo plano das orelhas (mesmo x): mesma obsidiana, sigilo apagado
+  float phm = abs(phi) > 1.5708 ? sign(phi) * (3.14159265 - abs(phi)) : phi;
+  float rim = smoothstep(0.80, 0.97, abs(u));
+  // na borda a pintura corre até a beira dela (o contorno pintado); de costas a beira é a do outro lado
+  float sw = mix(sin(phi), u * clamp(Cc * 4.0, -1.0, 1.0), rim);
+  vec4 ros = texture(uRos, vec2(cx + hw * sw, Yr));
+  float linha = smoothstep(0.462, 0.475, Yr) * (1.0 - smoothstep(0.86, 0.875, Yr));
+  float aN = linha * clamp((1.0 - abs(u)) * A * ARO_PX * 0.7 + 0.5, 0.0, 1.0);
+  if (aN > ros.a) {
+    vec4 miolo = texture(uRos, vec2(cx + hw * 0.93 * sign(u), Yr));
+    ros = vec4(ros.rgb + miolo.rgb / max(miolo.a, 0.05) * (aN - ros.a), aN);
+  }
+  if (abs(u) > 1.0 || (!bate && abs(gSp) > 1e-4)) ros = vec4(0.0);
+  vec3 lo = luzObj(S, Cc, gSp, gCp);
+  vec2 nO = normalize(vec2(sin(phm) * hd, cos(phm) * hw));       // normal onde a pintura foi iluminada
+  vec3 nW = normalize(vec3(sin(phi) * hd, 0.0, cos(phi) * hw));  // normal de verdade, no objeto
+  ros.rgb *= lam3(nW, lo) / lambert(nO);
+  float dpx = clamp(A * (1.0 - abs(u)) * ARO_PX, 0.5, 63.5);
+  vec4 aro = texture(uAro, vec2(((u < 0.0 ? 0.0 : 64.0) + dpx) / 128.0, Yr));
+  ros.rgb = mix(ros.rgb, aro.rgb * ros.a, aro.a);
+  float ub = clamp(u + 0.16 * S, -1.0, 1.0);
+  float br = texture(uBri, vec2(cx + hw * ub, Yr - 0.010 * abs(S))).r;
+  br *= (1.0 + 0.55 * abs(S)) * ros.a;
+  ros.rgb += uCorRef * br * 1.05;
+  vec2 asg = vec2(cx + hw * sin(phi), Yr);
+  float vis = (1.0 - smoothstep(1.30, 1.50, abs(phi))) * step(abs(u), 1.0);
+  float sg = texture(uAux, asg).b * vis;
+  float glo = textureLod(uAux, asg, 3.6).b * vis;
+  vec3 rr = ros.rgb;
+  vec3 nucleo = mix(uSigCor, vec3(1.0), 0.45 * sg) * clamp(0.45 + 0.65 * uPulso, 0.0, 1.6);
+  rr = mix(rr, nucleo * ros.a, sg * ros.a);
+  rr += uSigCor * glo * 1.25 * uPulso * ros.a;
+  ros.rgb = rr;
+  // zsk (profundidade do crânio visível) já veio do raio: diz se o cabelo está na frente ou atrás dele
+
+  // ---------- cabelo: raio dentro do volume ----------
+  float z0, z1;
+  float dmax = 0.0, zh = -1e3;
+  vec3 qh = vec3(0.0);
+  bool acertou = false;
+  float aCab = 0.0;
+  if (caixa(ar, S, Cc, z0, z1)) {
+    float h = VL / VN;
+    float zs = z1;
+    float zAnt = z1;
+    bool atravessa = false;   // dentro de um pedaço que nenhuma vista chama de cabelo
+    int pulos = 0;
+    for (int i = 0; i < 600; i++) {
+      if (zs < z0) break;
+      vec3 p = raio(ar, zs, S, Cc);
+      // longe do cabelo (mip grosso vazio): passo largo, sem fumaça
+      if (textureLod(uVol, tcv(p), 3.0).r < 0.006) { zAnt = zs; atravessa = false; zs -= 4.0 * h; continue; }
+      vec3 q;
+      float d = densW(p, S, Cc, q);
+      if (atravessa) { if (d < 0.5) atravessa = false; zAnt = zs; zs -= h; continue; }
+      if (d > dmax) { dmax = d; qh = q; zh = zs; }
+      if (d >= 0.5) {
+        // refina a superfície entre o passo anterior e este
+        float za = zAnt, zb = zs;
+        vec3 qb = q;
+        for (int k = 0; k < 5; k++) {
+          float zm = 0.5 * (za + zb);
+          vec3 qm;
+          if (densW(raio(ar, zm, S, Cc), S, Cc, qm) >= 0.5) { zb = zm; qb = qm; } else za = zm;
+        }
+        float hz = cabeleira(qb, normalV(qb));
+        // colado no crânio é cabelo mesmo que as vistas discordem: fecha a fresta entre franja e testa
+        float gq = textureLod(uVol, tcv(qb), 0.0).g;
+        hz = max(hz, uCola * (1.0 - smoothstep(0.03, 0.09, gq)));
+        hz = max(hz, nuca(qb) * (1.0 - smoothstep(0.10, 0.20, gq)));
+        if (hz >= 0.35 || pulos >= 3) {
+          zh = zb; qh = qb; acertou = true;
+          aCab = pulos >= 3 ? 1.0 : smoothstep(0.35, 0.55, hz);
+          break;
+        }
+        pulos++; atravessa = true; dmax = 0.0;
+      }
+      zAnt = zs;
+      zs -= h;
+    }
+  }
+  if (!acertou && dmax > 0.3) aCab = smoothstep(0.30, 0.50, dmax) * smoothstep(0.35, 0.55, cabeleira(qh, normalV(qh)));
+  float aH = aCab;
+  aH *= smoothstep(-0.18, -0.06, a.y);
+  vec4 cab = vec4(0.0);
+  vec3 dbgPeso = vec3(0.0);
+  if (aH > 0.001) {
+    vec3 n = normalV(qh);
+    vec3 c = corCabelo(qh, n, S, Cc, dbgPeso);
+    // contato: o cabelo escurece onde senta no crânio
+    float g = textureLod(uVol, tcv(qh), 0.0).g;
+    c *= mix(0.78, 1.0, smoothstep(0.0, 0.12, g));
+    c *= mix(vec3(1.0), uTint, 0.35);
+    // estrelas: células no espaço do objeto (giram junto), desenho na tela
+    vec3 ge = (qh + vec3(0.0, s * 0.05, 0.0)) * 13.0;
+    vec3 ce = floor(ge);
+    float hs = hash3(ce);
+    vec3 pe = ce + 0.2 + 0.6 * vec3(hash3(ce + 1.7), hash3(ce + 4.1), hash3(ce + 8.3));
+    vec3 dd = ge - pe;
+    float zd = -dd.x * S + dd.z * Cc;
+    vec2 de = vec2(dd.x * Cc + dd.z * S, dd.y * gCp - zd * gSp) * 13.0;
+    float pisca = smoothstep(0.55, 1.0, sin(uT * (1.2 + hs * 2.0) + hs * 40.0)) * step(0.6, hs);
+    float est = pisca * (exp(-abs(de.x) * 2.2 - abs(de.y) * 9.0) + exp(-abs(de.y) * 2.2 - abs(de.x) * 9.0));
+    c += vec3(0.9, 0.95, 1.0) * est * 0.9;
+    cab = vec4(c * aH, aH);
+  }
+
+  // ---------- fumaça: sobe das pontas do cabelo (raios grossos deslocados para baixo) ----------
+  vec4 fum = vec4(0.0);
+  if (uEmite > 0.0) {
+    vec2 c1 = curl(ar * vec2(1.8, 1.4) + vec2(0.0, s * 0.50));
+    float em = 0.0;
+    for (int i = 1; i <= 4; i++) {
+      float fi = float(i);
+      vec2 xy = ar + vec2(0.0, 0.028 * fi) + c1 * 0.010 * fi - uVento * 0.6 * fi;
+      float za, zb;
+      if (!caixa(xy, S, Cc, za, zb)) continue;
+      float m = 0.0;
+      for (float zz = zb; zz > za; zz -= 0.024) {
+        vec2 rg = textureLod(uVol, tcv(raio(xy, zz, S, Cc)), 2.0).rg;
+        m = max(m, smoothstep(0.30, 0.55, rg.r) * smoothstep(0.20, 0.55, rg.g));
+      }
+      em += m * (1.10 - 0.24 * fi);
+    }
+    em *= uEmite * 0.6;
+    if (em > 0.01) {
+      vec3 cEsc = vec3(0.20, 0.31, 0.66) * uTint;
+      vec3 cMed = vec3(0.40, 0.56, 0.86) * uTint;
+      vec3 cCla = vec3(0.84, 0.90, 0.97) * mix(vec3(1.0), uTint, 0.4);
+      float n = (ruido(ar * vec2(3.6, 2.5) + vec2(0.0, s * 1.5) + c1 * 0.35 + 3.1) * 0.72
+               + ruido(ar * vec2(7.5, 5.2) + vec2(s * 0.2, s * 2.4) + 9.7) * 0.28) * 0.5 + 0.5;
+      float dens = min(em, 1.15) * n * 1.25;
+      dens *= smoothstep(-0.18, -0.02, a.y);
+      float t1 = smoothstep(0.36, 0.39, dens);
+      float t2 = smoothstep(0.60, 0.63, dens);
+      float t3 = smoothstep(0.90, 0.93, dens);
+      vec3 col = mix(cEsc, cMed, t2);
+      col = mix(col, cCla, t3);
+      float al = t1 * mix(0.55, 0.95, t2);
+      fum = vec4(col * al, al);
+    }
+  }
+
+  // ---------- composição: fumaça, cabelo de trás, orelha de trás, crânio, cabelo da frente, orelha da frente ----------
+  float sTras = S >= 0.0 ? 1.0 : -1.0;
+  float zOT, zOF;
+  vec4 oT = orelha(ar, sTras, S, Cc, zOT);
+  oT.rgb *= 1.0 - 0.70 * abs(S);
+  vec4 oF = orelha(ar, -sTras, S, Cc, zOF);
+  oF.rgb *= 1.0 + 0.25 * abs(S);
+  float frente = ros.a < 0.01 ? 1.0 : smoothstep(-0.006, 0.006, zh - zsk);
+
+  // cabelo atrás do crânio
+  vec4 tras = fum;
+  tras = cab + tras * (1.0 - cab.a);
+  tras = oT + tras * (1.0 - oT.a);
+  float halo = textureLod(uRos, vec2(cx + hw * sw, Yr + 0.008), 3.6).a;
+  halo = max(halo, 0.80 * textureLod(uRos, vec2(cx + hw * sw, Yr + 0.026), 4.8).a);
+  tras.rgb *= 1.0 - 0.60 * smoothstep(0.0, 0.75, halo) * (1.0 - ros.a);
+  tras = ros + tras * (1.0 - ros.a);
+  // cabelo na frente do crânio
+  vec4 fre = fum;
+  fre = oT + fre * (1.0 - oT.a);
+  fre = ros + fre * (1.0 - ros.a);
+  vec4 freO = oF + fre * (1.0 - oF.a);   // orelha da frente por baixo do cabelo
+  fre = cab + fre * (1.0 - cab.a);
+  freO = cab + freO * (1.0 - cab.a);
+  vec4 cor = mix(tras, fre, frente);
+  cor = oF + cor * (1.0 - oF.a);
+  // de costas o cabelo da nuca passa na frente da raiz da orelha: ela só fica por cima onde está mais perto que ele
+  float esconde = (1.0 - smoothstep(-0.30, 0.0, Cc)) * step(0.001, cab.a) * (1.0 - smoothstep(-0.01, 0.01, zOF - zh)) * frente;
+  cor = mix(cor, freO, esconde);
+
+  saida = vec4(cor.rgb + uFundo * (1.0 - cor.a), 1.0);
+#if DBG == 1
+  saida = vec4(aH, ros.a, frente * aH, 1.0);
+#elif DBG == 2
+  saida = vec4(mix(uFundo, dbgPeso, aH) + ros.rgb * 0.5, 1.0);
+#endif
+}`.replace('#version 300 es\nprecision', '#version 300 es\n#define DBG ' + (Number(P.get('dbg')) || 0) + '\nprecision');
+
+function compila(tipo, src) {
+  const s = gl.createShader(tipo); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+let prog, U = {};
+function montaPrograma() {
+  prog = gl.createProgram();
+  gl.attachShader(prog, compila(gl.VERTEX_SHADER, VS));
+  gl.attachShader(prog, compila(gl.FRAGMENT_SHADER, FS));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+  const n = gl.getProgramParameter(prog, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) { const nome = gl.getActiveUniform(prog, i).name.replace(/\[0\]$/, ''); U[nome] = gl.getUniformLocation(prog, nome); }
+  gl.bindVertexArray(gl.createVertexArray());
+}
+function carregaImg(src) { return new Promise((ok, erro) => { const i = new Image(); i.onload = () => ok(i); i.onerror = erro; i.src = src; }); }
+function textura(unid, img, dados, semMip, perto) {
+  const t = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unid); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !dados);
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, dados ? gl.NONE : gl.BROWSER_DEFAULT_WEBGL);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, img);
+  if (!semMip) gl.generateMipmap(gl.TEXTURE_2D);
+  const filtro = perto ? gl.NEAREST : gl.LINEAR;
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, semMip ? filtro : gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filtro);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+}
+// atlas de fatias (16 colunas) -> textura 3D RG8 [z][y][x]
+function volume(unid, img) {
+  const N = REG.N, cv = document.createElement('canvas');
+  cv.width = img.width; cv.height = img.height;
+  const c2 = cv.getContext('2d', { willReadFrequently: true });
+  c2.drawImage(img, 0, 0);
+  const px = c2.getImageData(0, 0, cv.width, cv.height).data;
+  const W = cv.width, dados = new Uint8Array(N * N * N * 2);
+  for (let z = 0; z < N; z++) {
+    const r = Math.floor(z / REG.col), c = z % REG.col;
+    for (let y = 0; y < N; y++) {
+      let o = ((r * N + y) * W + c * N) * 4, d = (z * N + y) * N * 2;
+      for (let x = 0; x < N; x++, o += 4, d += 2) { dados[d] = px[o]; dados[d + 1] = px[o + 1]; }
+    }
+  }
+  const t = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unid); gl.bindTexture(gl.TEXTURE_3D, t);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage3D(gl.TEXTURE_3D, 0, gl.RG8, N, N, N, 0, gl.RG, gl.UNSIGNED_BYTE, dados);
+  gl.generateMipmap(gl.TEXTURE_3D);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  for (const e of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, e, gl.CLAMP_TO_EDGE);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+  return t;
+}
+// camadas = uma imagem por vista; perto = profundidade (sem mip, sem filtro: não mistura frente com fundo)
+function vistas(unid, imgs, perto) {
+  const w = imgs[0].width, h = imgs[0].height;
+  const t = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unid); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+  gl.texStorage3D(gl.TEXTURE_2D_ARRAY, perto ? 1 : 1 + Math.floor(Math.log2(Math.max(w, h))), gl.RGBA8, w, h, imgs.length);
+  imgs.forEach((im, i) => gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, i, w, h, 1, gl.RGBA, gl.UNSIGNED_BYTE, im));
+  if (!perto) gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, perto ? gl.NEAREST : gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, perto ? gl.NEAREST : gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+}
+
+// ---------------- roteiro (graus; yaw + = rosto vai para a direita da tela; pitch + = olha para cima) ----------------
+// [t, yaw, pitch]: volta de 360°, só pitch de frente (cima, volta, baixo, volta), combinado em yaw 40 (cima, baixo, volta).
+// O roteiro é o alvo; a cabeça segue com a mola aprovada (passa um pouco do ponto e assenta).
+const D = Math.PI / 180;
+const K = [[0.0, 0, 0], [0.8, 0, 0], [12.8, 360, 0], [13.6, 360, 0],
+  [15.2, 360, 25], [15.8, 360, 25], [17.4, 360, 0], [18.0, 360, 0], [19.6, 360, -25], [20.2, 360, -25], [21.8, 360, 0], [22.4, 360, 0],
+  [24.0, 400, 0], [24.4, 400, 0], [26.0, 400, 25], [26.4, 400, 25], [28.0, 400, -25], [28.4, 400, -25], [29.8, 360, 0], [30.4, 360, 0]];
+const DUR = K[K.length - 1][0];
+const MOLA = [55, 7.5];
+function curva(u) { return u * u * (3 - 2 * u); }
+function roteiro(t) {
+  const volta = Math.floor(t / DUR);   // repete somando 360°: o alvo nunca desgira a cabeça de volta
+  t -= volta * DUR;
+  for (let i = 0; i < K.length - 1; i++) {
+    const [t0, y0, p0] = K[i], [t1, y1, p1] = K[i + 1];
+    if (t <= t1) { const c = curva((t - t0) / (t1 - t0)); return [(y0 + (y1 - y0) * c + 360 * volta) * D, (p0 + (p1 - p0) * c) * D]; }
+  }
+  return [(K[K.length - 1][1] + 360 * volta) * D, 0];
+}
+
+const COR = [0.32, 0.90, 1.00];
+const S = {};
+let manual = null;
+function zera() {
+  Object.assign(S, { t: 0, rolo: 0, ang: 0, angC: 0, angCv: 0, deslX: 0, deslY: 0, ventoX: 0, ventoY: 0,
+    yaw: roteiro(0)[0], yawV: 0, pit: 0, pitV: 0, omega: 0, agito: 0, tRot: 0, mouse: S.mouse || null });
+  if (ANG_FIXO !== null) S.yaw = ANG_FIXO;
+  if (PIT_FIXO !== null) S.pit = PIT_FIXO;
+  S.deslX = 0.022 * Math.sin(S.yaw);
+}
+zera();
+
+window.addEventListener('mousemove', (ev) => {
+  if (GRAVAR) return;
+  const r = tela.getBoundingClientRect();
+  S.mouse = [(ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height];
+});
+document.addEventListener('mouseleave', () => { S.mouse = null; });
+
+function passo(dt) {
+  S.t += dt; S.tRot += dt;
+  const t = S.t;
+  const ant = S.yaw;
+  let [alvo, alvoP] = roteiro(S.tRot);
+  if (manual !== null) { alvo = manual; alvoP = 0; S.tRot = 0; }
+  else if (S.mouse && !GRAVAR) {
+    const mx = Math.max(-0.25, Math.min(1.25, S.mouse[0])), my = Math.max(-0.25, Math.min(1.25, S.mouse[1]));
+    alvo = Math.max(-1, Math.min(1, (mx - 0.5) * 2.2)) * MAX * D;
+    alvoP = -Math.max(-1, Math.min(1, (my - 0.5) * 2.2)) * 25 * D;
+    S.tRot = 0;
+  }
+  if (ANG_FIXO !== null) S.yaw = ANG_FIXO;
+  else { S.yawV += (-MOLA[0] * (S.yaw - alvo) - MOLA[1] * S.yawV) * dt; S.yaw += S.yawV * dt; }
+  if (PIT_FIXO !== null) S.pit = PIT_FIXO;
+  else { S.pitV += (-MOLA[0] * (S.pit - alvoP) - MOLA[1] * S.pitV) * dt; S.pit += S.pitV * dt; }
+  const om = (S.yaw - ant) / dt;
+  S.omega += (om - S.omega) * (1 - Math.exp(-dt * 12));
+  const ag = Math.min(1, Math.abs(S.omega) / 2.2);
+  S.agito += (ag - S.agito) * (1 - Math.exp(-dt * (ag > S.agito ? 8 : 1.6)));
+  S.rolo = (S.rolo + dt * 0.30 * (1 + 0.8 * S.agito)) % 2000;
+  S.ventoX += (-S.omega * 0.007 - S.ventoX) * (1 - Math.exp(-dt * 5));
+  S.ventoX = Math.max(-0.035, Math.min(0.035, S.ventoX));
+  const osc = 0.020 * Math.sin(t * 0.52) + 0.009 * Math.sin(t * 1.31 + 1.0) + 0.004 * Math.sin(t * 2.7 + 2.0);
+  const k = 1 - Math.exp(-dt * 3.5);
+  const inclina = -0.008 * Math.sin(S.yaw) - 0.012 * Math.max(-1, Math.min(1, S.omega / 3));
+  S.ang += (osc * 0.7 + inclina - S.ang) * k;
+  S.deslX += (0.022 * Math.sin(S.yaw) - S.deslX) * k;
+  const mergulho = 0.010 * Math.min(1, Math.abs(S.omega) / 2.0);
+  S.deslY += (0.0035 * Math.sin(t * 0.9) + mergulho - S.deslY) * (1 - Math.exp(-dt * 6));
+}
+
+function uniformes() {
+  const t = S.t;
+  gl.uniform1f(U.uT, t % 3600);
+  gl.uniform1f(U.uRolo, S.rolo);
+  gl.uniform1f(U.uAng, S.ang);
+  gl.uniform1f(U.uYaw, S.yaw);
+  gl.uniform1f(U.uPit, S.pit);
+  gl.uniform1f(U.uKP, KP);
+  gl.uniform2f(U.uDesl, S.deslX, S.deslY);
+  gl.uniform2f(U.uVento, S.ventoX, S.ventoY);
+  gl.uniform3fv(U.uSigCor, COR);
+  gl.uniform3fv(U.uCorRef, PERFIL.corReflexo);
+  gl.uniform1f(U.uPulso, 0.78 + 0.16 * Math.sin(t * 1.6) + 0.04 * Math.sin(t * 4.1));
+  gl.uniform1f(U.uTurb, 1.0 + 0.35 * S.agito);
+  gl.uniform1f(U.uEmite, (1.0 + 0.22 * S.agito) * Number(P.has('fumaca') ? P.get('fumaca') : 0));
+  gl.uniform1f(U.uSopro, Number(P.has('sopro') ? P.get('sopro') : 0.45));
+  gl.uniform1f(U.uCola, Number(P.has('cola') ? P.get('cola') : 0));
+  gl.uniform3f(U.uTint, 1, 1, 1);
+  gl.uniform3fv(U.uFundo, FUNDO);
+}
+
+const medidas = [];
+function desenha() {
+  const t0 = performance.now();
+  gl.viewport(0, 0, tela.width, tela.height);
+  uniformes();
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  if (FINISH) gl.finish();
+  if (MEDIR) medidas.push(performance.now() - t0);
+}
+
+window.omniRender = (t) => {
+  const SUB = 1 / 240;
+  if (t < S.t) zera();
+  while (S.t < t - 1e-9) passo(Math.min(SUB, t - S.t));
+  desenha();
+  return true;
+};
+window.omniVira = (graus) => {
+  if (graus === null || graus === undefined) { manual = null; return null; }
+  const g = Math.max(-MAX, Math.min(MAX, Number(graus)));
+  manual = g * D; return g;
+};
+window.omniDuracao = DUR;
+window.omniMax = MAX;
+window.omniMedidas = () => medidas.slice();
+
+(async () => {
+  try {
+    montaPrograma();
+    const [iv, ir, iaux, io, ibr, iaro, ...resto] = await Promise.all([IMG.vol, IMG.rosto, IMG.aux,
+      IMG.orelhas, IMG.brilho, IMG.aro, ...IMG.vistas, ...IMG.profs].map(carregaImg));
+    volume(0, iv);
+    vistas(1, resto.slice(0, NV));
+    vistas(2, resto.slice(NV), true);
+    textura(4, ir, false); textura(5, iaux, true); textura(6, io, false); textura(7, ibr, true); textura(8, iaro, true, true);
+    gl.uniform1i(U.uVol, 0); gl.uniform1i(U.uVis, 1); gl.uniform1i(U.uProf, 2);
+    gl.uniform1i(U.uRos, 4); gl.uniform1i(U.uAux, 5); gl.uniform1i(U.uOre, 6); gl.uniform1i(U.uBri, 7); gl.uniform1i(U.uAro, 8);
+    gl.uniform3fv(U.uPerf, new Float32Array(PERFIL.cxhw.flat()));
+    gl.uniform1f(U.uPerfY0, PERFIL.y0); gl.uniform1f(U.uPerfY1, PERFIL.y1);
+    gl.uniform4fv(U.uVReg, new Float32Array(REG.vistas.flatMap((v) => [v.S, v.C, v.ax, v.ay])));
+    gl.uniform1fv(U.uVK, new Float32Array(REG.vistas.map((v) => v.k)));
+    window.omniPronto = true;
+    if (GRAVAR) { window.omniRender(0); return; }
+    const laco = (dt) => { let resto = Math.min(0.1, dt); while (resto > 1e-6) { const d = Math.min(1 / 120, resto); passo(d); resto -= d; } desenha(); };
+    let ant = performance.now(), acum = 0;
+    const passoQuadro = 1000 / FPS - 0.5;
+    const raf = (agora) => {
+      requestAnimationFrame(raf);
+      acum += agora - ant; ant = agora;
+      if (acum < passoQuadro) return;
+      const dt = acum / 1000; acum = 0;
+      laco(dt);
+    };
+    requestAnimationFrame(raf);
+  } catch (e) { falha(String(e && e.message || e)); console.error(e); }
+})();
+</script>
+</body>
+</html>

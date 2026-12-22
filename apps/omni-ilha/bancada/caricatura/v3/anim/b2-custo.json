@@ -1,0 +1,134 @@
+{
+  "maquina": "notebook do Weriton: NVIDIA GeForce GTX 1650 + Intel i5-10500H (6 núcleos / 12 threads); Electron 33.4.11 (do omni-desktop), ANGLE D3D11",
+  "tecnica": "B2 cel-shaded: arte pintada em 3 camadas (cabelo, rosto, aux) 640x640 + 1 passe de fragment shader WebGL2 (curl noise + erosão + fumaça procedural)",
+  "resumo": {
+    "quadrosEm20s": 1212,
+    "fps": 60.6,
+    "desenhoMsMedia": 0.059,
+    "desenhoMsP95": 0.1,
+    "desenhoInclui": "uniformes + drawArrays + gl.finish (espera a GPU terminar o quadro)",
+    "cpuProcessoRenderPctDeUmNucleo": 6.648,
+    "cpuProcessoRenderPctDaMaquina_appGetAppMetrics": 0.554,
+    "cpuProcessoGpuPctDeUmNucleo": 12.645,
+    "memoriaRenderMB_workingSet": 94.959,
+    "memoriaRenderMB_privado": 30.53,
+    "memoriaGpuProcessoMB_workingSet": 133.264,
+    "texturasNaGpuMB": 6.2
+  },
+  "leitura": [
+    "percentCPUUsage do app.getAppMetrics já vem dividido pelos 12 núcleos lógicos (0,55 = 0,55% da máquina = ~6,6% de um núcleo), conferido pelo cumulativeCPUUsage.",
+    "Janela escondida comum segura requestAnimationFrame em ~1 fps, por isso a medida principal é offscreen:true + setFrameRate(60), que roda rAF a 60 fps de verdade sem mostrar janela.",
+    "O offscreen copia cada quadro da GPU para a CPU (evento paint): isso infla GPU e Browser e não existe na ilha de verdade. A variante timer (janela escondida comum, setInterval 60 Hz) mostra o piso: render 1.237% e GPU 1.02% de um núcleo. O custo real na ilha visível fica entre as duas.",
+    "O desenho em si fica abaixo da resolução do performance.now (~0,1 ms): o shader é um passe só em 400x400 (160 mil pixels)."
+  ],
+  "medidas": {
+    "offscreen_comFinish_principal": {
+      "maquina": "GTX 1650 + i5-10500H (notebook do Weriton)",
+      "gpuRelatada": "ANGLE (NVIDIA, NVIDIA GeForce GTX 1650 (0x00001F9D) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "janela": "400x400 escondida (show:false), DPR 1, 60 fps pedidos, offscreen:true + setFrameRate(60), laço requestAnimationFrame",
+      "segundos": 20,
+      "modo": "com gl.finish() dentro da medida (inclui o tempo da GPU terminar o quadro)",
+      "quadros": 1212,
+      "fpsMedido": 60.6,
+      "desenhoMs": {
+        "media": 0.059,
+        "p95": 0.1,
+        "max": 0.4
+      },
+      "cpuPctRender": {
+        "media": 0.554,
+        "max": 0.753
+      },
+      "cpuPctGpuProcesso": {
+        "media": 1.054
+      },
+      "cpuPctBrowser": {
+        "media": 0.57
+      },
+      "cpuPctDeUmNucleoPorTempoAcumulado": {
+        "GPU": 12.645,
+        "Utility": 0.089,
+        "render": 6.648,
+        "Browser": 6.838
+      },
+      "memoriaMB": {
+        "renderWorkingSet": 94.959,
+        "renderPrivado": 30.53,
+        "gpuProcessoWorkingSet": 133.264
+      },
+      "observacao": "cpuPct* vem do percentCPUUsage do app.getAppMetrics (amostra por segundo); cpuPctDeUmNucleoPorTempoAcumulado = delta do cumulativeCPUUsage / tempo de relógio (100 = um núcleo lógico inteiro; o i5-10500H tem 12). performance.now tem resolução de ~0,1 ms no Chromium, então ms abaixo disso são média de ticks."
+    },
+    "offscreen_semFinish": {
+      "maquina": "GTX 1650 + i5-10500H (notebook do Weriton)",
+      "gpuRelatada": "ANGLE (NVIDIA, NVIDIA GeForce GTX 1650 (0x00001F9D) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "janela": "400x400 escondida (show:false), DPR 1, 60 fps pedidos, offscreen:true + setFrameRate(60), laço requestAnimationFrame",
+      "segundos": 20,
+      "modo": "sem gl.finish (custo de CPU para emitir o quadro; GPU assíncrona)",
+      "quadros": 1214,
+      "fpsMedido": 60.7,
+      "desenhoMs": {
+        "media": 0.049,
+        "p95": 0.1,
+        "max": 0.2
+      },
+      "cpuPctRender": {
+        "media": 0.543,
+        "max": 0.654
+      },
+      "cpuPctGpuProcesso": {
+        "media": 0.968
+      },
+      "cpuPctBrowser": {
+        "media": 0.503
+      },
+      "cpuPctDeUmNucleoPorTempoAcumulado": {
+        "Utility": 0.038,
+        "Browser": 6.038,
+        "render": 6.522,
+        "GPU": 11.619
+      },
+      "memoriaMB": {
+        "renderWorkingSet": 84.437,
+        "renderPrivado": 30.652,
+        "gpuProcessoWorkingSet": 106.714
+      },
+      "observacao": "cpuPct* vem do percentCPUUsage do app.getAppMetrics (amostra por segundo); cpuPctDeUmNucleoPorTempoAcumulado = delta do cumulativeCPUUsage / tempo de relógio (100 = um núcleo lógico inteiro; o i5-10500H tem 12). performance.now tem resolução de ~0,1 ms no Chromium, então ms abaixo disso são média de ticks."
+    },
+    "janelaEscondida_timer60Hz_semFinish": {
+      "maquina": "GTX 1650 + i5-10500H (notebook do Weriton)",
+      "gpuRelatada": "ANGLE (NVIDIA, NVIDIA GeForce GTX 1650 (0x00001F9D) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "janela": "400x400 escondida (show:false), DPR 1, 60 fps pedidos, janela comum escondida, laço setInterval 16,7 ms",
+      "segundos": 20,
+      "modo": "sem gl.finish (custo de CPU para emitir o quadro; GPU assíncrona)",
+      "quadros": 1261,
+      "fpsMedido": 63.05,
+      "desenhoMs": {
+        "media": 0.046,
+        "p95": 0.1,
+        "max": 0.5
+      },
+      "cpuPctRender": {
+        "media": 0.103,
+        "max": 0.17
+      },
+      "cpuPctGpuProcesso": {
+        "media": 0.085
+      },
+      "cpuPctBrowser": {
+        "media": 0.031
+      },
+      "cpuPctDeUmNucleoPorTempoAcumulado": {
+        "Utility": 0.039,
+        "Browser": 0.375,
+        "GPU": 1.02,
+        "render": 1.237
+      },
+      "memoriaMB": {
+        "renderWorkingSet": 72.515,
+        "renderPrivado": 29.136,
+        "gpuProcessoWorkingSet": 87.531
+      },
+      "observacao": "cpuPct* vem do percentCPUUsage do app.getAppMetrics (amostra por segundo); cpuPctDeUmNucleoPorTempoAcumulado = delta do cumulativeCPUUsage / tempo de relógio (100 = um núcleo lógico inteiro; o i5-10500H tem 12). performance.now tem resolução de ~0,1 ms no Chromium, então ms abaixo disso são média de ticks."
+    }
+  }
+}

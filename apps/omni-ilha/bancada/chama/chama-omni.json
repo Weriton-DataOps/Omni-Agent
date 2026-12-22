@@ -1,0 +1,10 @@
+{
+  "origem": "C:/Users/wp.santos/Documents/Overcore Studio/apps/omni-pessoal/recursos/arte-omni.png",
+  "largura": 903,
+  "altura": 1232,
+  "cx": 450.5,
+  "cy": 548.0,
+  "R": 181.0,
+  "espessuraTraco": 19,
+  "nota": "cx, cy, R em px do recorte; mesmo R do nucleo.js (eixo do traço do anel)"
+}
