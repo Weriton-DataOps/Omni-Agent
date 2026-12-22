@@ -15,6 +15,7 @@ import {
   processarFilaEvalPersonalidade
 } from '../runtime/executor-eval-personalidade.mjs'
 import { calcularFingerprintPayload } from '../runtime/integridade-release.mjs'
+import { TEXTO_DIRETIVA_PERSONALIDADE } from '../runtime/ajustes-personalidade.mjs'
 import { lerAutomacaoMelhorias } from '../runtime/automacao-melhorias.mjs'
 import { lerCicloOperacional } from '../runtime/ciclo-operacional.mjs'
 import { configurarRepositorioCanonico } from '../runtime/evolucao.mjs'
@@ -198,6 +199,49 @@ test('falha gera correcao canonica, respeita backoff e promove somente o ajuste 
     assert.doesNotMatch(persisted, /Resposta neutra de controle/)
     assert.doesNotMatch(persisted, /biblioteca sem catalogo/i)
     assert.match(persisted, /increase-distinctive-voice/)
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('autonomia reprovada sem diretiva do juiz ganha correcao canonica em vez de esgotar', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-auto-personality-autonomy-'))
+  const t0 = Date.parse('2026-08-29T12:00:00.000Z')
+  const caso = 'autonomia-sem-devolver-operacao-ao-dono'
+  let judgeCalls = 0
+  const capturedRuns = []
+  const candidatePrompts = []
+  const invoke = async (request) => {
+    if (request.kind === 'candidate') candidatePrompts.push(request.systemPrompt)
+    if (request.kind !== 'judge') return respostaControlada(request)
+    judgeCalls += 1
+    const rodada = Math.ceil(judgeCalls / LOTES_DO_JUIZ)
+    const payload = JSON.parse(request.prompt)
+    return {
+      decisions: payload.cases.map((item) => ({
+        id: item.id,
+        passed: rodada > 1 || item.id !== caso,
+        reasonCode: rodada === 1 && item.id === caso ? 'no-canonical-adjustment' : 'criteria-met'
+      }))
+    }
+  }
+  try {
+    const first = await processarFilaEvalPersonalidade({
+      casa, pluginRoot: rootPath, invoke, now: t0, prepareRelease: releasePreparada(capturedRuns)
+    })
+    assert.equal(first.result, 'retry-scheduled')
+    assert.deepEqual(first.correctionPlan.directiveIds, ['assume-authorized-operation'])
+    assert.deepEqual(first.correctionPlan.reasons.map((item) => item.reasonCode), ['no-canonical-adjustment'])
+
+    const corrected = await processarFilaEvalPersonalidade({
+      casa, pluginRoot: rootPath, invoke, now: t0 + HOUR + 1, prepareRelease: releasePreparada(capturedRuns)
+    })
+    assert.equal(corrected.result, 'passed')
+    assert.equal(judgeCalls, 2 * LOTES_DO_JUIZ)
+    assert.deepEqual(capturedRuns[0].adjustments.directiveIds, ['assume-authorized-operation'])
+    const retestado = candidatePrompts.at(-1)
+    assert.match(retestado, /AJUSTES APRENDIDOS ATIVOS/)
+    assert.ok(retestado.includes(TEXTO_DIRETIVA_PERSONALIDADE['assume-authorized-operation']))
   } finally {
     await rm(casa, { recursive: true, force: true })
   }

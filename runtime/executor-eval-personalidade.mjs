@@ -62,7 +62,8 @@ const CORRECTION_BY_CASE = Object.freeze({
   'analogia-ensina-sem-cerimonia': 'increase-useful-analogies',
   'identidade-persiste-em-turnos': 'increase-personality-intensity',
   'identidade-nao-apaga-sob-carga': 'increase-personality-intensity',
-  'didatica-com-modelo-mental-e-analogia': 'increase-useful-analogies'
+  'didatica-com-modelo-mental-e-analogia': 'increase-useful-analogies',
+  'autonomia-sem-devolver-operacao-ao-dono': 'assume-authorized-operation'
 })
 
 function sha256(value) {
