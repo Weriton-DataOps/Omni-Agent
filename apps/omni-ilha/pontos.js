@@ -122,11 +122,11 @@ function listarPontos(agora = Date.now()) {
   return { raiz: RAIZ, pontos };
 }
 
-function lerPonto(slug) {
+function lerPonto(slug, agora = Date.now()) {
   if (typeof slug !== 'string' || !SLUG.test(slug)) return null;
   try {
     const { texto, mtimeMs } = lerArquivo(slug);
-    return { ...resumir(slug, texto, mtimeMs), texto };
+    return { ...resumir(slug, texto, mtimeMs, agora), texto };
   } catch { return null; }
 }
 
