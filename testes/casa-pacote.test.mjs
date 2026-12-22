@@ -82,14 +82,14 @@ function semear(casa, env) {
   comBancoDaCasa(casa, 'omni', (db) => registrarDespacho(db, { agente: 'oraculo', execucao: 'e1' }, { maquina: 'origem' }), env)
 }
 
-test('exportar grava os dois bancos e o manifesto que confere com eles', () => comCasa(({ pasta, casa, env }) => {
+test('exportar grava os três bancos e o manifesto que confere com eles', () => comCasa(({ pasta, casa, env }) => {
   semear(casa, env)
   const saida = join(pasta, 'pacote')
   const r = exportarCasa(casa, saida, { env, omni: '9.9.9', agora: '2026-11-10T00:00:00.000Z', maquina: 'origem' })
-  assert.deepEqual(readdirSync(saida).sort(), ['manifesto.json', 'nucleo.db', 'omni.db'])
+  assert.deepEqual(readdirSync(saida).sort(), ['actions.db', 'manifesto.json', 'nucleo.db', 'omni.db'])
   const m = JSON.parse(readFileSync(join(saida, 'manifesto.json'), 'utf8'))
   assert.equal(m.formato, 'omni-casa-pacote'); assert.equal(m.versao, 1); assert.equal(m.omni, '9.9.9'); assert.equal(m.maquina, 'origem')
-  for (const nome of ['nucleo', 'omni']) {
+  for (const nome of ['nucleo', 'omni', 'actions']) {
     const bytes = readFileSync(join(saida, `${nome}.db`))
     assert.equal(m.bancos[nome].sha256, sha256(bytes))
     // Bytes 18 e 19 do cabeçalho: 1 = rollback journal, 2 = WAL. Pacote é arquivo só, sem -wal.
@@ -157,12 +157,46 @@ test('importar numa casa vazia traz tudo igual e fecha sem -wal', () => comCasa(
   const r = importarCasa(d.casa, saida, { env: d.env })
   assert.equal(r.importado, true); assert.equal(r.backup, null)
   const m = JSON.parse(readFileSync(join(saida, 'manifesto.json'), 'utf8'))
-  for (const nome of ['nucleo', 'omni']) {
+  for (const nome of ['nucleo', 'omni', 'actions']) {
     const vivo = comBancoDaCasa(d.casa, nome, (db) => retratoDoBanco(db), d.env)
     assert.deepEqual(compararRetratos(m.bancos[nome], vivo), [], nome)
   }
   assert.equal(r.bancos.omni.linhas, Object.values(m.bancos.omni.tabelas).reduce((s, t) => s + t.linhas, 0))
   assert.deepEqual(readdirSync(join(d.casa, 'casa')).filter((n) => n.endsWith('.importando')), [])
+}))
+
+// Pacote exportado antes de 22/12/2026: só nucleo e omni. Tem que conferir, importar e deixar quieto o
+// actions.db que a casa de destino já tem (o pacote não fala dele).
+function pacoteAntigo(c) {
+  const saida = pacotePronto(c)
+  rmSync(join(saida, 'actions.db'))
+  const caminho = join(saida, 'manifesto.json')
+  const m = JSON.parse(readFileSync(caminho, 'utf8'))
+  delete m.bancos.actions
+  writeFileSync(caminho, JSON.stringify(m))
+  return saida
+}
+
+test('pacote de antes do actions.db confere e importa sem tocar no actions.db da casa', () => comCasa((c) => {
+  const saida = pacoteAntigo(c)
+  assert.equal(conferirPacote(saida, { env: c.env }).formato, 'omni-casa-pacote')
+  const d = destinoDe(c.pasta)
+  comBancoDaCasa(d.casa, 'actions', () => null, d.env)
+  const arquivoActions = join(d.casa, 'casa', 'actions.db')
+  const antes = sha256(readFileSync(arquivoActions))
+  const r = importarCasa(d.casa, saida, { env: d.env })
+  assert.equal(r.importado, true); assert.equal(r.backup, null)
+  assert.deepEqual(Object.keys(r.bancos).sort(), ['nucleo', 'omni'])
+  assert.equal(sha256(readFileSync(arquivoActions)), antes)
+}))
+
+test('actions.db declarado no manifesto e mal descrito é recusado', () => comCasa((c) => {
+  const saida = pacotePronto(c)
+  const caminho = join(saida, 'manifesto.json')
+  const m = JSON.parse(readFileSync(caminho, 'utf8'))
+  m.bancos.actions.sha256 = 'nao-e-hash'
+  writeFileSync(caminho, JSON.stringify(m))
+  assert.throws(() => conferirPacote(saida, { env: c.env }), { code: 'pacote-invalido' })
 }))
 
 test('casa com banco recusa sem --substituir e não muda nada', () => comCasa((c) => {
