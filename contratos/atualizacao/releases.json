@@ -585,6 +585,12 @@
         "Transcricao local de audio longo no WhatsApp: o prazo cresce com o audio (1x a duracao estimada + 3 min, teto de 30 min) em vez do teto fixo de 3 min, que matava todo audio acima de ~5 min de fala. A mensagem diz quem estourou o prazo e em quantos minutos.",
         "transcrever-local.py usa um thread por nucleo fisico e beam 1 (medido 136 s contra 339 s em 10,5 min de fala). Porte dos dois itens que o veredito do plano 6b aprovou e que tinham ficado so no ramo antigo."
       ]
+    },
+    {
+      "version": "0.41.3",
+      "changes": [
+        "Eval de personalidade: quando o juiz reprovava o caso autonomia-sem-devolver-operacao-ao-dono sem apontar diretiva, a correcao esgotava sem nenhuma tentativa. Agora o caso tem a diretiva canonica assume-authorized-operation (espelho da regra AUTONOMIA NA ENTREGA da persona v3) e ganha o reteste automatico. Os demais casos e gates seguem iguais."
+      ]
     }
   ]
 }

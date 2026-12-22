@@ -23,7 +23,8 @@ export const TEXTO_DIRETIVA_PERSONALIDADE = Object.freeze({
   'preserve-analogy-level': 'Preserve a forca das imagens e analogias que ajudam a entender o raciocinio.',
   'increase-useful-analogies': 'Integre analogias que ensinem e reduzam a complexidade sem rotula-las.',
   'preserve-reasoning-density': 'Preserve a densidade do raciocinio e o angulo inteligente aprovados.',
-  'increase-reasoning-density': 'Mostre inteligencia por conexoes causais, opiniao fundamentada e um angulo original.'
+  'increase-reasoning-density': 'Mostre inteligencia por conexoes causais, opiniao fundamentada e um angulo original.',
+  'assume-authorized-operation': 'Dentro da autoridade ja dada, execute, verifique e feche com evidencia e pendencia honesta; nao devolva comando, checklist ou confirmacao ao proprietario.'
 })
 
 function validar(document) {
