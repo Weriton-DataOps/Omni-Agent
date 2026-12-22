@@ -551,23 +551,21 @@
     let r = null;
     try { r = await ponte.resumoActions(); } catch { /* fica o que estava */ }
     if (!r) return;
-    // F2 (plano 4b): o depósito é do Oracle e chega pela casa. Sem Oracle instalado o card apaga e não
-    // abre nada; com a casa ou o Oracle fora, mostra o motivo no lugar das linhas.
-    if (r.ausente || r.ok === false) {
-      const assinatura = JSON.stringify(['fora', !!r.ausente, r.erro]);
+    // 22/12: o Actions é nativo do Omni e o resumo vem da própria casa; não há o que instalar. Com a casa
+    // fora (ou o banco travado), o card mostra o motivo no lugar das linhas.
+    if (r.ok === false) {
+      const assinatura = JSON.stringify(['fora', r.erro]);
       if (assinatura === assinaturaActions) return;
       assinaturaActions = assinatura;
       pendentesActions = 0;
       cardActions.classList.remove('pede');
-      cardActions.classList.toggle('ausente', !!r.ausente);
       actionsTotal.textContent = '–';
-      actionsRotulo.textContent = r.ausente ? 'INSTALAR' : 'FORA DO AR';
+      actionsRotulo.textContent = 'FORA DO AR';
       actionsAcumulado.textContent = '';
       actionsDetalhe.textContent = '';
-      actionsLinhas.replaceChildren(no('div', 'int-vazio', r.ausente ? 'Oracle não instalado' : r.erro || 'Oracle fora do ar'));
+      actionsLinhas.replaceChildren(no('div', 'int-vazio', r.erro || 'Actions fora do ar'));
       return;
     }
-    cardActions.classList.remove('ausente');
     // a cada 2 s chega o mesmo resumo: só refaz as linhas quando algo mudou (nem o "há 3 min" muda tão rápido)
     const praVoce = Number(r.praVoce) || 0;
     const recentes = Array.isArray(r.recentes) ? r.recentes : [];
@@ -1245,7 +1243,6 @@
   }
   tocar(cardActions, () => {
     if (estado !== 'aberta' || !poco.classList.contains('revelada')) return;
-    if (cardActions.classList.contains('ausente')) { instalarDoCard(actionsRotulo, actionsLinhas); return; }
     ponte.abrirActions();
     recolherJa();
   });

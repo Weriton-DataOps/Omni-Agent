@@ -24,6 +24,7 @@ const { lerSessoes, lerPassos, lerDiff } = require('./sessoes');
 const { resumo: resumoOvercore, lerAgora: lerOvercoreAgora, agir: agirOvercore, ligar: ligarOvercore } = require('./overcore');
 const { criarCasa } = require('./casa-servir');
 const { criarPaineis } = require('./paineis');
+const { criarActionsApi } = require('./actions-api');
 const { podeNavegar } = require('./agentes');
 const { instalarAgente } = require('./instalar-agente');
 const { lerSistema, processos } = require('./sistema');
@@ -72,6 +73,8 @@ let lerCursor = () => screen.getCursorScreenPoint();
 // Nascem no whenReady da instância única; antes disso os cards recebem "a casa ainda não subiu".
 let casa = null;
 let paineis = null;
+// O Actions é nativo do Omni (22/12): a ilha fala com ele direto na casa, sem agente no meio.
+let actionsApi = null;
 
 // Instância única: a segunda sai sem criar janela nem sonda (o whenReady dispara mesmo depois do quit).
 const trava = app.requestSingleInstanceLock();
@@ -235,6 +238,7 @@ if (trava) app.whenReady().then(() => {
   // A casa sobe já; os cards e as janelas dos agentes esperam a mesma subida (iniciar é memoizado).
   casa = criarCasa();
   paineis = criarPaineis({ chamar: casa.chamar });
+  actionsApi = criarActionsApi({ chamar: casa.chamar });
   casa.iniciar().catch(() => { /* o erro fica no estado() e os cards mostram */ });
 
   if (process.env.OMNI_ILHA_TESTE) {
@@ -246,6 +250,8 @@ if (trava) app.whenReady().then(() => {
       trocarCursor: (fn) => { lerCursor = fn; },
       janelaAgente: (nome) => janelasAgente.get(nome)?.janela ?? null,
       abrirAgente: (nome, pagina) => abrirAgente(nome, pagina),
+      janelaActions: () => janelaActions,
+      abrirActions: () => abrirActions(),
       janelaOvercore: () => janelaOvercore,
       janelaCofre: () => janelaCofre,
       abrirCofre: () => abrirCofre(),
@@ -334,8 +340,6 @@ ipcMain.handle('whatsapp', (evento) => (daIlha(evento) ? lerWhatsapp(processos()
 const janelasAgente = new Map(); // agente → { janela, agente: o montado da agentes.js }
 const donoDaJanela = new Map(); // webContents.id → agente
 const abrindo = new Set();
-// O depósito Actions é uma página dentro do painel do Oracle (antes era a janela local desta pasta).
-const PAGINA_ACTIONS = 'actions/actions.html';
 
 // Uma página dentro da pasta da interface do agente, ou null se sai dela ou não existe.
 function paginaDoAgente(a, pagina) {
@@ -409,11 +413,56 @@ ipcMain.handle('agente:api', (evento, entrada) => {
   return paineis.pedir(entrada, doQuadroPrincipal ? donoDaJanela.get(evento.sender.id) : undefined);
 });
 
+// ── janela do Actions (22/12): o Actions é módulo nativo do Omni e a tela dele mora nesta pasta
+// (actions/). Uma só; clicar de novo traz a que existe. Ela só navega dentro de actions/ e, pelo actions:api,
+// só fala com as rotas /v1/actions/* da casa (o token da ilha vale como escopo tela). Não depende de agente
+// nenhum instalado: sem o Oracle, o Actions abre igual.
+const PASTA_ACTIONS = path.join(__dirname, 'actions');
+let janelaActions = null;
+function abrirActions() {
+  if (janelaActions && !janelaActions.isDestroyed()) {
+    if (janelaActions.isMinimized()) janelaActions.restore();
+    if (!ESCONDIDA) { janelaActions.show(); janelaActions.focus(); }
+    return;
+  }
+  const area = screen.getPrimaryDisplay().workArea;
+  const largura = Math.min(1180, area.width - 80);
+  const altura = Math.min(760, area.height - 80);
+  janelaActions = new BrowserWindow({
+    width: largura, height: altura,
+    x: Math.round(area.x + (area.width - largura) / 2), y: Math.round(area.y + (area.height - altura) / 2),
+    minWidth: 640, minHeight: 400, show: false, title: 'Actions', icon: ICONE, backgroundColor: '#121419',
+    titleBarStyle: 'hidden', titleBarOverlay: { color: '#121419', symbolColor: '#9aa2b5', height: 40 },
+    webPreferences: {
+      preload: path.join(PASTA_ACTIONS, 'actions-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webviewTag: false,
+      offscreen: ESCONDIDA,
+    },
+  });
+  const barrar = (ev, url) => { if (!podeNavegar(url, PASTA_ACTIONS)) ev.preventDefault(); };
+  janelaActions.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  janelaActions.webContents.on('will-navigate', barrar);
+  janelaActions.webContents.on('will-redirect', barrar);
+  janelaActions.on('closed', () => { janelaActions = null; });
+  janelaActions.once('ready-to-show', () => { if (!ESCONDIDA) janelaActions?.show(); });
+  janelaActions.loadFile(path.join(PASTA_ACTIONS, 'actions.html'));
+}
+// O canal da janela do Actions: só o quadro principal dela. Outra janela recebe status 0, sem tráfego.
+const daJanelaActions = (evento) => janelaActions && !janelaActions.isDestroyed() && evento.sender === janelaActions.webContents
+  && evento.senderFrame && evento.senderFrame === evento.sender.mainFrame;
+ipcMain.handle('actions:api', (evento, entrada) => {
+  if (!daJanelaActions(evento)) return { status: 0, corpo: { ok: false, erro: 'esta janela não é a do Actions' } };
+  if (!actionsApi) return { status: 0, corpo: SEM_CASA };
+  return actionsApi.pedir(entrada);
+});
 ipcMain.on('abrir-actions', (evento) => {
   if (!daIlha(evento)) return;
   // o Esc global da ilha engoliria o Esc da janela nova: o renderer já o solta ao recolher, aqui é o cinto
   ligarEscape(false);
-  abrirAgente('oraculo', PAGINA_ACTIONS);
+  abrirActions();
 });
 ipcMain.on('abrir-oraculo', (evento) => {
   if (!daIlha(evento)) return;
@@ -452,9 +501,10 @@ ipcMain.on('abrir-overcore', (evento) => {
   abrirOvercore();
 });
 ipcMain.handle('overcore:resumo', (evento) => (daIlha(evento) ? resumoOvercore() : null));
-// os cards do Oracle e do Actions: o resumo vem do Oracle pela casa ({ ausente: true } sem ele instalado)
+// o card do Oracle: o resumo vem do Oracle pela casa ({ ausente: true } sem ele instalado). O do Actions vem
+// da própria casa (nativo do Omni): nunca 'ausente', só o resumo ou o motivo de a casa não ter respondido.
 ipcMain.handle('oracle:resumo', (evento) => (daIlha(evento) ? (paineis ? paineis.resumo('oraculo', '/v1/oraculo/resumo') : SEM_CASA) : null));
-ipcMain.handle('actions:resumo', (evento) => (daIlha(evento) ? (paineis ? paineis.resumo('oraculo', '/v1/actions/resumo') : SEM_CASA) : null));
+ipcMain.handle('actions:resumo', (evento) => (daIlha(evento) ? (actionsApi ? actionsApi.resumo() : SEM_CASA) : null));
 // ── botão INSTALAR do card apagado (F2, plano 5c): ele escolhe a pasta do agente, instalar-agente.js chama o
 // executor e registra as tarefas. Uma instalação por vez. A casa só lê os agentes ao subir, então depois de
 // instalar ela reinicia: o card acende no próximo resumo, sem reabrir a ilha.
