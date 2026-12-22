@@ -15,6 +15,23 @@
       "verificar"
     ]
   },
-  "tarefas": [],
+  "tarefas": [
+    {
+      "id": "actions-visita",
+      "lancador": "omni",
+      "roteiro": "runtime/actions/visita.md",
+      "variaveis": [
+        "MOTIVO",
+        "VISITA",
+        "HOJE",
+        "ACTIONS",
+        "OMNI"
+      ],
+      "quando": {
+        "diaria": "07:00"
+      },
+      "seAtrasada": true
+    }
+  ],
   "credenciais": []
 }

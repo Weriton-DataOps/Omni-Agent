@@ -10,10 +10,10 @@
 // Saída: 0 concluida/pulada, 1 falhou ou recusa, 3 interrompida.
 import { spawn } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { raizDoActions } from './actions/banco.mjs'
 import { ErroDeAcesso, portaDoAgente, tokenVisita } from './casa/acesso-agente.mjs'
 import { comBancoDaCasa, pastaDoBanco } from './casa/banco.mjs'
 import { criarPonteDpapi } from './casa/dpapi.mjs'
@@ -33,6 +33,14 @@ const TETO_SAIDA = 1024 * 1024
 const SAIDA_DO_ESTADO = { concluida: 0, pulada: 0, falhou: 1, interrompida: 3 }
 
 class Recusa extends Error {}
+
+// O que o Omni declara no próprio manifesto é dele (22/12/2026: a visita do Actions, nativa). O mesmo id
+// declarado por outro agente é legado de quando o Actions morava lá (o manifesto do Oracle): não vai ao
+// Agendador — o registrar poda a tarefa velha — mas um `rodar` à mão continua achando a dele.
+export function tarefasAgendaveis(tarefas) {
+  const doOmni = new Set(tarefas.filter((t) => t.agente === 'omni').map((t) => t.id))
+  return tarefas.filter((t) => t.agente === 'omni' || !doOmni.has(t.id))
+}
 
 function lerArgumentos(argv) {
   const [modo, ...resto] = argv
@@ -129,16 +137,16 @@ async function rodarRoteiro(tarefa, pedido, ctx) {
   try { texto = readFileSync(caminho, 'utf8') } catch { throw new ErroDeTarefa('roteiro-ausente', `o roteiro ${tarefa.roteiro} não abriu`) }
 
   const quando = agora()
-  const actions = pedido.seco ?? resolve(env.OMNI_ACTIONS || join(env.USERPROFILE || homedir(), 'Documents', 'Actions'))
+  const actions = pedido.seco ?? raizDoActions(env)
   mkdirSync(actions, { recursive: true })
   let visita = idDaVisita(quando)
   if (existsSync(join(actions, 'visitas', `${visita}.md`))) visita = `${visita}-${String(quando.getSeconds()).padStart(2, '0')}`
   const valores = { MOTIVO: pedido.motivo, VISITA: visita, HOJE: hojeBr(quando), ACTIONS: actions, OMNI: raizOmni, [variavelDoAgente(tarefa.agente)]: raiz }
   const variaveis = tarefa.variaveis ?? []
   let ordem = preencherRoteiro(texto, variaveis, valores)
-  // A seco, as mãos ficam desligadas: o servir do agente fixa a raiz do Actions quando sobe (a de verdade),
-  // então porta e token levariam a escrita da visita para fora da cópia. Medido na prova do plano 5c.
-  if (pedido.seco) ordem = `VISITA A SECO: trabalhe só em ${actions} (cópia). Não use avisar nem risco. As mãos do ${tarefa.agente} ficam desligadas (o servidor dele aponta para o Actions de verdade): leia pelo disco e só grave o registro da visita.\n\n${ordem}`
+  // A seco, as mãos ficam desligadas (OMNI_VISITA_SECO): o actions.db da casa é o de verdade, e a escrita
+  // da visita sairia da cópia. Medido na prova do plano 5c.
+  if (pedido.seco) ordem = `VISITA A SECO: trabalhe só em ${actions} (cópia). Não use avisar nem risco. As mãos do Actions ficam desligadas (o actions.db da casa é o de verdade): leia pelo disco e só grave o registro da visita.\n\n${ordem}`
 
   const ambiente = { ...env, OMNI_VISITA_ID: visita, OMNI_ACTIONS: actions }
   delete ambiente.ELECTRON_RUN_AS_NODE
@@ -195,7 +203,7 @@ export async function rodarTarefa(argv, {
   if (pedido.modo === 'listar') {
     let tarefas
     try {
-      tarefas = comBancoDaCasa(casa, 'nucleo', (db) => listarTarefas(db), env)
+      tarefas = comBancoDaCasa(casa, 'nucleo', (db) => tarefasAgendaveis(listarTarefas(db)), env)
     } catch {
       dizer({ ok: false, erro: 'o nucleo.db não abriu' })
       return 1

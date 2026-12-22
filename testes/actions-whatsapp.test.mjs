@@ -1,6 +1,6 @@
-// O que sobrou do Actions do lado do Omni (F2, plano 5c, T6): o WhatsApp. O depósito (pontos, mesa,
-// projetos, execuções) mora no Oráculo; aqui ficam a aprovação por reação, a cota de avisos e a ponte
-// que acorda a visita — agora pela tarefa do agente, não mais pelo .ps1 velho.
+// O WhatsApp da visita do Actions. O depósito (pontos, mesa, projetos, execuções) é do módulo Actions nativo
+// do Omni (runtime/actions, mexido por runtime/maos-actions.mjs); aqui ficam a aprovação por reação, a cota
+// de avisos e a ponte que acorda a visita — pela tarefa nativa omni/actions-visita.
 // Tudo numa cópia temporária: OMNI_ACTIONS e APPDATA apontam para pastas descartáveis antes dos imports.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -28,10 +28,10 @@ const rodar = (args, env = {}) => {
 }
 
 // ── a ponte acorda a visita ───────────────────────────────────────────────────────────────────────────
-test('visita: a ponte chama a tarefa actions-visita do Oráculo, pelo node que está rodando', () => {
+test('visita: a ponte chama a tarefa nativa actions-visita do Omni, pelo node que está rodando', () => {
   const [comando, args] = comandoDaVisita('aprovacao')
   assert.equal(comando, process.execPath)
-  assert.deepEqual(args, [join(RAIZ_OMNI, 'runtime', 'tarefa-agente.mjs'), 'rodar', 'oraculo', 'actions-visita', '--motivo', 'aprovacao'])
+  assert.deepEqual(args, [join(RAIZ_OMNI, 'runtime', 'tarefa-agente.mjs'), 'rodar', 'omni', 'actions-visita', '--motivo', 'aprovacao'])
   assert.equal(existsSync(args[0]), true, 'o tarefa-agente.mjs existe nessa raiz')
 })
 
@@ -93,11 +93,11 @@ test('reação: registro guarda resposta só de pedido pendente e dentro da vali
   assert.deepEqual(aprov.pendentes().map((p) => p.waId), ['VIVO'])
 })
 
-// ── o script: só WhatsApp; depósito é do Oráculo ──────────────────────────────────────────────────────
-test('script: os comandos do depósito respondem que agora são do Oráculo, sem tocar no Actions', () => {
+// ── o script: só WhatsApp; o depósito é das mãos nativas ──────────────────────────────────────────────
+test('script: os comandos do depósito apontam as mãos nativas do Omni, sem tocar no Actions', () => {
   for (const cmd of ['mesa', 'ponto', 'campo', 'propor-veredito', 'historico', 'propor-item']) {
     const r = rodar([cmd, 'x', 'y'])
-    assert.deepEqual(r, { ok: false, erro: 'comando do depósito: use o omni-actions.mjs do Oráculo' }, cmd)
+    assert.deepEqual(r, { ok: false, erro: 'comando do depósito: use runtime/maos-actions.mjs do Omni' }, cmd)
   }
   assert.equal(existsSync(join(raiz, 'visitas')), false, 'nada foi criado no Actions')
 })

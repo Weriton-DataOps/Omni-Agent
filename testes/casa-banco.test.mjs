@@ -280,7 +280,9 @@ test('cada banco da casa abre com as tabelas do desenho', () => {
   const esperadas = {
     nucleo: ['_diario', '_migracoes', 'agentes', 'chaves', 'instalacoes', 'maquinas', 'sqlite_sequence'],
     omni: ['_diario', '_documentos_no_disco', '_estados_no_disco', '_importacoes', '_migracoes', '_projecoes', 'aprendizado_achados', 'aprendizado_eventos', 'despachos', 'documentos', 'estado_registros', 'estados', 'memoria_meta', 'memorias', 'missao_eventos', 'missoes', 'sqlite_sequence'],
-    cofre: ['_diario', '_importacoes', '_migracoes', '_projecoes', 'credenciais', 'sqlite_sequence', 'usos']
+    cofre: ['_diario', '_importacoes', '_migracoes', '_projecoes', 'credenciais', 'sqlite_sequence', 'usos'],
+    // 22/12: o Actions é nativo do Omni e mora no actions.db da casa
+    actions: ['_conversas', '_conversas_canais', '_cotas', '_diario', '_importacoes', '_migracoes', '_projecoes', '_resumos_ponte', 'anexos', 'documentos', 'entregas', 'execucoes', 'historico', 'pontos', 'projetos_actions', 'sqlite_sequence', 'vereditos', 'visitas']
   }
   try {
     assert.deepEqual(Object.keys(BANCOS), Object.keys(esperadas))

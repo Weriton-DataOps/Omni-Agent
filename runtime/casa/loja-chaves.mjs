@@ -8,7 +8,7 @@ import { NucleoError } from './loja-nucleo.mjs'
 
 export const CHAVES = Object.freeze({
   'ponte-vigia': Object.freeze({
-    descricao: 'leva PONTE_VIGIA e ORACULO_TOKEN (api/oraculo/ponte, do cofre) ao servir do agente oraculo',
+    descricao: 'liga a vigia da ponte do GitHub do Actions (o antigo PONTE_VIGIA) como filha do servir do Omni, com o token do escopo ponte nascido no servir',
     padrao: false
   })
 })

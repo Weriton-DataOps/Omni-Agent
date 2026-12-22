@@ -63,7 +63,14 @@ test('sobe, anuncia a porta só na 1ª linha, serve a saúde e sai 0 quando o st
   // Sem agente nenhum, o servir.json já existe: as mãos sabem que o servir está de pé.
   const arquivo = arquivoServir(pasta, env)
   assert.ok(existsSync(arquivo), 'o servir.json nasce junto com a API')
-  assert.deepEqual(JSON.parse(readFileSync(arquivo, 'utf8')), { pid: s.filho.pid, porta: linha.porta, agentes: [] })
+  assert.deepEqual(JSON.parse(readFileSync(arquivo, 'utf8')), { pid: s.filho.pid, porta: linha.porta, actions: join(env.OMNI_CASA_BANCO, 'Actions'), agentes: [] })
+  // O Actions é nativo: sem agente nenhum instalado (Oracle inclusive), a ilha já lê e escreve nele.
+  const resumo = await chamar(linha.porta, 'GET', '/v1/actions/resumo', { token: TOKEN })
+  assert.equal(resumo.status, 200, resumo.texto)
+  const criada = await chamar(linha.porta, 'POST', '/v1/actions/execucoes', { token: TOKEN, corpo: { instrucao: 'arrumar a gaveta' } })
+  // depósito vazio: quem responde é o domínio do Actions (a regra da execução), não um 404/503 de agente ausente
+  assert.deepEqual({ status: criada.status, corpo: criada.corpo }, { status: 422, corpo: { ok: false, erro: 'a execução precisa de um ponto ou de um projeto' } })
+  assert.ok(existsSync(join(pasta, 'banco', 'actions.db')), 'o actions.db nasce na casa')
   s.filho.stdin.end()
   assert.equal(await s.fim, 0)
   assert.match(s.erros(), /stdin fechou/)
@@ -215,6 +222,7 @@ test('o agente sobe com o token dos agentes: a saúde abre, o chamar dá 403; o 
   const servir = JSON.parse(readFileSync(arquivo, 'utf8'))
   assert.equal(servir.pid, process.pid)
   assert.equal(servir.porta, c.porta)
+  assert.equal(servir.actions, join(c.env.OMNI_CASA_BANCO, 'Actions'), 'casa de teste: o depósito fica ao lado dos bancos, nunca no Documentos do dono')
   const saude = await chamar(c.porta, 'GET', '/v1/saude', { token: TOKEN })
   assert.deepEqual(servir.agentes, [{ agente: 'falso', porta: saude.corpo.agentes[0].porta }])
   assert.ok(!readFileSync(arquivo, 'utf8').includes(TOKEN), 'sem token no servir.json')
@@ -283,6 +291,46 @@ test('agente que entra no ar com fila parada: o carteiro assume sem campainha e 
   assert.equal(c.anotado().some((l) => 'campainha' in l), false)
 })
 
+// A fila nativa: sem agente nenhum, a execução criada pela ilha toca a campainha do Actions e o carteiro a
+// assume no próprio processo (escopo visita, sem token, sem HTTP), com o depósito como destino.
+test('fila nativa do Actions: a execução da ilha é assumida pelo carteiro sem agente nenhum no ar', async (t) => {
+  const { pasta, env } = pastaTemporaria(t)
+  const deposito = join(pasta, 'Actions')
+  mkdirSync(join(deposito, 'pontos'), { recursive: true })
+  writeFileSync(join(deposito, 'pontos', 'ideia.md'), '# Ideia\n\n**Status:** aberto\n**Aberto em:** 01/11/2026\n**Estágio:** em teste\n\n## Histórico\n\n- 01/11/2026 — aberto\n')
+  const ambiente = { ...env, OMNI_ACTIONS: deposito, OMNI_CARTEIRO: 'seco' }
+  const entrada = new PassThrough()
+  let saida = ''
+  let erros = ''
+  const coletor = (anexar) => ({ write: (p) => { anexar(String(p)); return true } })
+  const fim = rodarServir(['--porta', '0'], {
+    env: ambiente, saida: coletor((p) => { saida += p }), erro: coletor((p) => { erros += p }), entrada,
+    sessoes: () => [{ nome: 'sessao-do-deposito', cwd: deposito, status: 'idle', startedAt: 1 }], vigiar: () => null
+  })
+  t.after(async () => { entrada.end(); await fim })
+  await ate(() => saida.includes('\n'), 10_000)
+  const { porta } = JSON.parse(saida.slice(0, saida.indexOf('\n')))
+  assert.match(erros, /Actions reconciliado em .*: 1 ingeridos/, erros)
+
+  const criada = await chamar(porta, 'POST', '/v1/actions/execucoes', { token: TOKEN, corpo: { slug: 'ideia', instrucao: 'arrumar a gaveta' } })
+  assert.equal(criada.status, 200, criada.texto)
+  const id = criada.corpo.dados
+  let recibos = []
+  await ate(async () => {
+    recibos = (await chamar(porta, 'GET', '/v1/despachos?estado=assumido', { token: TOKEN })).corpo.despachos
+    return recibos.length === 1
+  }, 15_000)
+  assert.equal(recibos[0].id, `actions/${id}`)
+  const ex = await chamar(porta, 'GET', `/v1/actions/execucoes/${id}`, { token: TOKEN })
+  assert.equal(ex.corpo.estado, 'enviada')
+  assert.equal(ex.corpo.destino.nome, 'sessao-do-deposito')
+  const pedidos = readdirSync(join(pasta, 'actions', 'pedidos'))
+  assert.equal(pedidos.length, 1)
+  assert.match(readFileSync(join(pasta, 'actions', 'pedidos', pedidos[0]), 'utf8'), /arrumar a gaveta/)
+  entrada.end()
+  assert.equal(await fim, 0)
+})
+
 test('o pedido vira arquivo só com id que não sai da pasta', async (t) => {
   const pasta = mkdtempSync(join(tmpdir(), 'omni-pedidos-'))
   t.after(() => rmSync(pasta, { recursive: true, force: true }))
@@ -296,13 +344,22 @@ test('o pedido vira arquivo só com id que não sai da pasta', async (t) => {
   assert.deepEqual(readdirSync(join(pasta, 'pedidos')), ['20261109-120000-abcd-2.md'])
 })
 
-// --- 0.38.0: a vigia da ponte. A chave da casa nasce desligada; ligada, o servir lê api/oraculo/ponte
-// do cofre (com linha em usos) e passa PONTE_VIGIA e ORACULO_TOKEN só ao filho do oraculo. Sem o token,
-// o agente sobe SEM vigia e a falta fica nas degradações: a ponte não derruba o servir. ---
+// --- 22/12: o Actions é nativo do Omni. A vigia da ponte do GitHub é filha DESTE servir (a chave da casa
+// `ponte-vigia` liga), com um token do escopo ponte que nasce no servir e morre com ele: nada de cofre, e
+// nenhum agente (o Oracle inclusive) recebe PONTE_VIGIA. Vigia que não sobe vira degradação: a ponte não
+// derruba o servir. O `vigiar` aqui é falso (o de verdade abre um processo com o gh). ---
 
-const SEGREDO_DA_PONTE = 'token-da-ponte-que-nunca-aparece-em-log'
+function vigiaFalsa() {
+  const chamadas = []
+  let paradas = 0
+  const vigiar = (opcoes) => {
+    chamadas.push(opcoes)
+    return opcoes.ligada ? { parar: async () => { paradas += 1 } } : null
+  }
+  return { vigiar, chamadas, paradas: () => paradas }
+}
 
-async function servirComOraculo(t, { ligada = false, cofre = true } = {}) {
+async function servirComOraculo(t, { ligada = false, vigiar } = {}) {
   const { pasta, env } = pastaTemporaria(t)
   const registro = join(pasta, 'subidas.jsonl')
   const ponte = ponteFalsa()
@@ -314,66 +371,73 @@ async function servirComOraculo(t, { ligada = false, cofre = true } = {}) {
     registrarAgente(db, JSON.stringify(manifesto), { raiz: RAIZ })
     if (ligada) definirChave(db, 'ponte-vigia', true)
   }, env)
-  const shas = cofre
-    ? comBancoDaCasa(pasta, 'cofre', (db) => garantirTokensDoAgente(db, ponte, 'oraculo', { gerar: () => SEGREDO_DA_PONTE }), env)
-    : { ponte: null }
-  const ambiente = { ...env, AGENTE_FALSO_MODO: 'no-ar', AGENTE_FALSO_REGISTRO: registro }
+  // PONTE_VIGIA no ambiente do próprio servir: nem assim o filho do oraculo a herda.
+  const ambiente = { ...env, AGENTE_FALSO_MODO: 'no-ar', AGENTE_FALSO_REGISTRO: registro, PONTE_VIGIA: 'ligar' }
   const entrada = new PassThrough()
   let saida = ''
   let erros = ''
   const coletor = (anexar) => ({ write: (p) => { anexar(String(p)); return true } })
   const fim = rodarServir(['--porta', '0'], {
-    env: ambiente, saida: coletor((p) => { saida += p }), erro: coletor((p) => { erros += p }), entrada, ponte
+    env: ambiente, saida: coletor((p) => { saida += p }), erro: coletor((p) => { erros += p }), entrada, ponte, vigiar
   })
   t.after(async () => { entrada.end(); await fim })
   await ate(() => saida.includes('\n'), 10_000)
   const { porta } = JSON.parse(saida.slice(0, saida.indexOf('\n')))
   await ate(async () => (await chamar(porta, 'GET', '/v1/saude', { token: TOKEN })).corpo.agentes[0]?.estado === 'no-ar', 15_000)
   const subidas = () => (existsSync(registro) ? readFileSync(registro, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [])
-  const usos = () => comBancoDaCasa(pasta, 'cofre', (db) => db.prepare("SELECT nome, motivo, resultado FROM usos WHERE motivo LIKE '%vigia da ponte%'").all(), env)
+  const usos = () => comBancoDaCasa(pasta, 'cofre', (db) => db.prepare('SELECT COUNT(*) AS n FROM usos').get().n, env)
   const degradacoes = () => {
     const arquivo = join(pasta, 'banco', 'degradacoes.jsonl')
     return existsSync(arquivo) ? readFileSync(arquivo, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []
   }
-  return { pasta, env: ambiente, porta, shas, subidas, usos, degradacoes, erros: () => erros, parar: async () => { entrada.end(); return fim } }
+  return { pasta, env: ambiente, porta, subidas, usos, degradacoes, erros: () => erros, parar: async () => { entrada.end(); return fim } }
 }
 
-test('chave desligada: o oraculo sobe sem PONTE_VIGIA e o cofre nem é aberto pela ponte', async (t) => {
-  const c = await servirComOraculo(t)
+test('chave desligada: a vigia nativa recebe ligada=false, o oraculo sobe sem PONTE_VIGIA e o cofre não é aberto', async (t) => {
+  const v = vigiaFalsa()
+  const c = await servirComOraculo(t, { vigiar: v.vigiar })
+  await ate(() => v.chamadas.length === 1)
+  assert.equal(v.chamadas[0].ligada, false)
   const [subida] = c.subidas()
-  assert.equal(subida.ponte, null, 'nada de vigia com a chave desligada')
+  assert.equal(subida.ponte, null, 'o oraculo não recebe a vigia')
   assert.equal(subida.tokenPonte, null)
-  assert.equal(subida.api, `http://127.0.0.1:${c.porta}/v1`)
-  assert.deepEqual(c.usos(), [], 'chave desligada não abre api/oraculo/ponte')
+  assert.equal(c.usos(), 0, 'a ponte nativa não abre o cofre')
   assert.deepEqual(c.degradacoes(), [], 'desligada de propósito não é degradação')
+  assert.match(c.erros(), /vigia da ponte do Actions desligada/)
   assert.equal(await c.parar(), 0)
+  assert.equal(v.paradas(), 0)
 })
 
-test('chave ligada: o filho do oraculo recebe PONTE_VIGIA e o token do cofre, com linha em usos e nada no log', async (t) => {
-  const c = await servirComOraculo(t, { ligada: true })
+test('chave ligada: a vigia nativa recebe o token do escopo ponte e a porta real; o token só fala com o Actions e nunca vai ao log', async (t) => {
+  const v = vigiaFalsa()
+  const c = await servirComOraculo(t, { ligada: true, vigiar: v.vigiar })
+  await ate(() => v.chamadas.length === 1)
+  const { ligada, token, porta, env } = v.chamadas[0]
+  assert.equal(ligada, true)
+  assert.equal(porta, c.porta, 'a vigia fala com a porta que o servir abriu')
+  assert.equal(env.OMNI_CASA_BANCO, c.env.OMNI_CASA_BANCO)
+  assert.match(token, /^[\x21-\x7e]{32,}$/)
+  assert.notEqual(token, TOKEN)
+  const resumos = await chamar(c.porta, 'GET', '/v1/actions/resumos', { token })
+  assert.equal(resumos.status, 200, 'o token da ponte abre a fila de resumos do Actions')
+  assert.equal((await chamar(c.porta, 'POST', '/v1/actions/pontos/qualquer/visto', { token, corpo: {} })).status, 403, 'escrita só da tela')
+  assert.equal((await chamar(c.porta, 'GET', '/v1/saude', { token })).status, 403, 'fora do Actions, nada')
   const [subida] = c.subidas()
-  assert.equal(subida.ponte, 'ligar')
-  assert.equal(subida.tokenPonte, c.shas.ponte, 'o token é o api/oraculo/ponte do cofre')
-  assert.equal(subida.tokenPonte, sha(SEGREDO_DA_PONTE))
-  assert.notEqual(subida.tokenApi, subida.tokenPonte, 'o token da API do Omni segue sendo outro')
-  const usos = c.usos()
-  assert.equal(usos.length, 1, 'cada abertura do cofre vira uma linha em usos')
-  assert.deepEqual({ nome: usos[0].nome, resultado: usos[0].resultado }, { nome: 'api/oraculo/ponte', resultado: 'entregue' })
-  assert.ok(!c.erros().includes(SEGREDO_DA_PONTE), 'o valor do token nunca vai ao log')
-  assert.match(c.erros(), /oraculo: vigia da ponte ligada/)
-  assert.deepEqual(c.degradacoes(), [])
+  assert.equal(subida.ponte, null, 'o oraculo nunca recebe PONTE_VIGIA')
+  assert.equal(c.usos(), 0, 'o token da ponte não sai do cofre')
+  assert.ok(!c.erros().includes(token), 'o valor do token nunca vai ao log')
+  assert.match(c.erros(), /vigia da ponte do Actions de pé/)
   assert.equal(await c.parar(), 0)
+  assert.equal(v.paradas(), 1, 'o desligamento para a vigia')
 })
 
-test('chave ligada sem o token no cofre: sobe SEM vigia, registra degradação e o servir segue de pé', async (t) => {
-  const c = await servirComOraculo(t, { ligada: true, cofre: false })
-  const [subida] = c.subidas()
-  assert.equal(subida.ponte, null, 'meia-vigia não existe: sem token, sem PONTE_VIGIA')
-  assert.equal(subida.tokenPonte, null)
-  const saude = await chamar(c.porta, 'GET', '/v1/saude', { token: TOKEN })
-  assert.equal(saude.corpo.agentes[0].estado, 'no-ar', 'a falta da ponte não derruba o servir')
+test('vigia que não sobe vira degradação servir.ponte-vigia e o servir segue de pé', async (t) => {
+  const c = await servirComOraculo(t, { ligada: true, vigiar: () => { throw Object.assign(new Error('gh ausente'), { code: 'gh-ausente' }) } })
+  await ate(() => c.degradacoes().length === 1)
   assert.deepEqual(c.degradacoes().map((d) => d.operacao), ['servir.ponte-vigia'])
-  assert.equal(c.degradacoes()[0].codigo, 'inexistente')
-  assert.match(c.erros(), /oraculo: .*sem vigia/)
+  const saude = await chamar(c.porta, 'GET', '/v1/saude', { token: TOKEN })
+  assert.equal(saude.status, 200)
+  assert.equal(saude.corpo.agentes[0].estado, 'no-ar', 'a falta da ponte não derruba o servir')
+  assert.match(c.erros(), /sem vigia da ponte \(gh-ausente\)/)
   assert.equal(await c.parar(), 0)
 })

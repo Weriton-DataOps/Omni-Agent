@@ -291,18 +291,24 @@ test('instalar registra o vigia do WhatsApp da versão, de 5 em 5 minutos, sem d
 test('instalar registra as tarefas dos agentes e o verificar confere', { skip: !windows }, (t) => {
   const prefixo = `${PREFIXO_TESTE}${randomBytes(4).toString('hex')}`
   const nome = `${prefixo} - falso - limpeza`
-  t.after(() => { removerTarefa(nome); removerTarefa(`${prefixo} - vigia do WhatsApp`) })
+  // 22/12: o Actions é nativo do Omni, e a visita dele vem no manifesto do próprio Omni (executor/agente.json)
+  const visita = `${prefixo} - omni - actions-visita`
+  t.after(() => { removerTarefa(nome); removerTarefa(visita); removerTarefa(`${prefixo} - vigia do WhatsApp`) })
   const falso = agenteFalso(t, (m) => ({ ...m, tarefas: [{ id: 'limpeza', comando: 'echo limpo', quando: { diaria: '04:00' }, seAtrasada: false }] }))
   const cintos = cintosFixos(t, prefixo)
   const r = instalar(t, ['instalar', '-Origem', origem.repo, '-Sha', origem.sha, '-Agente', falso, ...BASICO.filter((a) => a !== '-SemTarefas'), ...cintos])
   assert.equal(r.status, 0, r.erro)
   assert.equal(passo(r.json, 'tarefas-agentes')?.ok, true, r.erro)
-  assert.match(passo(r.json, 'tarefas-agentes').detalhe, /1 registrada/)
+  assert.match(passo(r.json, 'tarefas-agentes').detalhe, /2 registrada/)
   const tarefa = lerTarefa(nome)
   assert.ok(tarefa, 'a tarefa do agente existe')
   const vbs = join(realpathSync.native(r.base), 'versoes', origem.sha, 'scripts', 'omni-tarefa.vbs')
   assert.equal(tarefa.argumentos.toLowerCase(), `"${vbs}" falso limpeza agendada`.toLowerCase())
   assert.equal(tarefa.resultado, NUNCA_RODOU)
+  const daVisita = lerTarefa(visita)
+  assert.ok(daVisita, 'o instalador registra a visita do Actions em nome do Omni')
+  assert.equal(daVisita.argumentos.toLowerCase(), `"${vbs}" omni actions-visita agendada`.toLowerCase())
+  assert.equal(daVisita.resultado, NUNCA_RODOU)
 
   const v = instalar(t, ['verificar', ...cintos], { base: r.base, casa: r.casa })
   assert.equal(v.status, 0, v.erro)
