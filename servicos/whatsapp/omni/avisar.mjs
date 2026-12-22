@@ -3,7 +3,7 @@
 //   node avisar.mjs "texto"        (ou o texto por stdin)
 // Sai pelo número do bot, só para ele, assinado com o projeto e a sessão; se ele responder citando,
 // a ponte encaminha a resposta para esta mesma sessão.
-import { readdirSync, statSync, readFileSync } from 'node:fs'
+import { readdirSync, statSync, readFileSync, openSync, readSync, closeSync } from 'node:fs'
 import { join, basename } from 'node:path'
 import { homedir } from 'node:os'
 import { enviarAoDono, anotar } from './config.mjs'
@@ -23,9 +23,15 @@ function sessaoClaude() {
     .map(n => ({ id: n.slice(0, -6), caminho: join(raiz, pasta, n), mtime: statSync(join(raiz, pasta, n)).mtimeMs }))
     .sort((a, b) => b.mtime - a.mtime)
   const agulha = texto.replace(/["'\\\r\n`$]/g, '').slice(0, 40)
+  // Só o rabo (os últimos 600 kB): a transcrição de uma sessão longa passa de 512 MB e o readFileSync inteiro estoura o
+  // limite de string do Node (ERR_STRING_TOO_LONG, 18/11).
   for (const c of candidatos.slice(0, 8)) {
-    const conteudo = readFileSync(c.caminho, 'utf8')
-    if (conteudo.slice(-600_000).includes(agulha)) return c.id
+    const tamanho = statSync(c.caminho).size
+    const n = Math.min(tamanho, 600_000)
+    const buf = Buffer.alloc(n)
+    const fd = openSync(c.caminho, 'r')
+    try { readSync(fd, buf, 0, n, tamanho - n) } finally { closeSync(fd) }
+    if (buf.toString('utf8').includes(agulha)) return c.id
   }
   return candidatos[0]?.id ?? null
 }

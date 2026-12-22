@@ -24,7 +24,7 @@ const LIVRO = () => arquivo('terceiros-ledger.jsonl')
 const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/y/g, 'i')
 const digitos = s => String(s || '').replace(/\D/g, '')
 const instante = m => (m.timestamp > 1e12 ? m.timestamp : m.timestamp * 1000)
-const VERBO = /\b(manda|mande|mandar|envia|envie|enviar|encaminha|encaminhe|encaminhar|avisa|avise|avisar|fala|fale|falar|diz|diga|responde|responda|responder|retorna|retorne|repassa|repasse)\b/
+const VERBO = /\b(manda|mande|mandar|envia|envie|enviar|envio|enviado|enviada|envios|encaminha|encaminhe|encaminhar|encaminhado|avisa|avise|avisar|fala|fale|falar|diz|diga|responde|responda|responder|retorna|retorne|repassa|repasse)\b/
 const CONCORDA = /\b(pode|manda|envia|sim|ok|isso|beleza|fechado|bora|vai)\b/
 const VAZIAS = new Set(['de', 'da', 'do', 'das', 'dos', 'e'])
 const palavras = s => norm(s).split(/[^a-z0-9]+/).filter(p => p.length >= 2 && !VAZIAS.has(p))
