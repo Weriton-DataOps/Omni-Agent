@@ -565,6 +565,13 @@
         "O pacote de exportacao da casa passa a levar o actions.db junto do nucleo.db e do omni.db, com sha256, migracao e retrato de tabelas no manifesto.",
         "Pacotes anteriores, sem o actions.db, continuam validos: conferem e importam sem tocar no actions.db da casa, e o verificar da casa nao acusa divergencia do banco que o pacote nao descreve. actions.db declarado e mal descrito e recusado."
       ]
+    },
+    {
+      "version": "0.41.0",
+      "changes": [
+        "Os agentes passam a receber so os tokens tela e visita: o papel ponte, que era da ponte do GitHub do Oracle, sai do credenciais-agente, do chamar e do instalar --stdin. A ponte do Actions mora no Omni desde a 0.39.0 e o token dela nasce no servir, so na memoria.",
+        "Rota de escopo ponte num manifesto antigo continua valida no nucleo (a volta a um agente anterior nao quebra), mas o chamar recusa o papel ponte como desconhecido, sem trafego ao agente."
+      ]
     }
   ]
 }

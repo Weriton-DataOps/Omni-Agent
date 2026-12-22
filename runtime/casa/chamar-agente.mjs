@@ -4,7 +4,11 @@
 // chega ao agente e volta como { status: 0, corpo: { ok: false, erro } }, o contrato do IPC agente:api.
 import { request } from 'node:http'
 
-const PAPEIS = new Set(['tela', 'visita', 'ponte'])
+import { PAPEIS as PAPEIS_DO_TOKEN } from './credenciais-agente.mjs'
+
+// Os mesmos papéis que o credenciais-agente emite: rota de escopo ponte num manifesto antigo continua
+// válida no núcleo, mas não há token desse papel para o Omni pôr nela.
+const PAPEIS = new Set(PAPEIS_DO_TOKEN)
 const METODOS = new Set(['GET', 'POST', 'PATCH', 'PUT', 'DELETE'])
 const ROTA = /^\/v1\/[A-Za-z0-9._~%/-]*(\?[A-Za-z0-9._~%=&-]*)?$/
 

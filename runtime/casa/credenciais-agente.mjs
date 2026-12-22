@@ -1,13 +1,14 @@
-// Tokens da API de cada agente (§3.4, §8.3). O Omni gera o token tela (o que a ilha usa pelo chamar),
-// o visita (o do carteiro e das mãos do Actions) e o ponte (o do Rick, pelas rotas de escopo ponte),
-// guarda os três no cofre.db, autorizados só ao agente omni, e entrega ao agente apenas o sha256,
-// que ele grava pelo próprio instalar --stdin.
+// Tokens da API de cada agente (§3.4, §8.3). O Omni gera o token tela (o que a ilha usa pelo chamar)
+// e o visita (o do carteiro), guarda os dois no cofre.db, autorizados só ao agente omni, e entrega ao
+// agente apenas o sha256, que ele grava pelo próprio instalar --stdin.
 // O valor só sai do cofre por tokenDoAgente, e cada abertura vira uma linha em usos.
+// O terceiro papel, ponte, era da ponte do GitHub do Oracle e saiu em 22/12/2026 (0.41.0): o Actions
+// mora no Omni e o token da ponte nasce no servir dele, só na memória.
 import { createHash, randomBytes } from 'node:crypto'
 
 import { cadastrarCredencial, credencialPorNome, usarCredencial } from './loja-cofre.mjs'
 
-export const PAPEIS = Object.freeze(['tela', 'visita', 'ponte'])
+export const PAPEIS = Object.freeze(['tela', 'visita'])
 const AGENTE = /^[a-z][a-z0-9-]{0,39}$/
 const RESERVADOS = new Set(['omni', 'dono', 'nucleo', 'cofre', 'casa'])
 
@@ -49,5 +50,5 @@ export function garantirTokensDoAgente(db, ponte, agente, { gerar = gerarPadrao,
     saida[papel] = sha256Texto(valor)
     saida.novos.push(papel)
   }
-  return { tela: saida.tela, visita: saida.visita, ponte: saida.ponte, novos: saida.novos }
+  return { tela: saida.tela, visita: saida.visita, novos: saida.novos }
 }

@@ -1,4 +1,4 @@
-// Tokens tela e visita de cada agente (F2, plano 4a, T1): nascem no cofre.db do Omni, o agente recebe
+// Tokens tela e visita de cada agente (F2, plano 4a, T1; o ponte saiu na 0.41.0): nascem no cofre.db do Omni, o agente recebe
 // só o sha256 e quem abre o valor é o Omni, com cada abertura registrada em usos.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -35,40 +35,38 @@ const sha = (texto) => createHash('sha256').update(texto, 'utf8').digest('hex')
 const usos = (db) => db.prepare('SELECT nome, agente, resultado FROM usos ORDER BY rowid').all().map((l) => ({ ...l }))
 
 test('nomes e papéis', () => {
-  assert.deepEqual(PAPEIS, ['tela', 'visita', 'ponte'])
+  assert.deepEqual(PAPEIS, ['tela', 'visita'])
   assert.equal(nomeDoToken('oraculo', 'tela'), 'api/oraculo/tela')
   assert.equal(nomeDoToken('overcore', 'visita'), 'api/overcore/visita')
-  assert.equal(nomeDoToken('oraculo', 'ponte'), 'api/oraculo/ponte')
 })
 
-test('cria os três na 1ª vez e devolve os mesmos sha256 depois, sem criar de novo', () => comCofre((db) => {
+test('cria os dois na 1ª vez e devolve os mesmos sha256 depois, sem criar de novo', () => comCofre((db) => {
   const ponte = ponteFalsa()
   let n = 0
   const gerar = () => `token-${++n}-${'x'.repeat(30)}`
   const primeiro = garantirTokensDoAgente(db, ponte, 'oraculo', { gerar, ...QUANDO })
-  assert.deepEqual(primeiro.novos, ['tela', 'visita', 'ponte'])
+  assert.deepEqual(primeiro.novos, ['tela', 'visita'])
   assert.match(primeiro.tela, /^[0-9a-f]{64}$/)
   assert.match(primeiro.visita, /^[0-9a-f]{64}$/)
-  assert.match(primeiro.ponte, /^[0-9a-f]{64}$/)
-  assert.equal(new Set([primeiro.tela, primeiro.visita, primeiro.ponte]).size, 3)
+  assert.notEqual(primeiro.tela, primeiro.visita)
   assert.equal(primeiro.tela, sha(`token-1-${'x'.repeat(30)}`))
   const segundo = garantirTokensDoAgente(db, ponte, 'oraculo', { gerar, ...QUANDO })
-  assert.deepEqual(segundo, { tela: primeiro.tela, visita: primeiro.visita, ponte: primeiro.ponte, novos: [] })
-  assert.equal(n, 3)
-  for (const nome of ['api/oraculo/visita', 'api/oraculo/ponte']) {
+  assert.deepEqual(segundo, { tela: primeiro.tela, visita: primeiro.visita, novos: [] })
+  assert.equal(n, 2)
+  for (const nome of ['api/oraculo/tela', 'api/oraculo/visita']) {
     const guardada = credencialPorNome(db, nome)
     assert.equal(guardada.tipo, 'token', nome)
     assert.deepEqual(guardada.agentes, ['omni'], nome)
   }
 }))
 
-test('o token da ponte abre pelo cofre como os outros e cada abertura vira uso', () => comCofre((db) => {
+// O papel ponte saiu em 22/12/2026: não nasce mais, não abre e não se nomeia.
+test('o papel ponte não existe mais: nem nasce no cofre nem abre', () => comCofre((db) => {
   const ponte = ponteFalsa()
-  const shas = garantirTokensDoAgente(db, ponte, 'oraculo', QUANDO)
-  const antes = usos(db).length
-  const valor = tokenDoAgente(db, ponte, 'oraculo', 'ponte', 'ponte do E3', QUANDO)
-  assert.equal(sha(valor), shas.ponte)
-  assert.deepEqual(usos(db).slice(antes), [{ nome: 'api/oraculo/ponte', agente: 'omni', resultado: 'entregue' }])
+  garantirTokensDoAgente(db, ponte, 'oraculo', QUANDO)
+  assert.equal(credencialPorNome(db, 'api/oraculo/ponte') ?? null, null)
+  assert.throws(() => nomeDoToken('oraculo', 'ponte'), TypeError)
+  assert.throws(() => tokenDoAgente(db, ponte, 'oraculo', 'ponte', 'x', QUANDO), TypeError)
 }))
 
 test('o gerador padrão dá 32 bytes aleatórios em base64url', () => comCofre((db) => {
