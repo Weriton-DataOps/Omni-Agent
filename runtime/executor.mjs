@@ -51,7 +51,8 @@ function verificarCasa(casa, pacote, env) {
       retrato: retratoDoBanco(db)
     }), env)
     bancos[nome] = { existe: true, integridade, ...resumirRetrato(retrato) }
-    if (manifesto) for (const d of compararRetratos(manifesto.bancos[nome], retrato)) divergencias.push({ banco: nome, ...d })
+    // Pacote anterior ao actions.db (22/12/2026) não fala dele: sem comparação, não é divergência.
+    if (manifesto?.bancos[nome]) for (const d of compararRetratos(manifesto.bancos[nome], retrato)) divergencias.push({ banco: nome, ...d })
   }
   const ok = Object.values(bancos).every((b) => b.existe && b.integridade === 'ok') && divergencias.length === 0
   return { ok, bancos, ...(manifesto ? { pacote: { criado_em: manifesto.criado_em, omni: manifesto.omni }, divergencias } : {}) }

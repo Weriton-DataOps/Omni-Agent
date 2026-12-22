@@ -558,6 +558,13 @@
         "O Actions vira modulo nativo do Omni: banco actions.db na casa, API /v1/actions/* no servir do Omni com o token da Ilha, ponte do GitHub como filha do servir (chave ponte-vigia) e a visita das 7h como tarefa do proprio Omni. A Ilha ganha janela propria do Actions e o card deixa de depender do Oracle.",
         "Migracao do Actions a partir do oraculo.db (runtime/actions-migrar.mjs): origem so leitura, ensaio a seco, conferencia linha a linha antes do COMMIT, idempotente e recusada com o servir no ar."
       ]
+    },
+    {
+      "version": "0.40.0",
+      "changes": [
+        "O pacote de exportacao da casa passa a levar o actions.db junto do nucleo.db e do omni.db, com sha256, migracao e retrato de tabelas no manifesto.",
+        "Pacotes anteriores, sem o actions.db, continuam validos: conferem e importam sem tocar no actions.db da casa, e o verificar da casa nao acusa divergencia do banco que o pacote nao descreve. actions.db declarado e mal descrito e recusado."
+      ]
     }
   ]
 }

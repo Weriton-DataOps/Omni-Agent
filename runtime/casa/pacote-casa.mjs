@@ -1,6 +1,9 @@
 // Pacote da casa (§4.2, §5): retrato por tabela, exportação por VACUUM INTO e importação conferida.
-// O pacote é uma pasta com nucleo.db, omni.db e manifesto.json. O cofre não entra: o blob DPAPI só
-// abre na máquina que o cifrou, e o cofre já tem o próprio pacote cifrado (cofre.mjs exportar).
+// O pacote é uma pasta com nucleo.db, omni.db, actions.db e manifesto.json. O cofre não entra: o blob DPAPI
+// só abre na máquina que o cifrou, e o cofre já tem o próprio pacote cifrado (cofre.mjs exportar).
+// O actions.db entrou em 22/12/2026, quando o Actions virou módulo nativo do Omni. Pacote mais antigo, só
+// com nucleo e omni, continua válido: conferir e importar andam sobre os bancos que o manifesto traz, e a
+// importação dele não toca no actions.db que a casa já tiver.
 import { createHash } from 'node:crypto'
 import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
@@ -9,7 +12,10 @@ import { BANCOS } from './esquemas.mjs'
 import { ESPERA_OCUPADO_MS, agoraIso, carregarSqlite, comBancoDaCasa, maquinaAtual, pastaDoBanco, sha256 } from './banco.mjs'
 
 export const FORMATO_PACOTE = 'omni-casa-pacote'
-export const BANCOS_DO_PACOTE = Object.freeze(['nucleo', 'omni'])
+export const BANCOS_DO_PACOTE = Object.freeze(['nucleo', 'omni', 'actions'])
+export const BANCOS_OBRIGATORIOS = Object.freeze(['nucleo', 'omni'])
+// Os bancos que este pacote traz, na ordem do BANCOS_DO_PACOTE. O manifesto já passou pelo lerManifesto.
+export const bancosDoManifesto = (manifesto) => BANCOS_DO_PACOTE.filter((nome) => manifesto.bancos?.[nome] !== undefined)
 export const MANIFESTO = 'manifesto.json'
 
 export class PacoteCasaError extends Error {
@@ -111,12 +117,16 @@ function lerManifestoDoPacote(pasta) {
   let manifesto
   try { manifesto = JSON.parse(readFileSync(join(pasta, MANIFESTO), 'utf8')) }
   catch { throw new PacoteCasaError('pacote-invalido', 'Não achei um manifesto legível no pacote.') }
+  const bancoValido = (nome) => {
+    const banco = manifesto.bancos?.[nome]
+    return banco?.arquivo === BANCOS[nome].arquivo && HEX64.test(banco.sha256 ?? '') &&
+      Number.isInteger(banco.migracao) && banco.tabelas !== null && typeof banco.tabelas === 'object'
+  }
+  // Obrigatório tem que estar e estar bem descrito; opcional, se vier, também.
   const valido = manifesto?.formato === FORMATO_PACOTE && manifesto.versao === 1 &&
-    BANCOS_DO_PACOTE.every((nome) => {
-      const banco = manifesto.bancos?.[nome]
-      return banco?.arquivo === BANCOS[nome].arquivo && HEX64.test(banco.sha256 ?? '') &&
-        Number.isInteger(banco.migracao) && banco.tabelas !== null && typeof banco.tabelas === 'object'
-    })
+    manifesto.bancos !== null && typeof manifesto.bancos === 'object' &&
+    BANCOS_OBRIGATORIOS.every(bancoValido) &&
+    BANCOS_DO_PACOTE.every((nome) => manifesto.bancos[nome] === undefined || bancoValido(nome))
   if (!valido) throw new PacoteCasaError('pacote-invalido', 'O manifesto não descreve um pacote da casa do Omni.')
   return manifesto
 }
@@ -126,7 +136,7 @@ export function conferirPacote(pasta, { env = process.env } = {}) {
   const origem = resolve(pasta)
   const manifesto = lerManifestoDoPacote(origem)
   const divergencias = []
-  for (const nome of BANCOS_DO_PACOTE) {
+  for (const nome of bancosDoManifesto(manifesto)) {
     const esperado = manifesto.bancos[nome]
     const arquivo = join(origem, esperado.arquivo)
     if (!existsSync(arquivo)) { divergencias.push({ banco: nome, arquivo: 'ausente' }); continue }
@@ -146,14 +156,15 @@ const OCUPADO = new Set(['EBUSY', 'EPERM', 'EACCES'])
 export function importarCasa(casa, pasta, { substituir = false, env = process.env, agora = agoraIso() } = {}) {
   const origem = resolve(pasta)
   const manifesto = conferirPacote(origem, { env })
-  for (const nome of BANCOS_DO_PACOTE) {
+  const doPacote = bancosDoManifesto(manifesto)
+  for (const nome of doPacote) {
     const conhecida = Math.max(0, ...BANCOS[nome].migracoes.map((m) => m.versao))
     if (manifesto.bancos[nome].migracao > conhecida) {
       throw new PacoteCasaError('pacote-mais-novo', `O pacote traz o ${nome}.db na migração ${manifesto.bancos[nome].migracao} e este Omni conhece até a ${conhecida}; atualize o Omni antes de importar.`)
     }
   }
   const pastaBanco = pastaDoBanco(casa, env)
-  const existentes = BANCOS_DO_PACOTE
+  const existentes = doPacote
     .flatMap((nome) => SOBRAS.map((sufixo) => join(pastaBanco, `${BANCOS[nome].arquivo}${sufixo}`)))
     .filter((arquivo) => existsSync(arquivo))
   if (existentes.length > 0 && !substituir) {
@@ -184,7 +195,7 @@ export function importarCasa(casa, pasta, { substituir = false, env = process.en
   }
   const copiados = []
   try {
-    for (const nome of BANCOS_DO_PACOTE) {
+    for (const nome of doPacote) {
       const destino = join(pastaBanco, BANCOS[nome].arquivo)
       copiados.push(...SOBRAS.map((sufixo) => `${destino}${sufixo}`), `${destino}.importando`)
       copyFileSync(join(origem, manifesto.bancos[nome].arquivo), `${destino}.importando`, constants.COPYFILE_EXCL)
@@ -196,7 +207,7 @@ export function importarCasa(casa, pasta, { substituir = false, env = process.en
     }
     const bancos = {}
     const migracoes = {}
-    for (const nome of BANCOS_DO_PACOTE) {
+    for (const nome of doPacote) {
       bancos[nome] = comBancoDaCasa(casa, nome, (db) => resumirRetrato(retratoDoBanco(db)), env)
       migracoes[nome] = { pacote: manifesto.bancos[nome].migracao, casa: bancos[nome].migracao }
     }
