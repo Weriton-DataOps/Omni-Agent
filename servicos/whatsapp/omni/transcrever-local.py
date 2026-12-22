@@ -27,11 +27,14 @@ def main():
         from faster_whisper import WhisperModel
         nome = os.environ.get('OMNI_WHISPER_MODELO', 'small')
         pasta = os.path.join(os.environ['LOCALAPPDATA'], 'omni', 'voz-local', 'modelos')
+        # Um thread por núcleo físico e busca gulosa (beam 1): medido em 10/11/2026 com 10,5 min de fala e a CPU
+        # dividida com outras sessões, 136 s contra 339 s do beam 5, com o mesmo volume de texto.
+        threads = max(4, (os.cpu_count() or 8) // 2)
         try:
-            modelo = WhisperModel(nome, device='cpu', compute_type='int8', download_root=pasta, local_files_only=True)
+            modelo = WhisperModel(nome, device='cpu', compute_type='int8', cpu_threads=threads, download_root=pasta, local_files_only=True)
         except Exception:
-            modelo = WhisperModel(nome, device='cpu', compute_type='int8', download_root=pasta)  # primeiro uso: baixa
-        trechos, _ = modelo.transcribe(io.BytesIO(audio), language='pt', vad_filter=True, beam_size=5, initial_prompt=DICA)
+            modelo = WhisperModel(nome, device='cpu', compute_type='int8', cpu_threads=threads, download_root=pasta)  # primeiro uso: baixa
+        trechos, _ = modelo.transcribe(io.BytesIO(audio), language='pt', vad_filter=True, beam_size=1, initial_prompt=DICA)
         texto = ' '.join(t.text.strip() for t in trechos).strip()
         responder({'ok': True, 'texto64': base64.b64encode(texto.encode('utf-8')).decode('ascii')})
     except Exception as e:

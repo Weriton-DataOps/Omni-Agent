@@ -578,6 +578,13 @@
       "changes": [
         "A ajuda do executor passa a dizer que o exportar tira o nucleo.db, o omni.db e o actions.db; o texto tinha ficado para tras na 0.40.0, quando o actions.db entrou no pacote."
       ]
+    },
+    {
+      "version": "0.41.2",
+      "changes": [
+        "Transcricao local de audio longo no WhatsApp: o prazo cresce com o audio (1x a duracao estimada + 3 min, teto de 30 min) em vez do teto fixo de 3 min, que matava todo audio acima de ~5 min de fala. A mensagem diz quem estourou o prazo e em quantos minutos.",
+        "transcrever-local.py usa um thread por nucleo fisico e beam 1 (medido 136 s contra 339 s em 10,5 min de fala). Porte dos dois itens que o veredito do plano 6b aprovou e que tinham ficado so no ramo antigo."
+      ]
     }
   ]
 }
