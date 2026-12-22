@@ -572,6 +572,12 @@
         "Os agentes passam a receber so os tokens tela e visita: o papel ponte, que era da ponte do GitHub do Oracle, sai do credenciais-agente, do chamar e do instalar --stdin. A ponte do Actions mora no Omni desde a 0.39.0 e o token dela nasce no servir, so na memoria.",
         "Rota de escopo ponte num manifesto antigo continua valida no nucleo (a volta a um agente anterior nao quebra), mas o chamar recusa o papel ponte como desconhecido, sem trafego ao agente."
       ]
+    },
+    {
+      "version": "0.41.1",
+      "changes": [
+        "A ajuda do executor passa a dizer que o exportar tira o nucleo.db, o omni.db e o actions.db; o texto tinha ficado para tras na 0.40.0, quando o actions.db entrou no pacote."
+      ]
     }
   ]
 }

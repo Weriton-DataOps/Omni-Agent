@@ -19,7 +19,7 @@ import { casaDoNucleo } from './nucleo.mjs'
 
 const RAIZ = dirname(dirname(fileURLToPath(import.meta.url)))
 const USO = `uso: node runtime/executor.mjs <comando> [opções]
-  exportar --saida <pasta>   (nucleo.db e omni.db por VACUUM INTO, com manifesto)
+  exportar --saida <pasta>   (nucleo.db, omni.db e actions.db por VACUUM INTO, com manifesto)
   importar --pacote <pasta> [--substituir]   (confere tudo antes; o banco atual vai para backup datado)
   verificar [--pacote <pasta>]   (integridade do SQLite; com --pacote, contagem e hash por tabela)
   instalar   (cria a casa com os três bancos e registra o Omni desta release)
