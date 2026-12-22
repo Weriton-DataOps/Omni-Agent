@@ -14,10 +14,11 @@ const ROTAS = [
   { metodo: 'POST', padrao: '^/v1/actions/execucoes/(\\d{8}-\\d{6}-[0-9a-f]{4})/responder$', escopo: 'tela' },
   // Padrão largo de propósito: o Omni recusa .. e // mesmo quando o manifesto deixaria passar.
   { metodo: 'GET', padrao: '^/v1/arquivos/.+$', escopo: 'qualquer' },
-  // A ponte do E3: rota só dela e rota que ela divide com a tela, pela lista escopos.
+  // Manifesto antigo, do tempo da ponte do E3: rota só dela e rota que ela dividia com a tela.
   { metodo: 'POST', padrao: '^/v1/actions/resumos$', escopo: 'ponte' },
   { metodo: 'POST', padrao: '^/v1/actions/execucoes/(\\d{8}-\\d{6}-[0-9a-f]{4})/estado$', escopo: 'tela', escopos: ['tela', 'ponte'] }
 ]
+// O ponte fica no mapa de propósito: mesmo que um token desse papel existisse, o Omni não o usaria.
 const TOKENS = { tela: 'token-tela-de-teste', visita: 'token-visita-de-teste', ponte: 'token-ponte-de-teste' }
 
 // Agente de mentira: anota cada pedido e responde conforme o modo.
@@ -85,25 +86,25 @@ test('escopo diferente do papel é recusado sem tráfego', async (t) => {
   assert.equal(a.recebidos.length, 0)
 })
 
-test('a ponte entra na rota dela e na que escopos divide, e em nenhuma outra', async (t) => {
+// O papel ponte saiu em 22/12/2026 (0.41.0). A rota de escopo ponte de um manifesto antigo continua
+// declarada, mas o Omni não tem token desse papel: o pedido morre aqui, sem tráfego. A rota que a lista
+// escopos dividia com a tela segue aberta à tela e fechada à visita.
+test('o papel ponte é desconhecido e a rota que dividia com a tela só atende a tela', async (t) => {
   const a = await agente(t)
   const chamar = chamador(a.porta)
-  const so = await chamar('oraculo', 'POST', '/v1/actions/resumos', { resumo: 'x' }, { papel: 'ponte' })
-  assert.equal(so.status, 202)
-  assert.equal(a.recebidos[0].auth, `Bearer ${TOKENS.ponte}`)
-  // escopos: ['tela', 'ponte'] aceita os dois papéis e recusa o terceiro.
+  for (const rota of ['/v1/actions/resumos', `/v1/actions/execucoes/${ID}/estado`, `/v1/actions/execucoes/${ID}/responder`]) {
+    const r = await chamar('oraculo', 'POST', rota, {}, { papel: 'ponte' })
+    assert.equal(r.status, 0, rota)
+    assert.match(r.corpo.erro, /papel desconhecido/, rota)
+  }
+  assert.equal(a.recebidos.length, 0)
   const dividida = `/v1/actions/execucoes/${ID}/estado`
-  assert.equal((await chamar('oraculo', 'POST', dividida, {}, { papel: 'ponte' })).status, 202)
   assert.equal((await chamar('oraculo', 'POST', dividida, {}, { papel: 'tela' })).status, 202)
+  assert.equal(a.recebidos[0].auth, `Bearer ${TOKENS.tela}`)
   const comVisita = await chamar('oraculo', 'POST', dividida, {}, { papel: 'visita' })
   assert.equal(comVisita.status, 0)
   assert.match(comVisita.corpo.erro, /escopo tela\+ponte, pedida com o papel visita/)
-  // A ponte não entra em rota de escopo tela nem de escopo visita.
-  const naTela = await chamar('oraculo', 'POST', `/v1/actions/execucoes/${ID}/responder`, {}, { papel: 'ponte' })
-  assert.equal(naTela.status, 0)
-  assert.match(naTela.corpo.erro, /escopo tela, pedida com o papel ponte/)
-  assert.equal((await chamar('oraculo', 'POST', `/v1/actions/execucoes/${ID}/assumir`, {}, { papel: 'ponte' })).status, 0)
-  assert.equal(a.recebidos.length, 3)
+  assert.equal(a.recebidos.length, 1)
 })
 
 test('rota não declarada, método errado ou caminho torto não saem do Omni', async (t) => {
