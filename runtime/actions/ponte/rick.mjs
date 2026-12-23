@@ -363,6 +363,33 @@ const corpoDoChamado = (pr, c, autor, projetos) => ({
   ].join('\n')
 })
 
+// ── a régua do freio ─────────────────────────────────────────────────────────────────────────────────
+// Quantas conversas automáticas nasceram na última hora. O freio conta só o automático: a execução que
+// nasceu do ok dele não ocupa vaga de ninguém. Uma função só, usada pelo plano e pela faixa da tela.
+export function feitasNaHoraDoFreio({ execucoes = [], pedidos = [], agora = Date.now() } = {}) {
+  const okDele = new Set(pedidos.filter((p) => ehPedidoDeLiberar(p?.chave) && p.estado === 'ok').map((p) => p.chave))
+  return execucoes.filter((e) => {
+    const m = marcaDeConversa(e?.instrucao)
+    if (!m || emMs(e.criadoEm) <= agora - UMA_HORA) return false
+    return !okDele.has(chaveLiberar(m.numero, m.comentario))
+  }).length
+}
+
+// A faixa da ponte na janela do Actions (23/12, pedido dele: "o botão não deveria ficar lá?"). O retrato
+// sai do PRÓPRIO plano, rodado sobre o que o banco já tem: segurada aqui é exatamente o que a ponte
+// seguraria na próxima volta — nada de segunda regra para desencontrar da primeira.
+export function retratoDoFreio({ issues = [], execucoes = [], pedidos = [], agora = Date.now() } = {}) {
+  const conversas = issues.filter((i) => (i?.etiquetas ?? []).includes(ETIQUETA_CONVERSA))
+  const acoes = plano({ issues: conversas, execucoes, projetos: [], pedidos, agora })
+  return {
+    limite: LIMITE_CONVERSA_HORA,
+    feitas: feitasNaHoraDoFreio({ execucoes, pedidos, agora }),
+    seguradas: acoes.filter((a) => a.tipo === 'conversa-segurada').length,
+    // chamado que a próxima volta faz nascer (cabe no freio, ou já tem o ok dele)
+    aNascer: acoes.filter((a) => a.tipo === 'criar-execucao').length
+  }
+}
+
 // ── o plano ──────────────────────────────────────────────────────────────────────────────────────────
 // Puro: nada de rede, nada de relógio além do `agora` injetado. Devolve as ações na ordem de execução.
 //
@@ -525,12 +552,7 @@ export function plano({ issues = [], execucoes = [], projetos = [], pedidos = []
   // ---- o canal da conversa: chamado explícito vira execução, em silêncio ----
   const deConversa = execucoes.filter((e) => marcaDeConversa(e?.instrucao))
   const liberadaPorEle = (numero, id) => pedidoDe(chaveLiberar(numero, id))?.estado === 'ok'
-  // o freio conta só o automático: a execução que nasceu do ok dele não ocupa vaga de ninguém
-  let feitasNaHora = deConversa.filter((e) => {
-    if (emMs(e.criadoEm) <= agora - UMA_HORA) return false
-    const m = marcaDeConversa(e.instrucao)
-    return !liberadaPorEle(m.numero, m.comentario)
-  }).length
+  let feitasNaHora = feitasNaHoraDoFreio({ execucoes, pedidos, agora })
   const jaNasceu = (numero, id) => deConversa.some((e) => {
     const m = marcaDeConversa(e.instrucao)
     return m.numero === Number(numero) && m.comentario === String(id)

@@ -298,8 +298,30 @@
   }
   let respAberta = null;
 
+  // ── a faixa da ponte (23/12): fica em toda aba, com o botão sempre no lugar — apagado quando não há o que
+  // liberar. Os números são do servidor (a régua da própria ponte); aqui só se desenha.
+  const faixaEl = document.getElementById('faixa-ponte');
+  let erroFaixa = null;
+  function desenharFaixa() {
+    const f = mesa?.ponte;
+    if (!f) { faixaEl.innerHTML = '<span class="rot">Ponte</span><span>sem leitura do freio</span>'; return; }
+    const cheio = f.feitas >= f.limite;
+    const pct = Math.min(100, Math.round((f.feitas / Math.max(1, f.limite)) * 100));
+    const n = f.pedidos.length;
+    const semVaga = Math.max(0, f.seguradas - n);
+    faixaEl.classList.toggle('cheio', cheio);
+    faixaEl.innerHTML = `<span class="rot">Ponte</span>
+      <span class="freio" title="conversas automáticas na última hora; o que você libera não conta">freio <b>${f.feitas}/${f.limite}</b> na última hora</span>
+      <span class="medidor"><i style="width:${pct}%"></i></span>
+      <span class="segura"><b class="${f.seguradas ? 'quente' : ''}">${f.seguradas}</b> ${f.seguradas === 1 ? 'segurada' : 'seguradas'}${semVaga ? ` · ${semVaga} ${semVaga === 1 ? 'espera' : 'esperam'} vaga para pedir` : ''}</span>
+      ${f.aNascer ? `<span><b>${f.aNascer}</b> a caminho</span>` : ''}
+      ${erroFaixa ? `<span class="erro">${esc(erroFaixa)}</span>` : ''}
+      <button class="bt forte" data-acao="liberar-tudo"${n ? '' : ' disabled'} title="${n ? 'libera fora do freio, sem ocupar vaga' : 'nada esperando o seu ok'}">liberar${n ? ` ${n}` : ''}</button>`;
+  }
+
   function desenhar() {
     if (!mesa) return;
+    desenharFaixa();
     conta.textContent = `${mesa.total} pontos`;
     abaIdeias.innerHTML = `Ideias${mesa.praVoce.length ? `<span class="n">${mesa.praVoce.length}</span>` : ''}`;
     const rodando = (mesa.execucoes || []).filter((e) => ['na fila', 'enviada', 'andando'].includes(e.estado)).length;
@@ -348,6 +370,17 @@
     }
     if (d.acao === 'visto') { await resultado(await ponte.visto(d.slug), 'mesa', d.slug); return; }
     if (d.acao === 'ponte-ok') { await resultado(await ponte.pedidoPonte(d.id, d.faz === 'ok'), `pedido-${d.i}`); return; }
+    if (d.acao === 'liberar-tudo') {
+      // a mesma rota do botão de cada card, um pedido por vez; o primeiro que falhar para e diz por quê
+      alvo.disabled = true;
+      erroFaixa = null;
+      for (const id of mesa?.ponte?.pedidos || []) {
+        const r = await ponte.pedidoPonte(id, true);
+        if (!r?.ok) { erroFaixa = r?.erro || 'não deu para liberar'; break; }
+      }
+      await carregar();
+      return;
+    }
     if (d.acao === 'executar') {
       const caixa = alvo.closest('.executar');
       const texto = caixa.querySelector('[data-exec-texto]').value;
@@ -409,6 +442,12 @@
   window.addEventListener('focus', () => { if (!aberto && !digitando()) carregar(); });
   // a aba Execuções acompanha o andamento sozinha (a sessão executora escreve no disco)
   setInterval(() => { if (aba === 'execucoes' && !digitando() && document.hasFocus()) carregar(); }, 5000);
+  // a faixa acompanha o freio sozinha (a vigia da ponte roda a cada 20 s); só ela é redesenhada, então
+  // formulário aberto e texto digitado ficam intactos
+  setInterval(async () => {
+    if (!document.hasFocus() || aba === 'execucoes') return;
+    try { const m = await ponte.mesa(); if (mesa && m) { mesa.ponte = m.ponte; desenharFaixa(); } } catch { /* fica a última leitura */ }
+  }, 20000);
   window.omniActionsDepurar = () => ({ mesa, ativo, aba, aberto, erro });
   ponte.aoTrocarAba((nova) => trocarAba(nova));
   carregar().then(() => {
