@@ -930,7 +930,7 @@ test('lote 9, item 5: o freio de laço — 10 execuções de conversa por hora, 
   assert.equal(LIMITE_CONVERSA_HORA, 10)
   assert.deepEqual(tipos(comFila(feitas(9, AGORA - 30 * 60_000))), ['criar-execucao'], 'a décima ainda entra')
   const segurada = comFila(feitas(10, AGORA - 30 * 60_000))
-  assert.deepEqual(tipos(segurada), ['conversa-segurada'], 'a décima primeira espera, e fica registrada')
+  assert.deepEqual(tipos(segurada), ['conversa-segurada', 'pedir-ok'], 'a décima primeira espera, fica registrada e pede o ok dele para sair antes (23/12)')
   assert.deepEqual(segurada[0], { tipo: 'conversa-segurada', issue: 11, comentario: 501, autor: 'Trama', chave: 'conversa/11/501', feitasNaHora: 10 })
   assert.deepEqual(tipos(comFila(feitas(20, AGORA - 90 * 60_000))), ['criar-execucao'], 'o que passou da hora não conta')
 
@@ -939,7 +939,7 @@ test('lote 9, item 5: o freio de laço — 10 execuções de conversa por hora, 
     issues: [PR([DA_TRAMA(), { id: 502, corpo: 'Trama · para: Omni\ne o de hoje?', em: AGORA - 30_000 }])],
     execucoes: feitas(9, AGORA - 10 * 60_000), projetos: PROJETOS, agora: AGORA
   })
-  assert.deepEqual(tipos(dois), ['criar-execucao', 'conversa-segurada'])
+  assert.deepEqual(tipos(dois), ['criar-execucao', 'conversa-segurada', 'pedir-ok'])
 })
 
 test('lote 9, item 4: só a conclusão é publicada, uma vez, endereçada a quem perguntou', () => {

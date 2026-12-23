@@ -8,6 +8,10 @@
 //   node runtime/actions/ponte/ponte.mjs pedidos              os pedidos de ok, sem publicar nada
 //   node runtime/actions/ponte/ponte.mjs ok <id|chave>        manutenção: autoriza aquele resumo (escopo tela)
 //   node runtime/actions/ponte/ponte.mjs negar <id|chave>     manutenção: recusa
+//   node runtime/actions/ponte/ponte.mjs assumir <pr> <comentario> <recibo>
+//                                                             o Omni atendeu à mão um chamado que o freio
+//                                                             segurou: publica o recibo com a marca que
+//                                                             impede o despacho tardio de executar de novo
 //
 // Ambiente:
 //   ACTIONS_API          base da API local, http://127.0.0.1:<porta>/v1 (o servir do Omni diz a porta)
@@ -29,7 +33,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 import { mesmoCaminho } from '../caminho.mjs'
-import { ETIQUETAS, ETIQUETA_CONVERSA, MARCA_COMENTARIO, PREFIXO, canaisParaGravar, plano, textoDoResumo } from './rick.mjs'
+import { ETIQUETAS, ETIQUETA_CONVERSA, MARCA_COMENTARIO, PREFIXO, canaisParaGravar, chaveAssumida, plano, textoDoResumo } from './rick.mjs'
 
 export const REPO_PADRAO = 'Weriton-DataOps/Actions'
 export const CONTA = 'Weriton-DataOps'
@@ -469,6 +473,19 @@ export async function principal(argv, { env = process.env, buscar = fetch, dormi
       if (!p) throw new Uso('pedido não encontrado')
       await api('POST', `/actions/resumos/${p.id}/${cmd === 'ok' ? 'ok' : 'recusar'}`, motivo ? { motivo } : {})
       return saida({ ok: true, id: p.id, chave: p.chave, estado: cmd === 'ok' ? 'ok' : 'negado', nota: 'o resumo sai na próxima volta da vigia' })
+    }
+    if (cmd === 'assumir') {
+      // o recibo é o livro-caixa (regra 3 do rick.mjs): publicado com a marca, o plano pula esse chamado
+      // para sempre — reinício, 304 e fila destravada não abrem uma segunda execução dele
+      const [pr, comentario, ...texto] = resto
+      const recibo = texto.join(' ').trim()
+      if (!/^\d+$/.test(String(pr ?? '')) || !/^\d+$/.test(String(comentario ?? '')) || !recibo) {
+        throw new Uso('uso: assumir <pr> <comentario> <recibo>')
+      }
+      const gh = clienteGitHub({ env, buscar })
+      const corpo = `${PREFIXO} ${recibo}\n\n${MARCA_COMENTARIO(chaveAssumida(pr, comentario))}`
+      const criado = await gh.comentar(Number(pr), corpo)
+      return saida({ ok: true, issue: Number(pr), comentario: String(comentario), recibo: criado?.id ?? null })
     }
     if (cmd === 'uma-volta' || cmd === 'vigiar') {
       // fora do `servir` o --ligar continua obrigatório. Quem sobe a vigia junto do despachante é o

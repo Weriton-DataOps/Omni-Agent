@@ -110,7 +110,7 @@
   };
 
   // ── a mesa ─────────────────────────────────────────────────────────────────────────────────────────
-  const ROTULO = { veredito: 'veredito', teste: 'pra olhar', entrega: 'entrega vencida', 'item-proposto': 'item proposto', conserto: 'conserto', execucao: 'execução', 'execucao-ok': 'execução' };
+  const ROTULO = { veredito: 'veredito', teste: 'pra olhar', entrega: 'entrega vencida', 'item-proposto': 'item proposto', conserto: 'conserto', execucao: 'execução', 'execucao-ok': 'execução', 'ponte-ok': 'pedido da ponte' };
   const bate = (...partes) => { const f = busca.value.trim().toLowerCase(); return !f || partes.join(' ').toLowerCase().includes(f); };
 
   // ── período e ordem (22/10: "quero ver o que mandei hoje"). Lembrados por janela (localStorage).
@@ -146,6 +146,9 @@
     else if (p.tipo === 'entrega') acoes = `<div class="acoes"><button class="bt forte" data-acao="item" data-i="${i}" data-faz="marcar">feito</button><button class="bt" data-aba-bt="projetos">ver projeto</button></div>`;
     else if (p.tipo === 'item-proposto') acoes = `<div class="acoes"><button class="bt forte" data-acao="item" data-i="${i}" data-faz="aceitar">aceitar</button><button class="bt perigo" data-acao="item" data-i="${i}" data-faz="recusar">recusar</button></div>`;
     else if (p.tipo === 'execucao-ok') acoes = `<div class="acoes"><button class="bt" data-aba-bt="execucoes">ver</button><button class="bt forte" data-acao="exec-vista" data-id="${esc(p.execucao)}">já olhei</button></div>`;
+    // o ok dos pedidos da ponte (23/12): é a tela que decide, e a ponte não tem como — liberar tira a conversa
+    // do freio sem ocupar vaga; recusar devolve ao freio comum
+    else if (p.tipo === 'ponte-ok') acoes = `<div class="acoes"><button class="bt forte" data-acao="ponte-ok" data-i="${i}" data-id="${esc(p.pedidoPonte)}" data-faz="ok">${p.liberar ? 'liberar' : 'publicar'}</button><button class="bt perigo" data-acao="ponte-ok" data-i="${i}" data-id="${esc(p.pedidoPonte)}" data-faz="recusar">recusar</button></div>`;
     else if (p.tipo === 'execucao' && p.estadoExecucao === 'bloqueada') acoes = respostaExec(p.execucao);
     else if (p.tipo === 'execucao') acoes = `<div class="acoes"><button class="bt forte" data-acao="reenviar" data-id="${esc(p.execucao)}">mandar de novo</button><button class="bt" data-acao="exec-vista" data-id="${esc(p.execucao)}">deixa</button></div>`;
     if (p.tipo.startsWith('execucao') && erro?.lugar === `exec-${p.execucao}`) acoes += `<div class="erro">${esc(erro.texto)}</div>`;
@@ -344,6 +347,7 @@
       return;
     }
     if (d.acao === 'visto') { await resultado(await ponte.visto(d.slug), 'mesa', d.slug); return; }
+    if (d.acao === 'ponte-ok') { await resultado(await ponte.pedidoPonte(d.id, d.faz === 'ok'), `pedido-${d.i}`); return; }
     if (d.acao === 'executar') {
       const caixa = alvo.closest('.executar');
       const texto = caixa.querySelector('[data-exec-texto]').value;

@@ -40,6 +40,8 @@ contextBridge.exposeInMainWorld('actions', {
   responder: (id, texto) => escrever(`/v1/actions/execucoes/${trecho(id)}/responder`, { texto: String(texto || '') }),
   reenviar: (id) => escrever(`/v1/actions/execucoes/${trecho(id)}/reenviar`, {}),
   execucaoVista: (id) => escrever(`/v1/actions/execucoes/${trecho(id)}/vista`, {}),
+  // o ok dele a um pedido da ponte (resumo ou liberar conversa segurada): rota do escopo tela
+  pedidoPonte: (id, ok) => escrever(`/v1/actions/resumos/${trecho(id)}/${ok ? 'ok' : 'recusar'}`, {}),
   aoTrocarAba: (cb) => { ipcRenderer.on('aba', (_e, aba) => cb(String(aba))); },
   item: (ref, acao) => escrever('/v1/actions/itens', {
     ref: { arquivo: String(ref?.arquivo || ''), linha: Number(ref?.linha), bruto: String(ref?.bruto || '') }, acao: String(acao),
