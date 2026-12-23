@@ -591,6 +591,14 @@
       "changes": [
         "Eval de personalidade: quando o juiz reprovava o caso autonomia-sem-devolver-operacao-ao-dono sem apontar diretiva, a correcao esgotava sem nenhuma tentativa. Agora o caso tem a diretiva canonica assume-authorized-operation (espelho da regra AUTONOMIA NA ENTREGA da persona v3) e ganha o reteste automatico. Os demais casos e gates seguem iguais."
       ]
+    },
+    {
+      "version": "0.41.4",
+      "changes": [
+        "Ponte do Actions: a conversa que o freio de 10 por hora segura vira pedido de ok na tela do Weriton (no maximo 3 esperando). Com o ok ela nasce na hora e nao ocupa vaga do freio; recusada, volta ao freio comum. Comentario de agente nao libera nada: o ok e do escopo tela.",
+        "Recibo do Omni com a marca conversa/<pr>/<id>/assumida (ponte.mjs assumir) impede o despacho tardio de executar de novo um chamado atendido a mao.",
+        "Janela do Actions: os pedidos de ok da ponte aparecem em Pra voce, com liberar e recusar. Antes o pedido nascia no banco e ninguem o via."
+      ]
     }
   ]
 }
