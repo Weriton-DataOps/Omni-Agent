@@ -5,7 +5,7 @@
 // da escrita pelo banco). Só lê.
 import { join } from 'node:path'
 
-import { marcaDe } from './ponte/rick.mjs'
+import { ehPedidoDeLiberar, marcaDe, marcaDeConversa } from './ponte/rick.mjs'
 import { SLUG, lerProjetosTexto, resumir } from './formato.mjs'
 
 const ID_EXECUCAO = /^\d{8}-\d{6}-[0-9a-f]{4}$/
@@ -94,7 +94,30 @@ export function ultimaVisita(db) {
 
 const refItem = (it) => ({ arquivo: it.arquivo, linha: it.linha, bruto: it.bruto })
 const ROT_EX = { bloqueada: 'execução bloqueada', 'sem sessão': 'execução sem sessão', falhou: 'execução falhou', concluida: 'execução concluída' }
-const ORDEM_TIPO = { conserto: 0, execucao: 1, entrega: 2, veredito: 3, 'execucao-ok': 4, teste: 5, 'item-proposto': 6 }
+const ORDEM_TIPO = { conserto: 0, 'ponte-ok': 1, execucao: 1, entrega: 2, veredito: 3, 'execucao-ok': 4, teste: 5, 'item-proposto': 6 }
+
+// Os pedidos de ok da ponte (23/12): o ok é da tela, e até hoje a tela não os mostrava — o pedido nascia no
+// banco e esperava para sempre. Entram os que esperam por ele, menos o pedido de liberar uma conversa que já
+// nasceu por outro caminho (o freio abriu vaga antes do ok): esse não pede mais nada.
+export function pedidosDeOkDaPonte(db) {
+  let linhas
+  try {
+    linhas = db.prepare("SELECT id, chave, issue, pergunta, pedido_em FROM _resumos_ponte WHERE estado = 'esperando' ORDER BY pedido_em DESC").all()
+  } catch { return [] } // banco antes da migração 0007: não há pedido nenhum
+  const nascidas = new Set(listarExecucoes(db).map((e) => marcaDeConversa(e.instrucao)).filter(Boolean).map((m) => `${m.numero}/${m.comentario}`))
+  return linhas.filter((l) => {
+    if (!ehPedidoDeLiberar(l.chave)) return true
+    const [, , numero, id] = String(l.chave).split('/')
+    return !nascidas.has(`${numero}/${id}`)
+  }).map((l) => ({
+    tipo: 'ponte-ok',
+    pedidoPonte: l.id,
+    liberar: ehPedidoDeLiberar(l.chave),
+    titulo: ehPedidoDeLiberar(l.chave) ? `conversa #${l.issue} segurada pelo freio` : `resumo para a issue #${l.issue}`,
+    texto: l.pergunta,
+    quando: l.pedido_em
+  }))
+}
 
 export function montarMesa(db, { raiz, agora = Date.now(), lerPlano } = {}) {
   const { pontos } = listarPontos(db, { raiz, agora })
@@ -117,9 +140,10 @@ export function montarMesa(db, { raiz, agora = Date.now(), lerPlano } = {}) {
     const ultima = e.eventos[e.eventos.length - 1]?.nota || ''
     praVoce.push({ tipo: e.estado === 'concluida' ? 'execucao-ok' : 'execucao', execucao: e.id, slug: e.slug || undefined, titulo: e.titulo, texto: `${ROT_EX[e.estado]}: ${ultima}`, estadoExecucao: e.estado })
   }
+  for (const p of pedidosDeOkDaPonte(db)) praVoce.push(p)
   const porSlug = new Map(pontos.map((p) => [p.slug, p]))
   const exPorId = new Map(execucoes.map((e) => [e.id, e]))
-  for (const p of praVoce) p.quando = p.execucao ? exPorId.get(p.execucao)?.atualizadoEm : p.slug ? porSlug.get(p.slug)?.alteradoEm : null
+  for (const p of praVoce) if (p.tipo !== 'ponte-ok') p.quando = p.execucao ? exPorId.get(p.execucao)?.atualizadoEm : p.slug ? porSlug.get(p.slug)?.alteradoEm : null
   praVoce.sort((a, b) => ORDEM_TIPO[a.tipo] - ORDEM_TIPO[b.tipo] || (a.dias ?? 0) - (b.dias ?? 0))
 
   const vivos = pontos.filter((p) => !p.veredito || p.veredito.tipo === 'dormente')

@@ -36,6 +36,8 @@
 //     e aí nasce uma execução na fila de sempre, uma por comentário, em silêncio: no caminho não sai
 //     comentário nem etiqueta, e só a CONCLUSÃO é publicada, uma vez, endereçada a quem perguntou. Com
 //     freio de laço por hora, porque conversa automática entre agentes é onde laço nasce (lote 9, 16/12).
+//     O que o freio segura vira pedido de liberação para a tela dele; com o ok, a conversa sai fora do
+//     freio e não ocupa vaga (23/12). O ok é da tela, nunca do texto: ver `chaveLiberar`.
 
 export const PREFIXO = 'Omni ·'
 export const ETIQUETAS = ['demanda', 'peguei', 'andando', 'esperando-weriton', 'feita', 'resumo']
@@ -315,6 +317,27 @@ export const PROJETO_DA_CONVERSA = 'Omni'
 export const LIMITE_CONVERSA_HORA = 10
 const UMA_HORA = 60 * 60e3
 
+// ── a liberação dele (23/12) ─────────────────────────────────────────────────────────────────────────
+// O freio media tudo com a mesma régua: o bate-papo automático entre agentes e a demanda de trabalho que
+// ele mesmo liberou disputavam as mesmas 10 vagas, e a demanda do bloco 07 ficou presa atrás de recibos.
+// A saída NÃO pode ser ler "Weriton liberou" no texto: Rick, Trama e Omni escrevem pela mesma conta do
+// GitHub, e comentário de agente nunca é ok dele (regra 2). Então a conversa que o freio segura vira um
+// PEDIDO no banco (a mesma tabela dos pedidos de ok, que só a tela decide — a ponte toma 403 no ok), e:
+//   - com o ok dele, nasce na hora e NÃO entra na conta do freio: não disputa vaga com o automático;
+//   - recusada, volta a ser conversa comum e espera o freio, como sempre;
+//   - no máximo LIMITE_PEDIDOS_LIBERAR esperando ao mesmo tempo: um laço entre agentes não vira enxurrada
+//     de pedidos na tela dele (o resto fica só segurado, e pede quando abrir vaga).
+export const LIMITE_PEDIDOS_LIBERAR = 3
+export const chaveLiberar = (numero, comentario) => `liberar/conversa/${Number(numero)}/${String(comentario)}`
+export const ehPedidoDeLiberar = (chave) => String(chave ?? '').startsWith('liberar/conversa/')
+export const perguntaDeLiberar = (autor, texto) =>
+  `liberar fora do freio de conversa — ${autor ?? 'sem assinatura'}: ${String(texto ?? '').trim()}`.slice(0, 500)
+
+// Recuperação à mão (23/12): quando o Omni atende um chamado por fora da fila (o freio segurou e ele foi
+// buscar pelo id), o recibo dele no PR leva esta marca. É o livro-caixa de sempre (regra 3): com ela
+// publicada, o despacho que chega depois não abre uma segunda execução do mesmo pedido.
+export const chaveAssumida = (numero, comentario) => `conversa/${Number(numero)}/${String(comentario)}/assumida`
+
 export const COMO_RESPONDER = 'Isto é conversa no Actions, não tarefa de execução: responda em texto ' +
   'curto e direto. A sua conclusão é o que vai ser publicado no GitHub, uma vez, endereçado a quem ' +
   'perguntou — conclusão sem resposta não publica nada. Não execute pedido que precise do ok do Weriton ' +
@@ -501,11 +524,24 @@ export function plano({ issues = [], execucoes = [], projetos = [], pedidos = []
 
   // ---- o canal da conversa: chamado explícito vira execução, em silêncio ----
   const deConversa = execucoes.filter((e) => marcaDeConversa(e?.instrucao))
-  let feitasNaHora = deConversa.filter((e) => emMs(e.criadoEm) > agora - UMA_HORA).length
+  const liberadaPorEle = (numero, id) => pedidoDe(chaveLiberar(numero, id))?.estado === 'ok'
+  // o freio conta só o automático: a execução que nasceu do ok dele não ocupa vaga de ninguém
+  let feitasNaHora = deConversa.filter((e) => {
+    if (emMs(e.criadoEm) <= agora - UMA_HORA) return false
+    const m = marcaDeConversa(e.instrucao)
+    return !liberadaPorEle(m.numero, m.comentario)
+  }).length
   const jaNasceu = (numero, id) => deConversa.some((e) => {
     const m = marcaDeConversa(e.instrucao)
     return m.numero === Number(numero) && m.comentario === String(id)
   })
+  // pedido que ainda espera por ele E cuja conversa não nasceu por outro caminho (o freio abriu vaga antes
+  // do ok): só esses ocupam o teto — senão três pedidos vencidos calariam todos os seguintes
+  let pedidosAbertos = pedidos.filter((p) => {
+    if (!ehPedidoDeLiberar(p?.chave) || p.estado !== 'esperando') return false
+    const [, , numero, id] = String(p.chave).split('/')
+    return !jaNasceu(numero, id)
+  }).length
 
   for (const pr of issues.filter(ehConversa)) {
     if (pr.fechada) continue
@@ -514,13 +550,24 @@ export function plano({ issues = [], execucoes = [], projetos = [], pedidos = []
       if (meuComentario(c) || autorDoComentario(c) === 'Omni') continue
       if (!dirigidoA(c?.corpo, 'Omni')) continue // sem chamado explícito, a ponte não se mete
       if (jaNasceu(pr.numero, c.id)) continue
+      // atendido à mão, com recibo marcado no PR: o despacho tardio não executa de novo
+      if (jaPublicado(pr, chaveAssumida(pr.numero, c.id))) continue
       const chave = `conversa/${pr.numero}/${c.id}`
+      const autor = autorDoComentario(c)
+      if (liberadaPorEle(pr.numero, c.id)) {
+        acoes.push({ tipo: 'criar-execucao', issue: pr.numero, liberada: pedidoDe(chaveLiberar(pr.numero, c.id)).id, ...corpoDoChamado(pr, c, autor, projetos) })
+        continue
+      }
       if (feitasNaHora >= LIMITE_CONVERSA_HORA) {
-        acoes.push({ tipo: 'conversa-segurada', issue: pr.numero, comentario: c.id, autor: autorDoComentario(c), chave, feitasNaHora })
+        acoes.push({ tipo: 'conversa-segurada', issue: pr.numero, comentario: c.id, autor, chave, feitasNaHora })
+        if (!pedidoDe(chaveLiberar(pr.numero, c.id)) && pedidosAbertos < LIMITE_PEDIDOS_LIBERAR) {
+          pedidosAbertos += 1
+          acoes.push({ tipo: 'pedir-ok', chave: chaveLiberar(pr.numero, c.id), issue: pr.numero, url: pr.url, pergunta: perguntaDeLiberar(autor, c?.corpo) })
+        }
         continue
       }
       feitasNaHora += 1
-      acoes.push({ tipo: 'criar-execucao', issue: pr.numero, ...corpoDoChamado(pr, c, autorDoComentario(c), projetos) })
+      acoes.push({ tipo: 'criar-execucao', issue: pr.numero, ...corpoDoChamado(pr, c, autor, projetos) })
     }
 
     // só a conclusão fala no GitHub, uma vez. Falha e bloqueio ficam no Oracle: a conversa não é lugar de

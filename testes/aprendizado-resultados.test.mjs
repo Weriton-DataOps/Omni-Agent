@@ -16,7 +16,8 @@ async function fixture(run) {
 const quote = 'A publicação do GA4 ocorreu pelo workflow oficial deploy-prod-vercel; conferir o commit servido antes de repetir o deploy.'
 const input = { requestId: 'test-result', workspace: 'C:/Projects/Tracking', report: quote,
   review: { action: 'complete', message: quote, learnings: [{ quote, evidenceIds: ['inspect1'] }] },
-  evidence: { calls: [{ id: 'inspect1', outcome: 'returned', operation: 'inspect' }] }, at: '2026-09-23T18:30:00Z' }
+  // A memória aprendida expira 90 dias depois de `at`: data fixa aqui vira bomba-relógio (estourou em 22/12/2026).
+  evidence: { calls: [{ id: 'inspect1', outcome: 'returned', operation: 'inspect' }] }, at: new Date(Date.now() - 86400000).toISOString() }
 
 test('resultado vira memória atribuída, recuperável e idempotente sem aprovação', () => fixture(async casa => {
   const first = await aprenderResultado(casa, input)
@@ -29,7 +30,7 @@ test('resultado vira memória atribuída, recuperável e idempotente sem aprova�
   assert.equal(memory.confirmed[0].scope.id, input.workspace)
   assert.match(memory.confirmed[0].text, /não verificação independente/)
   assert.equal(memory.confirmed[0].evidence.length, 1)
-  const ranking = await ranquearMemorias(memory.confirmed, { intent: 'Publicar GA4 workflow deploy-prod-vercel', projectId: input.workspace, now: new Date('2026-09-24') })
+  const ranking = await ranquearMemorias(memory.confirmed, { intent: 'Publicar GA4 workflow deploy-prod-vercel', projectId: input.workspace, now: new Date() })
   assert.ok(JSON.stringify(ranking).includes(first.memoryIds[0]))
 }))
 test('não aprende tentativa em andamento, segredos ou autorização vinda de relato', () => fixture(async casa => {
