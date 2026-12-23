@@ -599,6 +599,13 @@
         "Recibo do Omni com a marca conversa/<pr>/<id>/assumida (ponte.mjs assumir) impede o despacho tardio de executar de novo um chamado atendido a mao.",
         "Janela do Actions: os pedidos de ok da ponte aparecem em Pra voce, com liberar e recusar. Antes o pedido nascia no banco e ninguem o via."
       ]
+    },
+    {
+      "version": "0.42.0",
+      "changes": [
+        "Janela do Actions: faixa fixa da ponte em toda aba, com o freio da hora (X/10, so o automatico), quantas conversas estao seguradas, as que esperam vaga para pedir o ok e o botao liberar sempre no lugar, apagado quando nada espera o ok dele.",
+        "Os numeros da faixa saem da regua da propria ponte (retratoDoFreio roda o plano sobre o retrato gravado no banco): segurada na faixa e segurada na ponte. A conta do freio virou uma funcao so, usada pelo plano e pela faixa."
+      ]
     }
   ]
 }
