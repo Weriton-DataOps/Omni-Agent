@@ -13,7 +13,7 @@ import test from 'node:test'
 import { umaVolta } from '../runtime/actions/ponte/ponte.mjs'
 import {
   ETIQUETA_CONVERSA, LIMITE_CONVERSA_HORA, LIMITE_PEDIDOS_LIBERAR, MARCA_COMENTARIO, PREFIXO,
-  chaveAssumida, chaveLiberar, marcaDeConversa, marcarConversa, plano
+  chaveAssumida, chaveLiberar, feitasNaHoraDoFreio, marcaDeConversa, marcarConversa, plano, retratoDoFreio
 } from '../runtime/actions/ponte/rick.mjs'
 import { criarActions } from '../runtime/actions/rotas.mjs'
 
@@ -187,4 +187,62 @@ test('23/12, ponta a ponta: 12 mensagens, a tela libera uma, a ponte não conseg
   const respostas = gh.publicados.filter((c) => c.corpo.includes('feito o trabalho liberado'))
   assert.equal(respostas.length, 1)
   assert.match(respostas[0].corpo, /\npara: Trama\n/)
+})
+
+// ── a faixa da ponte (23/12, "o botão não deveria ficar lá?") ─────────────────────────────────────────
+test('faixa: a régua do freio conta só a última hora e não conta o que ele liberou', () => {
+  const execucoes = [nascida(801, 10), nascida(802, 30), nascida(803, 61), nascida(804, 5),
+    { id: '20261223-190000-cccc', estado: 'concluida', eventos: [], instrucao: 'demanda sem marca de conversa', criadoEm: new Date(AGORA - 60_000).toISOString() }]
+  assert.equal(feitasNaHoraDoFreio({ execucoes, agora: AGORA }), 3, 'a de 61 min e a demanda comum ficam fora')
+  assert.equal(feitasNaHoraDoFreio({ execucoes, agora: AGORA, pedidos: [pedido(804, 'ok')] }), 2, 'a liberada não ocupa vaga')
+  assert.equal(feitasNaHoraDoFreio({ execucoes, agora: AGORA, pedidos: [pedido(804, 'esperando'), pedido(802, 'negado')] }), 3)
+})
+
+test('faixa: o retrato sai do próprio plano — segurada na faixa é segurada na ponte', () => {
+  const comentarios = Array.from({ length: 14 }, (_, i) => daTrama(901 + i))
+  const execucoes = Array.from({ length: 10 }, (_, i) => nascida(901 + i))
+  const pedidos = [pedido(911, 'ok')]
+  const r = retratoDoFreio({ issues: [PR(comentarios)], execucoes, pedidos, agora: AGORA })
+  const acoes = plano({ issues: [PR(comentarios)], execucoes, projetos: PROJETOS, pedidos, agora: AGORA })
+  assert.deepEqual(r, { limite: LIMITE_CONVERSA_HORA, feitas: 10, seguradas: 3, aNascer: 1 })
+  assert.equal(r.seguradas, acoes.filter((a) => a.tipo === 'conversa-segurada').length)
+  // canal que não é conversa não entra na conta, por mais "para: Omni" que tenha
+  const demanda = { ...PR(comentarios), numero: 12, etiquetas: [] }
+  assert.equal(retratoDoFreio({ issues: [demanda], execucoes, agora: AGORA }).seguradas, 0)
+})
+
+test('faixa, ponta a ponta: a mesa mostra o freio, as seguradas e os pedidos que o liberar vai decidir', async (t) => {
+  const pasta = mkdtempSync(join(tmpdir(), 'omni-ponte-faixa-'))
+  t.after(() => rmSync(pasta, { recursive: true, force: true }))
+  const raiz = join(pasta, 'Actions')
+  mkdirSync(join(raiz, 'pontos'), { recursive: true })
+  const env = { ...process.env, OMNI_CASA_BANCO: join(pasta, 'banco') }
+  const actions = criarActions({ casa: pasta, env, raiz, relogio: () => AGORA, maquina: 'teste', aoDespachar: () => {} })
+  actions.reconciliar()
+  const api = apiPonte(actions)
+  const faixa = () => actions.atender('GET', '/v1/actions/mesa', undefined, 'tela').corpo.ponte
+
+  // banco vazio: faixa zerada, botão sem o que liberar
+  assert.deepEqual(faixa(), { limite: 10, feitas: 0, seguradas: 0, aNascer: 0, pedidos: [] })
+
+  // 14 mensagens: 10 nascem, 4 seguram, e só 3 pedem o ok (o teto contra enxurrada)
+  const comentarios = Array.from({ length: 14 }, (_, i) => daTrama(1001 + i))
+  const gh = githubFalso(comentarios)
+  const { acoes } = await umaVolta({ gh, api, agora: () => AGORA })
+  const f1 = faixa()
+  assert.equal(f1.feitas, 10)
+  assert.equal(f1.seguradas, 4)
+  assert.equal(f1.seguradas, acoes.filter((a) => a.tipo === 'conversa-segurada').length, 'a faixa conta o que a ponte segurou')
+  assert.equal(f1.pedidos.length, LIMITE_PEDIDOS_LIBERAR)
+  assert.equal(f1.aNascer, 0)
+
+  // o liberar da faixa decide pela mesma rota da tela; liberada, ela vira "a caminho" e sai dos pedidos
+  for (const id of f1.pedidos) assert.equal(actions.atender('POST', `/v1/actions/resumos/${id}/ok`, {}, 'tela').status, 200)
+  const f2 = faixa()
+  assert.deepEqual([f2.pedidos.length, f2.aNascer, f2.seguradas], [0, 3, 1])
+
+  // a volta seguinte faz nascer as três; o freio segue 10/10 (liberada não conta) e a quarta pede o ok dela
+  await umaVolta({ gh, api, agora: () => AGORA })
+  const f3 = faixa()
+  assert.deepEqual([f3.feitas, f3.aNascer, f3.seguradas, f3.pedidos.length], [10, 0, 1, 1])
 })

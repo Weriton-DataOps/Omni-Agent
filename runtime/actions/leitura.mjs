@@ -5,7 +5,7 @@
 // da escrita pelo banco). Só lê.
 import { join } from 'node:path'
 
-import { ehPedidoDeLiberar, marcaDe, marcaDeConversa } from './ponte/rick.mjs'
+import { ehPedidoDeLiberar, marcaDe, marcaDeConversa, retratoDoFreio } from './ponte/rick.mjs'
 import { SLUG, lerProjetosTexto, resumir } from './formato.mjs'
 
 const ID_EXECUCAO = /^\d{8}-\d{6}-[0-9a-f]{4}$/
@@ -119,6 +119,28 @@ export function pedidosDeOkDaPonte(db) {
   }))
 }
 
+// A faixa da ponte (23/12): freio X/10, quantas conversas ele está segurando e os pedidos de liberar que
+// esperam o ok dele. Lê só o banco — o retrato que a vigia grava — e roda a régua da própria ponte
+// (`retratoDoFreio`): a tela nunca fala com o GitHub. Banco antes das migrações 0007/0008 → faixa zerada.
+export function freioDaPonte(db, { agora = Date.now(), execucoes } = {}) {
+  const todas = execucoes ?? listarExecucoes(db)
+  let pedidos = []
+  let issues = []
+  try {
+    pedidos = db.prepare('SELECT id, chave, issue, estado FROM _resumos_ponte').all()
+  } catch { /* sem a 0007: nenhum pedido */ }
+  try {
+    const msgs = db.prepare('SELECT id, issue, texto, em FROM _conversas WHERE apagado_em IS NULL ORDER BY em, id').all()
+    issues = db.prepare("SELECT issue, titulo, url, fechada FROM _conversas_canais WHERE tipo = 'conversa'").all().map((c) => ({
+      numero: c.issue, titulo: c.titulo, url: c.url, fechada: Boolean(c.fechada), etiquetas: ['conversa'],
+      comentarios: msgs.filter((m) => m.issue === c.issue).map((m) => ({ id: m.id, corpo: m.texto, em: Number(m.em) || 0, app: null }))
+    }))
+  } catch { /* sem a 0008: nenhuma conversa gravada */ }
+  const r = retratoDoFreio({ issues, execucoes: todas, pedidos, agora })
+  const liberar = pedidosDeOkDaPonte(db).filter((p) => p.liberar).map((p) => p.pedidoPonte)
+  return { ...r, pedidos: liberar }
+}
+
 export function montarMesa(db, { raiz, agora = Date.now(), lerPlano } = {}) {
   const { pontos } = listarPontos(db, { raiz, agora })
   const { projetos } = lerProjetos(db, { raiz, agora, lerPlano })
@@ -169,6 +191,7 @@ export function montarMesa(db, { raiz, agora = Date.now(), lerPlano } = {}) {
     naoDeramCerto: pontos.filter((p) => p.veredito?.tipo === 'arquivado').map((p) => ({ ...enxuto(p), quando: p.ultimo.data })),
     projetos,
     execucoes,
+    ponte: freioDaPonte(db, { agora }),
     ultimaVisita: ultimaVisita(db)
   }
 }
