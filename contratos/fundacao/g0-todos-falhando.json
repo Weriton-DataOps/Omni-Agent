@@ -59,15 +59,6 @@
     },
     {
       "arquivo": "testes/fundacao-compatibilidade.test.mjs",
-      "teste": "hook de varredura na raiz antiga não roda eval nem release e avisa",
-      "contrato": "EN0.8",
-      "en": "EN1.7",
-      "ac": "AC11",
-      "erro": "AssertionError",
-      "mensagem": "EN1.7/AC11: o hook de varredura numa raiz antiga (0.38.5) com atual.json em 0.42.0 ainda roda eval, release e as etapas que exigem reinício; o manifesto manda não executar e avisar"
-    },
-    {
-      "arquivo": "testes/fundacao-compatibilidade.test.mjs",
       "teste": "abrir o banco pela casa não migra: migração só pela porta de ativação",
       "contrato": "EN0.8",
       "en": "EN4.4",

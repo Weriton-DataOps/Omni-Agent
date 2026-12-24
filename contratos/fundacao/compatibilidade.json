@@ -788,8 +788,8 @@
   "aplicacao": {
     "hook-consulta-manifesto": {
       "en": "EN1.7",
-      "modulo": null,
-      "exportacao": null
+      "modulo": "runtime/compatibilidade-raiz.mjs",
+      "exportacao": "consultarManifesto"
     },
     "manifesto-aplicado-na-trava": {
       "en": "EN4.1",

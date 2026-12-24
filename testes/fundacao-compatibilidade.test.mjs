@@ -2,7 +2,7 @@
 // inválido reprova com a mensagem do campo; raiz 0.38.5 com atual.json em 0.42.0 classifica release,
 // eval e migração como incompatíveis; operação sem classe cai em incompatível só nela; o inventário
 // aponta para código real de cada hook e do servir; esquema, documento e módulo dizem a mesma coisa.
-// Todos: o hook de hoje não consulta o manifesto (EN1.7) e abrir o banco ainda migra (EN4.4).
+// O hook de varredura consulta o manifesto (EN1.7, ligado). Todo: abrir o banco ainda migra (EN4.4).
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -164,12 +164,16 @@ test('paridade: esquema, documento da política e módulo do manifesto dizem a m
   for (const [chave, valor] of Object.entries(POLITICA)) assert.deepEqual(esquema.properties.politica.properties[chave].const, valor, chave)
   const documento = await lerJson('contratos', 'fundacao', 'compatibilidade.json')
   assert.deepEqual(documento, JSON.parse(JSON.stringify(documentoDoContrato())))
-  for (const aplicador of Object.values(documento.aplicacao)) assert.equal(aplicador.modulo, null)
+  // Aplicador ligado (EN1.7) aponta para módulo real com a exportação; os demais seguem null até a EN dona.
+  for (const [regra, aplicador] of Object.entries(documento.aplicacao)) {
+    if (aplicador.modulo === null) continue
+    const modulo = await import(new URL(`../${aplicador.modulo}`, import.meta.url))
+    assert.equal(typeof modulo[aplicador.exportacao], 'function', regra)
+  }
+  assert.deepEqual(Object.entries(documento.aplicacao).filter(([, a]) => a.modulo !== null).map(([r]) => r), ['hook-consulta-manifesto'])
 })
 
-test('hook de varredura na raiz antiga não roda eval nem release e avisa', {
-  todo: 'EN1.7 · AC11 — SessionStart e Stop consultam o manifesto antes de eval, release e migração'
-}, async () => {
+test('hook de varredura na raiz antiga não roda eval nem release e avisa', async () => {
   const casa = await mkdtemp(join(tmpdir(), 'omni-g0-compat-'))
   const rodadas = []
   const etapa = (id) => async () => {
@@ -177,7 +181,7 @@ test('hook de varredura na raiz antiga não roda eval nem release e avisa', {
     return { ok: true }
   }
   try {
-    await tratarHookVarredura({ hook_event_name: 'Stop', session_id: 'sessao-teste-compat' }, {}, {
+    const saida = await tratarHookVarredura({ hook_event_name: 'Stop', session_id: 'sessao-teste-compat' }, {}, {
       casaDoOmni: () => casa,
       withMaintenanceLock: (_casa, operacao) => operacao(),
       varrerAtividadesDoDia: etapa('daily-scan'),
@@ -192,6 +196,15 @@ test('hook de varredura na raiz antiga não roda eval nem release e avisa', {
     const naoPodiam = rodadas.filter((id) =>
       classificarOperacao(`varredura.${id}`, { carregado: CARREGADO_0385, atual: ATUAL_0420 }).decisao.startsWith('recusar'))
     assert.deepEqual(naoPodiam, [], MSG_EN17_HOOK)
+    // EN1.7: a segura roda e a saída avisa o que ficou de fora, migração incluída; nada reinicia.
+    assert.deepEqual(rodadas, ['daily-scan'])
+    assert.equal(saida.compatibilidade.divergencia, 'esquema')
+    assert.deepEqual(saida.compatibilidade.recusadas.map((r) => r.operacao), [
+      'varredura.system-audit', 'varredura.personality-eval', 'varredura.operational-release',
+      'varredura.durable-missions', 'varredura.operational-learning', 'casa.migrar-banco-ao-abrir'
+    ])
+    assert.match(saida.systemMessage, /raiz 0\.38\.5 e a instalada é 0\.42\.0/)
+    assert.match(saida.systemMessage, /nada foi reiniciado/)
   } finally {
     await rm(casa, { recursive: true, force: true })
   }

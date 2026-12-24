@@ -23,6 +23,7 @@ import * as avaliadorFundacao from '../runtime/fundacao/avaliador.mjs'
 const { decidirPublicacao, lerContratoPublicacao } = publicacaoModulo
 import { calcularFingerprintPayload } from '../runtime/integridade-release.mjs'
 import { tratarHookReleaseLoaded } from '../runtime/hook-release-loaded.mjs'
+import { compatibilidadeNaPropriaRaiz } from '../runtime/compatibilidade-raiz.mjs'
 
 const COMMIT = 'a'.repeat(40)
 const BRANCH = createHash('sha256').update('main').digest('hex')
@@ -423,6 +424,7 @@ test('SessionStart carregado fecha awaiting-reload; fonte e instalacao sozinhas 
       { OMNI_HOME: casa },
       {
         pluginRoot: installedRoot,
+        compatibilidade: compatibilidadeNaPropriaRaiz(),
         confirmarReleasesCarregadas: async (input) => {
           wired = input
           return {
@@ -576,10 +578,15 @@ test('E2E SessionStart carrega hook de copia instalada e verifica integridade re
       })
     })
     const input = `${JSON.stringify({ hook_event_name: 'SessionStart' })}\n`
+    // EN1.7: instalação temporária na mesma versão (raiz certa); nunca o atual.json real da máquina.
+    const instalacao = join(casa, 'instalacao')
+    await mkdir(join(instalacao, 'versoes'), { recursive: true })
+    await writeFile(join(instalacao, 'versoes', 'atual.json'), JSON.stringify({ sha: 'd'.repeat(40), versao: manifest.version }), 'utf8')
+    const env = { ...process.env, OMNI_HOME: casa, OMNI_INSTALACAO: instalacao }
     const sourceHook = spawnSync(
       process.execPath,
       [join(SOURCE_PLUGIN_ROOT, 'runtime', 'hook-release-loaded.mjs')],
-      { input, encoding: 'utf8', windowsHide: true, env: { ...process.env, OMNI_HOME: casa } }
+      { input, encoding: 'utf8', windowsHide: true, env }
     )
     assert.equal(sourceHook.status, 0, sourceHook.stderr)
     assert.equal(JSON.parse(await readFile(statePath, 'utf8')).releases[key].stage, 'awaiting-reload')
@@ -587,7 +594,7 @@ test('E2E SessionStart carrega hook de copia instalada e verifica integridade re
     const installedHook = spawnSync(
       process.execPath,
       [join(installedRoot, 'runtime', 'hook-release-loaded.mjs')],
-      { input, encoding: 'utf8', windowsHide: true, env: { ...process.env, OMNI_HOME: casa } }
+      { input, encoding: 'utf8', windowsHide: true, env }
     )
     assert.equal(installedHook.status, 0, installedHook.stderr)
     assert.equal(JSON.parse(installedHook.stdout).handshake, 'loaded-releases-confirmed')

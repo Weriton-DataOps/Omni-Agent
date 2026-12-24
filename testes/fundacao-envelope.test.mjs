@@ -190,7 +190,16 @@ test('G0 só contrato: nenhum hook, servir, rotina ou adaptador importa runtime/
   for (const caminho of candidatos) {
     if (/fundacao[\\/]/.test(await readFile(caminho, 'utf8'))) importadores.push(relative(RAIZ_REPO, caminho))
   }
-  assert.deepEqual(importadores, [])
+  // Do G1 em diante só importa a fundação o aplicador que a EN dona registrou no `aplicacao` do contrato.
+  const declarados = new Set()
+  for (const nome of await readdir(join(RAIZ_REPO, 'contratos', 'fundacao'))) {
+    if (!nome.endsWith('.json')) continue
+    const documento = JSON.parse(await readFile(join(RAIZ_REPO, 'contratos', 'fundacao', nome), 'utf8'))
+    for (const aplicador of Object.values(documento.aplicacao ?? {})) {
+      if (typeof aplicador?.modulo === 'string') declarados.add(aplicador.modulo.split('/').join(sep))
+    }
+  }
+  assert.deepEqual(importadores.filter((caminho) => !declarados.has(caminho)), [])
 })
 
 test('evento do ciclo atual carrega máquina, produtor com versão e referências e passa no envelope v1', {

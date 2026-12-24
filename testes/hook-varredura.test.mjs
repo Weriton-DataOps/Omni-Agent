@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { compatibilidadeNaPropriaRaiz } from '../runtime/compatibilidade-raiz.mjs'
 import { tratarHookVarredura } from '../runtime/hook-varredura.mjs'
 
 const CASA = 'C:\\omni-hook-test'
@@ -22,6 +23,8 @@ function dependencies({ failures = new Map(), calls = [] } = {}) {
   return {
     casaDoOmni: () => CASA,
     withMaintenanceLock: async (_casa, operation) => operation(),
+    // EN1.7: hook na raiz certa (a carregada é a instalada); a divergência tem teste próprio.
+    compatibilidade: compatibilidadeNaPropriaRaiz(),
     varrerAtividadesDoDia: execute('daily-scan'),
     auditarSaudeSistema: execute('system-audit'),
     processarFilaEvalPersonalidade: execute('personality-eval'),
