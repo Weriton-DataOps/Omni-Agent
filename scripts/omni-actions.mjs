@@ -12,7 +12,7 @@
 //     (EN2.1: o 👍 dele vira comando no registro de autoridade da casa; o "sim" do aprovacao e do usar
 //     só sai se o avaliador permitir, e o consumo é gravado lá, sob lock, com o ID da visita)
 //   recibo <waId> --commit --comando             recibo do uso, depois de rodar: "aplicado", ou "incerta"
-//     se a reação dele saiu ou mudou com o efeito em curso (EN2.1; o roteiro ainda não chama)
+//     se a reação dele saiu ou mudou com o efeito em curso (EN2.1; o roteiro da visita chama, item 6)
 //     nos quatro, --comando-arquivo <caminho|-> troca o --comando: o texto exato vai em bytes, sem o
 //     shell comer as aspas (furo medido em 27/10, ponto claude-duet-agente-proativo)
 //   explicar <waId> <texto>                      resposta ao ❓ dele
