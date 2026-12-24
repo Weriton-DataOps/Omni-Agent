@@ -5,8 +5,9 @@
 // 1. transação curta, síncrona, nunca aberta durante chamada de modelo, rede ou ferramenta;
 // 2. gravação sempre em BEGIN IMMEDIATE (ler e promover depois devolve SQLITE_BUSY sem esperar);
 // 3. toda conexão fecha ao fim do uso; ninguém segura o arquivo aberto à toa.
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes } from 'node:crypto'
-import { appendFileSync, mkdirSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
@@ -20,6 +21,23 @@ export class BancoIndisponivelError extends Error {
     this.name = 'BancoIndisponivelError'
     this.code = 'OMNI_CASA_SQLITE_INDISPONIVEL'
   }
+}
+
+// EN1.7: o hook numa raiz que diverge da instalada não migra (o manifesto recusa a migração). Dentro
+// de comMigracaoRecusada, abrir banco com migração pendente falha só naquela operação, sem DDL nem
+// arquivo novo; banco já em dia abre normalmente. A migração sai da abertura no EN4.4.
+export class MigracaoRecusadaError extends Error {
+  constructor(motivo) {
+    super(`Migração recusada: ${motivo}`)
+    this.name = 'MigracaoRecusadaError'
+    this.code = 'OMNI_CASA_MIGRACAO_RECUSADA'
+  }
+}
+
+const recusaDeMigracao = new AsyncLocalStorage()
+
+export function comMigracaoRecusada(motivo, trabalho) {
+  return recusaDeMigracao.run({ motivo }, trabalho)
 }
 
 let moduloSqlite
@@ -131,6 +149,13 @@ export function transacao(db, trabalho) {
 }
 
 export function aplicarMigracoes(db, migracoes) {
+  const recusa = recusaDeMigracao.getStore()
+  if (recusa) {
+    const existe = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_migracoes'").get()
+    const feitas = new Set(existe ? db.prepare('SELECT versao FROM _migracoes').all().map((linha) => linha.versao) : [])
+    if (migracoes.some((migracao) => !feitas.has(migracao.versao))) throw new MigracaoRecusadaError(recusa.motivo)
+    if (!existe) return
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS _migracoes (
     versao INTEGER PRIMARY KEY,
     nome TEXT NOT NULL,
@@ -189,6 +214,8 @@ function insistirSeOcupado(executar) {
 
 export function abrirBanco(arquivo, migracoes = [], env = process.env) {
   const { DatabaseSync } = carregarSqlite(env)
+  const recusa = recusaDeMigracao.getStore()
+  if (recusa && migracoes.length > 0 && !existsSync(arquivo)) throw new MigracaoRecusadaError(recusa.motivo)
   mkdirSync(dirname(arquivo), { recursive: true })
   const db = new DatabaseSync(arquivo)
   try {

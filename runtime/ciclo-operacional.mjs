@@ -916,8 +916,22 @@ async function alterar(casa, mutate) {
   }
 }
 
+// Ler não grava (V30, EN1.6): só persiste quando a migração de legado muda o conteúdo lido.
 export async function lerCicloOperacional(casa) {
-  return alterar(casa, (store) => store)
+  const release = await travar(casa)
+  try {
+    const bruto = await readFile(caminhoDoCiclo(casa), 'utf8').catch((error) => {
+      if (error?.code === 'ENOENT') return null
+      throw error
+    })
+    const loaded = await carregar(casa)
+    if (bruto !== null && JSON.stringify(loaded.store) !== JSON.stringify(JSON.parse(bruto))) {
+      await salvar(casa, loaded.store)
+    }
+    return loaded.store
+  } finally {
+    await release()
+  }
 }
 
 export async function observarEvento(casa, input, { at } = {}) {

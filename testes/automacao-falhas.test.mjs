@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -18,6 +19,8 @@ import {
 } from '../runtime/automacao-falhas.mjs'
 import {
   adaptarInicioSubagenteClaude,
+  contextoAutomacaoFalhasClaude,
+  contextoProximaAutomacaoClaude,
   registrarEntregaClaude
 } from '../runtime/adaptador-claude-delegacao.mjs'
 import { lerCicloOperacional } from '../runtime/ciclo-operacional.mjs'
@@ -42,10 +45,10 @@ test('v4 migra com backup sem perder tentativas e consulta nao migra em disco', 
     const path = caminhoDaAutomacaoFalhas(casa)
     const raw = JSON.stringify(store)
     await writeFile(path, raw)
-    assert.equal((await lerAutomacaoFalhas(casa)).schemaVersion, 5)
+    assert.equal((await lerAutomacaoFalhas(casa)).schemaVersion, 6)
     assert.equal(await readFile(path, 'utf8'), raw)
     const migrated = await sincronizarAutomacaoFalhas(casa)
-    assert.equal(migrated.schemaVersion, 5)
+    assert.equal(migrated.schemaVersion, 6)
     assert.equal(migrated.jobs[0].attempts, 6)
     assert.equal(migrated.jobs[0].id, store.jobs[0].id)
     assert.equal(await readFile(`${path}.v4.backup`, 'utf8'), raw)
@@ -271,7 +274,7 @@ test('store de automacao v1 migra com backup sem perder trabalhos', async () => 
     await writeFile(path, raw, 'utf8')
 
     const migrated = await sincronizarAutomacaoFalhas(casa)
-    assert.equal(migrated.schemaVersion, 5)
+    assert.equal(migrated.schemaVersion, 6)
     assert.equal(migrated.jobs.length, 1)
     assert.equal(migrated.jobs[0].legacyAttempts, 0)
     assert.equal(await readFile(`${path}.v1.backup`, 'utf8'), raw)
@@ -320,7 +323,7 @@ test('lease expirado e falha tecnica recolocam o mesmo trabalho na fila', async 
   }
 })
 
-test('binding visible perdido e reatado antes do timeout e terminalizado depois de expirar', async () => {
+test('binding visible perdido e reatado antes do timeout; expirado fecha a geração e redespacha com delegação nova', async () => {
   const casa = await home()
   try {
     await candidate(casa, 'reattach-visible')
@@ -354,16 +357,44 @@ test('binding visible perdido e reatado antes do timeout e terminalizado depois 
       'visible'
     )
 
-    // FIXADOR-DE-DEFEITO F09: inverter em EN1.1 (AC07; X18, P0-3, K20) — hoje afirma a expiração como delegação cancelled, sem redespacho;
-    // a correção grava sem início confirmado e redespacha com geração e delegação novas, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
+    // Expirou sem início: a geração fecha "sem início confirmado" e avança; o job volta à fila
+    // sem destinatário (X18, P0-3, K20).
     const expired = await sincronizarAutomacaoFalhas(casa, { at: '2099-01-01T10:16:00.000Z' })
+    assert.equal(expired.jobs[0].state, 'queued')
     assert.equal(expired.jobs[0].dispatchState, 'not-requested')
     assert.equal(expired.jobs[0].delegationId, null)
+    assert.equal(expired.jobs[0].dispatchSessionFingerprint, null)
+    assert.equal(expired.jobs[0].dispatchGeneration, 2)
+    assert.equal(expired.jobs[0].unstartedDispatchGenerations, 1)
+    assert.equal(expired.jobs[0].attempts, 0)
     const terminal = (await lerCicloOperacional(casa)).delegations.find(
       (item) => item.id === dispatch.request.delegationId
     )
     assert.equal(terminal.state, 'cancelled')
     assert.equal(terminal.finalOutcome, 'cancelled')
+
+    // Redespacho na mesma sessão: delegação nova, e o início do host (sem delegation_id)
+    // correlaciona com ela, sem ignored-stale.
+    await abrirTurnoAuditoria(casa, {
+      session_id: sessionId,
+      prompt: 'Prepare de novo o despacho da validação.'
+    }, { at: '2099-01-01T10:17:00.000Z' })
+    const again = await prepararDespachoAutomaticoFalha(casa, { sessionId }, { at: '2099-01-01T10:17:01.000Z' })
+    assert.equal(again.result, 'dispatch-required')
+    assert.notEqual(again.request.delegationId, dispatch.request.delegationId)
+    assert.equal(again.delegation.state, 'prepared')
+    await registrarEntregaClaude(casa, again.request, { at: '2099-01-01T10:17:02.000Z' })
+    const start = await adaptarInicioSubagenteClaude(casa, {
+      hook_event_name: 'SubagentStart',
+      session_id: sessionId,
+      agent_id: 'reattach-visible-agent',
+      agent_type: 'general-purpose',
+      cwd: casa
+    }, { at: '2099-01-01T10:17:03.000Z' })
+    assert.equal(start.result, 'running')
+    assert.equal(start.correlationSource, 'failure-job-binding')
+    assert.equal(start.automation.result, 'started')
+    assert.equal(start.automation.job.delegationId, again.request.delegationId)
   } finally {
     await rm(casa, { recursive: true, force: true })
   }
@@ -498,6 +529,194 @@ test('fechamento tardio só repara job avaliado sem fingerprint', async () => {
     )
     assert.equal(repaired.result, 'completed')
     assert.match(repaired.job.evidenceFingerprint, /^[a-f0-9]{64}$/)
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+// X18 (r34 bloco 07; P0-3; AC07; EN1.1): o laço do despacho de falha. A chave de idempotência é a
+// geração do despacho, que avança quando a geração fecha sem início; delegação terminal nunca é
+// reaproveitada; o portão olha o job a despachar; o briefing tem teto por geração e, esgotado o
+// teto de gerações sem início, o job fica num estado explícito, sem novo briefing.
+const X18_FAILURE_CAPABILITY = 'failure-validation'
+
+async function abrirTurno(casa, sessionId, at) {
+  await abrirTurnoAuditoria(casa, { session_id: sessionId, prompt: 'Continue o trabalho do turno atual.' }, { at })
+}
+
+function sha(value) {
+  return createHash('sha256').update(String(value), 'utf8').digest('hex')
+}
+
+test('X18: despacho expirado redespacha na mesma sessão com delegação nova e o início correlaciona', async () => {
+  const casa = await home()
+  try {
+    await candidate(casa, 'x18-redispatch')
+    const sessionId = 'x18-same-session'
+    await abrirTurno(casa, sessionId, '2099-01-01T10:00:00.000Z')
+    const first = await contextoAutomacaoFalhasClaude(casa, { sessionId, at: '2099-01-01T10:00:01.000Z' })
+    assert.match(first, /failure-dispatch-required/)
+    const firstDelegationId = (await lerAutomacaoFalhas(casa)).jobs[0].delegationId
+    assert.ok(firstDelegationId)
+
+    // Sem SubagentStart em 15 min: a geração fecha sem início confirmado.
+    const expired = await sincronizarAutomacaoFalhas(casa, { at: '2099-01-01T10:16:00.000Z' })
+    assert.equal(expired.jobs[0].state, 'queued')
+    assert.equal(expired.jobs[0].dispatchState, 'not-requested')
+    assert.equal(expired.jobs[0].delegationId, null)
+    assert.equal(expired.jobs[0].attempts, 0)
+    const cancelled = (await lerCicloOperacional(casa)).delegations.find((item) => item.id === firstDelegationId)
+    assert.equal(cancelled.state, 'cancelled')
+
+    // Redespacho na MESMA sessão: geração nova, delegação nova, nunca a cancelada.
+    await abrirTurno(casa, sessionId, '2099-01-01T10:17:00.000Z')
+    const second = await contextoAutomacaoFalhasClaude(casa, { sessionId, at: '2099-01-01T10:17:01.000Z' })
+    assert.match(second ?? '', /failure-dispatch-required/)
+    const redispatched = (await lerAutomacaoFalhas(casa)).jobs[0]
+    assert.notEqual(redispatched.delegationId, firstDelegationId,
+      'o redespacho reaproveitou a delegação cancelada (chave por tentativa que não anda)')
+    assert.doesNotMatch(second, new RegExp(firstDelegationId))
+    const cycle = await lerCicloOperacional(casa)
+    assert.equal(cycle.delegations.find((item) => item.id === redispatched.delegationId).state, 'visible')
+    assert.equal(cycle.delegations.filter((item) => item.target === X18_FAILURE_CAPABILITY).length, 2)
+
+    // Início com o payload real do host (sem delegation_id): correlaciona pelo vínculo do job.
+    const start = await adaptarInicioSubagenteClaude(casa, {
+      hook_event_name: 'SubagentStart',
+      session_id: sessionId,
+      agent_id: 'x18-agent-1',
+      agent_type: 'general-purpose',
+      cwd: casa
+    }, { at: '2099-01-01T10:17:05.000Z' })
+    assert.notEqual(start.result, 'ignored-stale')
+    assert.equal(start.result, 'running')
+    assert.equal(start.correlationSource, 'failure-job-binding')
+    assert.equal(start.automation.result, 'started')
+    assert.equal(start.automation.job.attempts, 1)
+    assert.equal(start.automation.job.dispatchGeneration, 2)
+    assert.equal(start.automation.job.unstartedDispatchGenerations, 0)
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('X18: job needs-owner legado não abre o portão do turno interativo para outro job', async () => {
+  const casa = await home()
+  try {
+    await candidate(casa, 'x18-legacy-owner')
+    const store = await sincronizarAutomacaoFalhas(casa)
+    const legacy = store.jobs[0]
+    const receipt = {
+      jobId: legacy.id,
+      authorityFingerprint: 'a'.repeat(64),
+      effect: 'remote-write',
+      target: 'destino remoto sintetico',
+      boundary: 'escrita remota fora do envelope herdado',
+      reason: 'a validacao exige escrita remota nao autorizada',
+      evidenceId: 'audit-evidence-x18-legacy',
+      recordedAt: '2026-09-30T12:00:00.000Z'
+    }
+    Object.assign(legacy, {
+      state: 'needs-owner',
+      authorityFingerprint: receipt.authorityFingerprint,
+      reasonClass: 'owner-authority',
+      reasonFingerprint: sha(receipt.reason),
+      requiredEffectFingerprint: sha(receipt.effect),
+      targetFingerprint: sha(receipt.target)
+    })
+    await writeFile(caminhoDaAutomacaoFalhas(casa), `${JSON.stringify(store, null, 2)}\n`, 'utf8')
+    const receiptPath = join(casa, 'runtime', 'failure-authority', `${sha(legacy.id)}.json`)
+    await mkdir(join(casa, 'runtime', 'failure-authority'), { recursive: true })
+    await writeFile(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8')
+
+    await candidate(casa, 'x18-other-job')
+    const synced = await sincronizarAutomacaoFalhas(casa)
+    assert.equal(synced.jobs.find((item) => item.id === legacy.id).state, 'needs-owner')
+    assert.equal(synced.jobs.filter((item) => item.state === 'queued').length, 1)
+    assert.equal((await diagnosticarAutomacaoFalhas(casa)).needsOwner, 1)
+
+    const sessionId = 'x18-owner-live-session'
+    await abrirTurno(casa, sessionId, '2099-01-01T11:00:00.000Z')
+    const gated = await contextoProximaAutomacaoClaude(casa, {
+      sessionId,
+      hookEventName: 'UserPromptSubmit',
+      interactiveOwnerSession: true,
+      at: '2099-01-01T11:00:01.000Z'
+    })
+    assert.equal(gated.kind, 'deferred-interactive-session',
+      'o job needs-owner alheio abriu o portão e o turno do dono despachou outro job')
+    assert.equal(gated.context, null)
+    assert.equal((await lerCicloOperacional(casa)).delegations.length, 0)
+
+    // Fora do turno interativo o mesmo estado despacha o job pronto, e só ele.
+    const idle = await contextoProximaAutomacaoClaude(casa, {
+      sessionId,
+      hookEventName: 'UserPromptSubmit',
+      at: '2099-01-01T11:00:02.000Z'
+    })
+    assert.equal(idle.kind, 'failure')
+    const after = await lerAutomacaoFalhas(casa)
+    assert.equal(after.jobs.find((item) => item.id === legacy.id).state, 'needs-owner')
+    assert.equal(after.jobs.find((item) => item.id !== legacy.id).dispatchState, 'requested')
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('X18: briefing com teto por geração e estado explícito quando as gerações sem início se esgotam', async () => {
+  const casa = await home()
+  try {
+    await candidate(casa, 'x18-ceiling')
+    const sessionId = 'x18-ceiling-session'
+    const briefings = []
+    // Três turnos por janela de despacho (15 min), quatro janelas, nenhum início real.
+    for (let window = 0; window < 4; window += 1) {
+      for (let turn = 0; turn < 3; turn += 1) {
+        const at = new Date(Date.parse('2099-01-02T10:00:00.000Z') + window * 16 * 60_000 + turn * 60_000).toISOString()
+        await abrirTurno(casa, sessionId, at)
+        const context = await contextoAutomacaoFalhasClaude(casa, {
+          sessionId,
+          at: new Date(Date.parse(at) + 1_000).toISOString()
+        })
+        if (context) briefings.push({ window, turn, delegationId: context.match(/Delegação explícita: (\S+)\./)?.[1] ?? null })
+        if (window === 0 && turn > 0) {
+          // Reinjeção suprimida, mas o vínculo segue vivo: um início tardio ainda correlaciona.
+          const bound = (await lerAutomacaoFalhas(casa)).jobs[0]
+          assert.equal(bound.dispatchState, 'requested')
+          assert.equal(bound.delegationId, briefings[0]?.delegationId)
+        }
+      }
+    }
+    // Teto do contrato: 1 briefing por geração, 3 gerações sem início; então para.
+    assert.ok(briefings.length <= 3, `briefing reinjetado ${briefings.length} vezes em 12 turnos sem início`)
+    assert.equal(briefings.length, 3)
+    assert.deepEqual(briefings.map((item) => `${item.window}:${item.turn}`), ['0:0', '1:0', '2:0'])
+    assert.equal(new Set(briefings.map((item) => item.delegationId)).size, 3)
+
+    const job = (await lerAutomacaoFalhas(casa)).jobs[0]
+    assert.equal(job.state, 'start-unconfirmed')
+    assert.equal(job.reasonClass, 'dispatch-ceiling')
+    assert.match(job.reasonFingerprint, /^[a-f0-9]{64}$/)
+    assert.equal(job.dispatchState, 'not-requested')
+    assert.equal(job.delegationId, null)
+    assert.equal(job.dispatchSessionFingerprint, null)
+    assert.equal(job.attempts, 0)
+    assert.equal(job.unstartedDispatchGenerations, 3)
+
+    const cycle = await lerCicloOperacional(casa)
+    const delegations = cycle.delegations.filter((item) => item.target === X18_FAILURE_CAPABILITY)
+    assert.equal(delegations.length, 3)
+    assert.ok(delegations.every((item) => item.state === 'cancelled'))
+
+    const diagnosis = await diagnosticarAutomacaoFalhas(casa)
+    const visible = diagnosis.pending.find((item) => item.jobId === job.id)
+    assert.equal(visible.state, 'start-unconfirmed')
+    assert.equal(visible.disposition, 'start-unconfirmed')
+
+    // Terminal na geração da evidência: sincronizar de novo não reabre nem cria job duplicado.
+    const again = await sincronizarAutomacaoFalhas(casa, { at: '2099-01-02T12:00:00.000Z' })
+    assert.equal(again.jobs.length, 1)
+    assert.equal(again.jobs[0].state, 'start-unconfirmed')
   } finally {
     await rm(casa, { recursive: true, force: true })
   }

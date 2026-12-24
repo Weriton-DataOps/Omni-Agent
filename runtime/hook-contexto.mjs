@@ -112,6 +112,25 @@ function avisoDegradacao(falhas) {
   ].join(' ')
 }
 
+// O `delivered` só vale para o briefing que entrou no texto final: o compositor pode tirá-lo
+// inteiro quando não cabe (EN1.2). Saiu: nada de entrega e a contagem do briefing volta.
+// Entrou mas a confirmação falhou: remonta sem ele, para visível e registrado não divergirem.
+async function montarComEntrega(montar, automacao, idDoBloco, falhas) {
+  const montagem = montar(automacao?.context ?? null)
+  const entrega = automacao?.entrega
+  if (!entrega) return montagem
+  if (!montagem.included.includes(idDoBloco)) {
+    const devolvida = await tentarComponente('adaptador-claude-entrega', () => entrega.devolver(), falhas)
+    return devolvida === null ? montar(automacao.context) : montagem
+  }
+  const confirmada = await tentarComponente(
+    'adaptador-claude-entrega',
+    async () => { await entrega.confirmar(); return true },
+    falhas
+  )
+  return confirmada ? montagem : montar(null)
+}
+
 function saidaComContexto(hookEventName, additionalContext, metadata = null) {
   const text = String(additionalContext ?? '')
   if (text.length > DEFAULT_INLINE_CONTEXT_BUDGET) {
@@ -391,37 +410,36 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
       ),
       tentarComponente('feedback-personalidade', () => resumirFeedbackPersonalidade(casa), falhas)
     ])
-    let automacao = null
+    let arbitration = null
     if (!input.agent_id && !input.subagent_id && !input.agent_type &&
         (input.hook_event_name === 'PostToolUse' || observacao?.failure?.result === 'candidate')) {
-      const arbitration = await tentarComponente(
+      arbitration = await tentarComponente(
         'arbitro-automacoes',
         () => contextoProximaAutomacaoClaude(casa, {
           sessionId: input.session_id,
           hookEventName: input.hook_event_name,
           onlyIfIdle: input.hook_event_name === 'PostToolUse',
-          interactiveOwnerSession: true
+          interactiveOwnerSession: true,
+          entregaAposMontagem: true
         }),
         falhas
       )
-      automacao = arbitration?.context ?? null
     }
+    const automacao = arbitration?.context ?? null
     // Economia de contexto (token): o eco da âncora saía em TODA tool call e ficava gravado
     // na transcrição para sempre (~1,6 KB por chamada). A âncora fixa já reancora no
     // SessionStart, inclusive após compactação, então aqui o PostToolUse só fala quando há
     // sinal NOVO — uma automação pendente (ex.: failure-dispatch) ou um componente degradado.
     // Os efeitos colaterais (observar ferramenta, auditoria, cobertura) já rodaram acima.
     if (!automacao && falhas.length === 0) return saidaVazia()
-    return saidaComContexto(
-      input.hook_event_name,
-      buildCompactEventContext({
-        persona,
-        persistentDirection: renderPersistentPersonalityDirection(feedback),
-        gallerySeed: input.tool_use_id ?? input.session_id,
-        degradation: avisoDegradacao(falhas),
-        automation: automacao
-      }).text
-    )
+    const montagem = await montarComEntrega((automation) => buildCompactEventContext({
+      persona,
+      persistentDirection: renderPersistentPersonalityDirection(feedback),
+      gallerySeed: input.tool_use_id ?? input.session_id,
+      degradation: avisoDegradacao(falhas),
+      automation
+    }), arbitration, 'event:automation', falhas)
+    return saidaComContexto(input.hook_event_name, montagem.text)
   }
 
   // Auto-correcao proativa e auditoria de parada sao CONSULTIVAS para a sessao
@@ -502,7 +520,8 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
       () => contextoProximaAutomacaoClaude(casa, {
         sessionId: input.session_id,
         hookEventName: input.hook_event_name,
-        interactiveOwnerSession: !input.agent_id && !input.subagent_id && !input.agent_type
+        interactiveOwnerSession: !input.agent_id && !input.subagent_id && !input.agent_type,
+        entregaAposMontagem: true
       }),
       falhas
     ),
@@ -536,21 +555,22 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
       'Responda à intenção literal deste turno sem inventar memória, preferência ou estado ausente.'
     ].join('\n')
   }
+  const montagem = await montarComEntrega((automation) => buildHookTurnContext({
+    persona,
+    projection: projecao,
+    persistentDirection: renderPersistentPersonalityDirection(observacaoPrompt?.personalityFeedback),
+    turnAdjustment: renderTurnPersonalityAdjustment(observacaoPrompt?.personalityFeedback),
+    ownerCorrection: contextoCorrecaoImediata(observacaoPrompt?.immediateCorrectionIds),
+    automation,
+    audit: auditoria?.context,
+    systemAudit: auditoriaSistema,
+    externalTasks: tarefasExternas,
+    degradation: avisoDegradacao(falhas),
+    gallerySeed: sementeDaGaleria(input)
+  }), automacao, 'turn:automation', falhas)
   return saidaComContexto(
     'UserPromptSubmit',
-    buildHookTurnContext({
-      persona,
-      projection: projecao,
-      persistentDirection: renderPersistentPersonalityDirection(observacaoPrompt?.personalityFeedback),
-      turnAdjustment: renderTurnPersonalityAdjustment(observacaoPrompt?.personalityFeedback),
-      ownerCorrection: contextoCorrecaoImediata(observacaoPrompt?.immediateCorrectionIds),
-      automation: automacao?.context,
-      audit: auditoria?.context,
-      systemAudit: auditoriaSistema,
-      externalTasks: tarefasExternas,
-      degradation: avisoDegradacao(falhas),
-      gallerySeed: sementeDaGaleria(input)
-    }).text,
+    montagem.text,
     {
       ...(!contextOnly ? { persistence: { recorded: experiencia?.memories?.length ?? (experiencia?.memory ? 1 : 0) } } : {}),
       memory: {

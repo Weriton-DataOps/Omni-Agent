@@ -10,13 +10,18 @@ import { atualizarDelegacao, lerCicloOperacional } from './ciclo-operacional.mjs
 import { lerAuditoriaAutocorrecao } from './auditoria-autocorrecao.mjs'
 import { carregarTextoDoEstado, gravarTextoDoEstado } from './estados.mjs'
 
-export const FAILURE_AUTOMATION_SCHEMA_VERSION = 5
+// v6 (EN1.1, X18): geração do despacho, contagem de briefings e o estado start-unconfirmed.
+export const FAILURE_AUTOMATION_SCHEMA_VERSION = 6
 
 const raiz = dirname(dirname(fileURLToPath(import.meta.url)))
 const POLICY_PATH = new URL('../contratos/aprendizado/falhas.json', import.meta.url)
-const STATES = new Set(['queued', 'running', 'needs-owner', 'completed', 'superseded'])
+// start-unconfirmed: o teto de gerações sem início se esgotou. É estado incerto e explícito,
+// terminal na geração da evidência: não recebe briefing nem destinatário (X18).
+const STATES = new Set(['queued', 'running', 'needs-owner', 'completed', 'superseded', 'start-unconfirmed'])
 const DISPATCH_STATES = new Set(['not-requested', 'requested'])
-const REASON_CLASSES = new Set([null, 'retryable', 'owner-authority', 'legacy-unverified', 'lease-expired'])
+const REASON_CLASSES = new Set([
+  null, 'retryable', 'owner-authority', 'legacy-unverified', 'lease-expired', 'dispatch-ceiling'
+])
 const TERMINAL_DELEGATION_STATES = new Set(['closed', 'failed', 'cancelled', 'archived'])
 const HASH = /^[a-f0-9]{64}$/
 
@@ -65,6 +70,12 @@ async function policy() {
     automation?.retryableFailureDisposition !== 'requeue-different-strategy' ||
     automation?.terminalBlockedState !== false ||
     automation?.ownerDecisionOnlyForConcreteAuthorityExpansion !== true ||
+    automation?.dispatchIdempotencyKey !== 'dispatch-generation' ||
+    automation?.dispatchCeilingState !== 'start-unconfirmed' ||
+    !Number.isInteger(automation.maximumBriefingsPerDispatchGeneration) ||
+    automation.maximumBriefingsPerDispatchGeneration < 1 ||
+    !Number.isInteger(automation.maximumUnstartedDispatchGenerations) ||
+    automation.maximumUnstartedDispatchGenerations < 1 ||
     !Number.isInteger(value.minimumSuccessfulFixTests) ||
     value.minimumSuccessfulFixTests < 2 ||
     !Number.isInteger(automation.dispatchTimeoutMinutes) ||
@@ -90,6 +101,12 @@ function emptyStore(at = now()) {
 }
 
 function clearDispatch(job, { preserveAuthority = false } = {}) {
+  // Uma geração do despacho vale enquanto a delegação vinculada vive. Ao soltar o vínculo a
+  // geração avança: a chave de idempotência seguinte nunca reencontra a delegação terminal (X18).
+  if (job.delegationId !== null) {
+    job.dispatchGeneration += 1
+    job.dispatchBriefings = 0
+  }
   job.dispatchState = 'not-requested'
   job.dispatchRequestedAt = null
   job.dispatchExpiresAt = null
@@ -136,6 +153,49 @@ async function clearDispatchAfterTerminal(casa, job, {
   clearDispatch(job, { preserveAuthority })
 }
 
+// Fecha a geração do despacho sem início confirmado (expiração, teto de briefing ou vínculo com
+// delegação terminal). O job volta à fila sem destinatário; esgotado o teto de gerações sem
+// início, fica em start-unconfirmed com motivo, sem novo briefing (X18).
+async function fecharGeracaoSemInicio(casa, job, contract, { reason, at }) {
+  await clearDispatchAfterTerminal(casa, job, { state: 'cancelled', reason, at })
+  job.unstartedDispatchGenerations += 1
+  job.updatedAt = at
+  if (job.unstartedDispatchGenerations < contract.maximumUnstartedDispatchGenerations) {
+    return { terminal: false }
+  }
+  job.state = 'start-unconfirmed'
+  job.reasonClass = 'dispatch-ceiling'
+  job.reasonFingerprint = hash(`dispatch-ceiling:${job.id}:${job.unstartedDispatchGenerations}`)
+  job.requiredEffectFingerprint = null
+  job.targetFingerprint = null
+  job.nextAttemptAt = null
+  return { terminal: true }
+}
+
+function camposDoDespachoV6(job) {
+  return {
+    ...job,
+    dispatchGeneration: Number.isInteger(job.dispatchGeneration) && job.dispatchGeneration >= 1
+      ? job.dispatchGeneration
+      : 1,
+    dispatchBriefings: Number.isInteger(job.dispatchBriefings) && job.dispatchBriefings >= 0
+      ? job.dispatchBriefings
+      : 0,
+    unstartedDispatchGenerations:
+      Number.isInteger(job.unstartedDispatchGenerations) && job.unstartedDispatchGenerations >= 0
+        ? job.unstartedDispatchGenerations
+        : 0
+  }
+}
+
+function migrateToV6(store) {
+  return {
+    ...store,
+    schemaVersion: FAILURE_AUTOMATION_SCHEMA_VERSION,
+    jobs: (Array.isArray(store.jobs) ? store.jobs : []).map(camposDoDespachoV6)
+  }
+}
+
 function migrateLegacy(store) {
   const migrated = structuredClone(store)
   migrated.schemaVersion = FAILURE_AUTOMATION_SCHEMA_VERSION
@@ -169,7 +229,7 @@ function migrateLegacy(store) {
       updatedAt: legacy.updatedAt ?? migrated.store?.updatedAt ?? now()
     }
   })
-  return migrated
+  return migrateToV6(migrated)
 }
 
 async function backupBeforeMigration(path, raw, version) {
@@ -226,6 +286,9 @@ function validJob(job) {
       job.strategyFingerprints.every((item) => HASH.test(item)) &&
       new Set(job.strategyFingerprints).size === job.strategyFingerprints.length &&
       Number.isInteger(job.stopBlocksIssued) && job.stopBlocksIssued >= 0 &&
+      Number.isInteger(job.dispatchGeneration) && job.dispatchGeneration >= 1 &&
+      Number.isInteger(job.dispatchBriefings) && job.dispatchBriefings >= 0 &&
+      Number.isInteger(job.unstartedDispatchGenerations) && job.unstartedDispatchGenerations >= 0 &&
       Number.isFinite(Date.parse(job.queuedAt)) &&
       Number.isFinite(Date.parse(job.updatedAt))
   )
@@ -253,6 +316,13 @@ function validJob(job) {
       job.startedAt === null && job.leaseUntil === null && job.executorFingerprint === null &&
       job.reasonClass === 'owner-authority' && job.requiredEffectFingerprint !== null &&
       job.targetFingerprint !== null
+  }
+  if (job.state === 'start-unconfirmed') {
+    return job.dispatchState === 'not-requested' && job.dispatchRequestedAt === null &&
+      job.dispatchExpiresAt === null && job.dispatchSessionFingerprint === null &&
+      job.delegationId === null && job.startedAt === null && job.leaseUntil === null &&
+      job.executorFingerprint === null && job.reasonClass === 'dispatch-ceiling' &&
+      job.reasonFingerprint !== null && job.unstartedDispatchGenerations >= 1
   }
   return true
 }
@@ -305,11 +375,13 @@ async function load(casa) {
     await backupBeforeMigration(path, raw, store.schemaVersion)
     store = migrateLegacy(store)
   }
-  if (store.schemaVersion === 4) {
+  if ([4, 5].includes(store.schemaVersion)) {
     // Version boundary prevents an old hook from dispatching a diagnostic job
-    // with the pre-v5 execute envelope. Existing attempts/bindings stay intact.
-    await backupBeforeMigration(path, raw, 4)
-    store = { ...store, schemaVersion: FAILURE_AUTOMATION_SCHEMA_VERSION }
+    // with the pre-v5 execute envelope (v4) or with the per-attempt dispatch key
+    // that reused the cancelled delegation (v5, X18). Attempts/bindings stay intact;
+    // a v5 binding with the old key is closed and redispatched by generation.
+    await backupBeforeMigration(path, raw, store.schemaVersion)
+    store = migrateToV6(store)
   }
   validateStore(store, path)
   return store
@@ -321,7 +393,7 @@ export async function lerAutomacaoFalhas(casa) {
   try {
     let store = JSON.parse(await readFile(path, 'utf8'))
     if ([1, 2, 3].includes(store.schemaVersion)) store = migrateLegacy(store)
-    if (store.schemaVersion === 4) store = { ...store, schemaVersion: FAILURE_AUTOMATION_SCHEMA_VERSION }
+    if ([4, 5].includes(store.schemaVersion)) store = migrateToV6(store)
     validateStore(store, path)
     return store
   } catch (error) {
@@ -351,13 +423,17 @@ async function lerPedidoAutoridade(casa, job) {
 export async function diagnosticarAutomacaoFalhas(casa, store) {
   const current = store ?? await lerAutomacaoFalhas(casa)
   const pending = []
-  for (const job of current.jobs.filter(item => ['needs-owner', 'queued', 'running'].includes(item.state))) {
+  const visible = ['needs-owner', 'queued', 'running', 'start-unconfirmed']
+  for (const job of current.jobs.filter(item => visible.includes(item.state))) {
     const request = job.state === 'needs-owner' ? await lerPedidoAutoridade(casa, job) : null
     pending.push({ jobId: job.id, patternId: job.patternId, state: job.state, attempts: job.attempts,
       dispatchState: job.dispatchState, nextAttemptAt: job.nextAttemptAt,
+      dispatchGeneration: job.dispatchGeneration,
+      unstartedDispatchGenerations: job.unstartedDispatchGenerations,
       disposition: job.state === 'needs-owner'
         ? request ? 'concrete-authority-request' : 'diagnosis-required-not-proven-authority'
-        : job.diagnosisOnly ? 'read-only-diagnosis' : job.state,
+        : job.state === 'start-unconfirmed' ? 'start-unconfirmed'
+          : job.diagnosisOnly ? 'read-only-diagnosis' : job.state,
       authorityRequest: request })
   }
   return { readOnly: true, needsOwner: pending.filter(item => item.authorityRequest).length,
@@ -407,13 +483,22 @@ function newJob(pattern, generationFingerprint, timestamp) {
     nextAttemptAt: null,
     strategyFingerprints: [],
     stopBlocksIssued: 0,
+    dispatchGeneration: 1,
+    dispatchBriefings: 0,
+    unstartedDispatchGenerations: 0,
     queuedAt: timestamp,
     updatedAt: timestamp
   }
 }
 
-function correlationFingerprintFor(job, attempt) {
-  return hash(`failure-dispatch:${job.id}:attempt-${attempt}`)
+// A chave de idempotência é a geração do despacho (05, K20), que avança quando a geração fecha.
+// A chave antiga, por tentativa real, não andava sem início e reaproveitava a delegação cancelada.
+function dispatchIdempotencyKey(job) {
+  return `failure-dispatch:${job.id}:generation-${job.dispatchGeneration}`
+}
+
+function correlationFingerprintFor(job) {
+  return hash(dispatchIdempotencyKey(job))
 }
 
 async function reconciliarBindingsDelegacoesFalha(casa, store, contract, timestamp) {
@@ -430,7 +515,7 @@ async function reconciliarBindingsDelegacoesFalha(casa, store, contract, timesta
     const recoverable = ['prepared', 'visible'].includes(delegation.state)
       ? store.jobs.find((job) =>
           job.state === 'queued' && job.dispatchState === 'not-requested' &&
-          delegation.correlationFingerprint === correlationFingerprintFor(job, job.attempts + 1)
+          delegation.correlationFingerprint === correlationFingerprintFor(job)
         ) ?? null
       : null
     const dispatchExpiresAt = new Date(
@@ -523,12 +608,10 @@ export async function sincronizarAutomacaoFalhas(casa, { at } = {}) {
         job.state === 'queued' && job.dispatchState === 'requested' &&
         Date.parse(job.dispatchExpiresAt) <= Date.parse(timestamp)
       ) {
-        await clearDispatchAfterTerminal(casa, job, {
-          state: 'cancelled',
-          reason: 'Despacho expirou antes do evento real de inicio.',
+        await fecharGeracaoSemInicio(casa, job, contract, {
+          reason: 'Despacho expirou sem inicio confirmado; a geracao do despacho avanca.',
           at: timestamp
         })
-        job.updatedAt = timestamp
       }
     }
 
@@ -674,7 +757,7 @@ export async function reivindicarAutomacaoFalha(casa, input, { at } = {}) {
 function solicitacaoDaFalha(job, pattern, sessionId, contract) {
   return {
     sessionId,
-    idempotencyKey: `failure-dispatch:${job.id}:attempt-${job.attempts + 1}`,
+    idempotencyKey: dispatchIdempotencyKey(job),
     destinationCapability: contract.executorCapability,
     brief: {
       objective: `Validar com evidencia o padrao de falha ${pattern.id}.`,
@@ -705,8 +788,19 @@ function solicitacaoDaFalha(job, pattern, sessionId, contract) {
   }
 }
 
+function delegacaoViva(delegation) {
+  return Boolean(delegation) && ['prepared', 'visible'].includes(delegation.state)
+}
+
+// ownerAddressedOnly: o portão do turno interativo do dono olha o job a despachar, nunca a fila
+// inteira. Só job endereçado ao dono e sem fase pesada (diagnóstico somente leitura) passa (X18).
+function passaNoPortao(job, { ownerAddressedOnly = false } = {}) {
+  return !ownerAddressedOnly || job.diagnosisOnly === true
+}
+
 export async function prepararDespachoAutomaticoFalha(casa, input, { at } = {}) {
   const sessionId = safeText(input?.sessionId, 'Identificador da sessao', 3, 500)
+  const gate = { ownerAddressedOnly: input?.ownerAddressedOnly === true }
   const timestamp = now(at)
 
   await sincronizarAutomacaoFalhas(casa, { at: timestamp })
@@ -721,35 +815,66 @@ export async function prepararDespachoAutomaticoFalha(casa, input, { at } = {}) 
     )
     if (pending) {
       const pattern = failures.patterns.find((item) => item.id === pending.patternId)
-      if (pattern) {
-        let neutral
-        try {
-          neutral = await criarSolicitacaoDelegacao(
-            casa,
-            solicitacaoDaFalha(pending, pattern, sessionId, contract),
-            { at: timestamp }
-          )
-        } catch (error) {
-          if (/turno Omni auditado ativo/i.test(error?.message ?? '')) {
-            return { result: 'active-turn-required', job: null, prompt: null, request: null, delegation: null }
-          }
-          throw error
+      if (!pattern) {
+        await clearDispatchAfterTerminal(casa, pending, {
+          state: 'cancelled',
+          reason: 'Despacho perdeu o padrao de falha antes do inicio.',
+          at: timestamp
+        })
+        pending.updatedAt = timestamp
+      } else {
+        if (!passaNoPortao(pending, gate)) {
+          return { result: 'deferred', job: pending, prompt: null, request: null, delegation: null }
         }
-        return {
-          result: 'dispatch-required',
-          job: pending,
-          prompt: promptFor(pending, pattern),
-          request: neutral.request,
-          delegation: neutral.delegation,
-          delegationResult: neutral.result
+        // Leitura de volta antes de reinjetar: delegação terminal, ausente ou de chave antiga
+        // nunca volta ao turno. A geração fecha sem início e o job segue para geração nova.
+        const bound = (await lerCicloOperacional(casa)).delegations
+          .find((item) => item.id === pending.delegationId) ?? null
+        const stale = !delegacaoViva(bound) || bound.correlationFingerprint !== correlationFingerprintFor(pending)
+        if (stale) {
+          const closed = await fecharGeracaoSemInicio(casa, pending, contract, {
+            reason: 'Despacho sem inicio confirmado: delegacao vinculada terminal ou de chave antiga.',
+            at: timestamp
+          })
+          if (closed.terminal) {
+            await save(casa, store)
+            return { result: 'start-unconfirmed', job: pending, prompt: null, request: null, delegation: null }
+          }
+        } else if (
+          pending.dispatchBriefings >= contract.maximumBriefingsPerDispatchGeneration &&
+          input?.briefingAfterStateChange !== true
+        ) {
+          // Teto de reinjeção: o mesmo briefing não volta sem mudança de estado (Q18). O vínculo
+          // segue vivo até a expiração, para que um início tardio ainda correlacione; a expiração
+          // fecha a geração e o job volta à fila sem destinatário.
+          return { result: 'briefing-ceiling', job: pending, prompt: null, request: null, delegation: null }
+        } else {
+          let neutral
+          try {
+            neutral = await criarSolicitacaoDelegacao(
+              casa,
+              solicitacaoDaFalha(pending, pattern, sessionId, contract),
+              { at: timestamp }
+            )
+          } catch (error) {
+            if (/turno Omni auditado ativo/i.test(error?.message ?? '')) {
+              return { result: 'active-turn-required', job: null, prompt: null, request: null, delegation: null }
+            }
+            throw error
+          }
+          pending.dispatchBriefings += 1
+          pending.updatedAt = timestamp
+          await save(casa, store)
+          return {
+            result: 'dispatch-required',
+            job: pending,
+            prompt: promptFor(pending, pattern),
+            request: neutral.request,
+            delegation: neutral.delegation,
+            delegationResult: neutral.result
+          }
         }
       }
-      await clearDispatchAfterTerminal(casa, pending, {
-        state: 'cancelled',
-        reason: 'Despacho perdeu o padrao de falha antes do inicio.',
-        at: timestamp
-      })
-      pending.updatedAt = timestamp
     }
 
     if (store.jobs.some((item) => item.state === 'queued' && item.dispatchState === 'requested')) {
@@ -778,29 +903,38 @@ export async function prepararDespachoAutomaticoFalha(casa, input, { at } = {}) 
         candidate.updatedAt = timestamp
         continue
       }
+      if (!passaNoPortao(candidate, gate)) continue
       job = candidate
       pattern = current
       break
     }
     if (!job) {
       await save(casa, store)
-      return { result: 'empty', job: null, prompt: null, delegation: null }
+      return { result: gate.ownerAddressedOnly ? 'deferred' : 'empty', job: null, prompt: null, delegation: null }
     }
 
-    const prompt = promptFor(job, pattern)
     let neutral
-    try {
-      neutral = await criarSolicitacaoDelegacao(
-        casa,
-        solicitacaoDaFalha(job, pattern, sessionId, contract),
-        { at: timestamp }
-      )
-    } catch (error) {
-      if (/turno Omni auditado ativo/i.test(error?.message ?? '')) {
-        return { result: 'active-turn-required', job: null, prompt: null, request: null, delegation: null }
+    // Uma delegação por geração. Se a chave da geração já pertence a uma delegação que não está
+    // viva (store restaurado, chave reaproveitada), a geração avança: terminal nunca é reusada.
+    for (let guard = 0; ; guard += 1) {
+      try {
+        neutral = await criarSolicitacaoDelegacao(
+          casa,
+          solicitacaoDaFalha(job, pattern, sessionId, contract),
+          { at: timestamp }
+        )
+      } catch (error) {
+        if (/turno Omni auditado ativo/i.test(error?.message ?? '')) {
+          return { result: 'active-turn-required', job: null, prompt: null, request: null, delegation: null }
+        }
+        throw error
       }
-      throw error
+      if (delegacaoViva(neutral.delegation)) break
+      if (guard >= 8) throw new Error('Despacho de falha sem geracao livre para delegacao nova.')
+      job.dispatchGeneration += 1
+      job.dispatchBriefings = 0
     }
+    const prompt = promptFor(job, pattern)
 
     job.state = 'queued'
     job.dispatchState = 'requested'
@@ -814,6 +948,7 @@ export async function prepararDespachoAutomaticoFalha(casa, input, { at } = {}) 
     job.executorFingerprint = null
     job.nextAttemptAt = null
     job.stopBlocksIssued = 0
+    job.dispatchBriefings = 1
     job.updatedAt = timestamp
     await save(casa, store)
     return {
@@ -824,6 +959,34 @@ export async function prepararDespachoAutomaticoFalha(casa, input, { at } = {}) 
       delegation: neutral.delegation,
       delegationResult: neutral.result
     }
+  } finally {
+    await release()
+  }
+}
+
+// O compositor deixou o briefing de fora do turno (EN1.2): ninguém o viu, então ele não
+// conta no teto de briefings da geração. Só a geração e a delegação que o prepararam são
+// tocadas; o vínculo, a expiração e a geração ficam como estão (X18).
+export async function devolverBriefingNaoEntregueFalha(casa, input, { at } = {}) {
+  const sessionId = safeText(input?.sessionId, 'Identificador da sessao', 3, 500)
+  const delegationId = safeText(input?.delegationId, 'Identificador da delegacao', 3, 500)
+  const dispatchGeneration = input?.dispatchGeneration
+  const timestamp = now(at)
+  const sessionFingerprint = hash(sessionId)
+  const release = await lock(casa)
+  try {
+    const store = await load(casa)
+    const job = store.jobs.find((item) =>
+      item.state === 'queued' && item.dispatchState === 'requested' &&
+      item.dispatchSessionFingerprint === sessionFingerprint &&
+      item.delegationId === delegationId &&
+      item.dispatchGeneration === dispatchGeneration
+    )
+    if (!job || job.dispatchBriefings < 1) return { result: 'ignored', job: job ?? null }
+    job.dispatchBriefings -= 1
+    job.updatedAt = timestamp
+    await save(casa, store)
+    return { result: 'returned', job }
   } finally {
     await release()
   }
@@ -857,6 +1020,7 @@ export async function confirmarInicioAutomacaoFalha(casa, input, { at } = {}) {
     }
     job.state = 'running'
     job.attempts += 1
+    job.unstartedDispatchGenerations = 0
     job.startedAt = timestamp
     job.executorFingerprint = executorFingerprint
     job.leaseUntil = new Date(Date.parse(timestamp) + contract.leaseMinutes * 60_000).toISOString()

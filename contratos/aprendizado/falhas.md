@@ -35,6 +35,9 @@ ação → falha real → assinatura em hash
 - o adaptador torna o briefing visível e o trabalho continua obrigatório até um evento neutro `started` confirmar o início real; pedido de despacho não conta como execução;
 - nomes de ferramenta, transporte e eventos do host pertencem ao adaptador; o núcleo conhece apenas capacidade, `delegationId` e estados do protocolo neutro;
 - o `Stop` impede encerramento enquanto o despacho obrigatório ainda não começou, sem transformar a pendência em bloqueio terminal;
+- a chave de idempotência do despacho é a geração do despacho, que avança quando a geração fecha sem início (expiração, teto de briefing ou delegação vinculada terminal); delegação terminal nunca é reaproveitada e o redespacho nasce com delegação nova;
+- o briefing tem teto por geração (`maximumBriefingsPerDispatchGeneration`); esgotadas as gerações sem início (`maximumUnstartedDispatchGenerations`), o trabalho fica em `start-unconfirmed`, com motivo, visível no diagnóstico e sem novo briefing nem destinatário; teto mal calibrado se ajusta no número, nunca com portão global;
+- o portão do turno interativo do dono olha o trabalho a despachar: um trabalho alheio em `needs-owner` não abre o turno para outro;
 - o trabalho é idempotente, tem lease e no máximo um candidato é despachado por turno;
 - falha técnica ou lease vencida reenfileira o trabalho com estratégia materialmente diferente;
 - consistência compara o mesmo critério de aceitação; resumos reais podem variar entre execuções;

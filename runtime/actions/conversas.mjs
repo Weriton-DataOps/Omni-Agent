@@ -46,8 +46,10 @@ export function textoLimpo(texto) {
   }
   while (linhas.length && !linhas[0].trim()) linhas.shift()
   while (linhas.length && !linhas.at(-1).trim()) linhas.pop()
-  return linhas.join('\n').trim()
+  // o `para\:` que a ponte escapou no corpo (EN1.4) é, para quem lê, o `para:` que a sessão escreveu
+  return linhas.map((l) => l.replace(PARA_ESCAPADO, '$1:')).join('\n').trim()
 }
+const PARA_ESCAPADO = /^([ \t]*(?:[>*+-][ \t]*)*(?:\*\*|__|\*|_)?[ \t]*para[ \t]*)\\:/i
 
 // ── o tempo em português ─────────────────────────────────────────────────────────────────────────────
 export function duracao(ms) {
@@ -90,9 +92,11 @@ const ESPERA_DO_ESTADO = {
   concluida: null
 }
 
+// anotação e atualização em voo (EN1.3) carregam o estado de agora, mas não são ele: a frase vem do
+// evento que o pôs
 const eventoDoEstado = (ex) => {
   const eventos = ex?.eventos ?? []
-  return [...eventos].reverse().find((e) => e.estado === ex?.estado) ?? eventos.at(-1) ?? null
+  return [...eventos].reverse().find((e) => e.estado === ex?.estado && !e.anotacao && !e.atualizacao) ?? eventos.at(-1) ?? null
 }
 
 // A situação de uma execução solta (a demanda da caixa, que não nasceu de mensagem dirigida).

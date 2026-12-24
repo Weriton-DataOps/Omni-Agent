@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "contract": "omni-publication-v1",
+  "descricao": "EN1.5 (r34 V5, A24, M52; 106.1, 106.3; P0-4, E6). Contrato unico de publicacao, lido pelos dois caminhos de release (personalidade e operacional) e pelo adaptador Git. Preparar e aplicar nunca publicam; o eval aprovado termina em B1 preparado; commit no ramo publicado, push e instalacao so pela classe C, com flag explicita e autorizacao vinculada do dono. O juiz local nao e autoridade de publicacao.",
+  "runtimeGitPublication": false,
+  "caminhos": ["personalidade", "operacional"],
+  "preparar": {
+    "classe": "B1",
+    "resultado": "prepared-awaiting-owner",
+    "efeitos": ["materializar-na-arvore", "gates", "fingerprint-da-release"],
+    "commit": false,
+    "push": false,
+    "instalacao": false,
+    "arvoreDepoisDosGates": "restaurada",
+    "proximaClasse": "C"
+  },
+  "publicar": {
+    "classe": "C",
+    "efeitos": ["commit-no-ramo-publicado", "push", "instalacao"],
+    "exige": ["flag-explicita", "classe-c", "autorizacao-vinculada-do-dono"],
+    "flag": "publicacao.publicar === true",
+    "autorizacao": {
+      "tipo": "autorizacao-vinculada",
+      "vinculo": "identidade-do-item",
+      "canais": "CANAIS_DO_DONO do avaliador da fundacao"
+    },
+    "concessaoPreviaCobre": false,
+    "juizLocalEAutoridade": false,
+    "semAutorizacao": "awaiting-owner-authorization"
+  },
+  "concordancia": {
+    "contratos/aprendizado/varredura-diaria.json": "requestedWorkflow.runtimeGitPublication === runtimeGitPublication",
+    "contratos/eval/execucao-automatica.json": "promotion.releaseFlow.publicationContract aponta para este arquivo"
+  }
+}

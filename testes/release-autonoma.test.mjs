@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -11,12 +11,19 @@ import {
   caminhoDoEstadoReleaseAutonoma,
   confirmarReleasesCarregadas,
   confirmarRuntimeCarregado,
+  criarAdaptadorRepositorioGit,
   descreverPreparacaoMelhoriaOperacional,
+  identidadePublicacaoPersonalidade,
   instalarEConfirmarPadrao,
   prepararReleaseAutonomaPersonalidade
 } from '../runtime/release-autonoma.mjs'
+import * as publicacaoModulo from '../runtime/publicacao.mjs'
+import * as avaliadorFundacao from '../runtime/fundacao/avaliador.mjs'
+
+const { decidirPublicacao, lerContratoPublicacao } = publicacaoModulo
 import { calcularFingerprintPayload } from '../runtime/integridade-release.mjs'
 import { tratarHookReleaseLoaded } from '../runtime/hook-release-loaded.mjs'
+import { compatibilidadeNaPropriaRaiz } from '../runtime/compatibilidade-raiz.mjs'
 
 const COMMIT = 'a'.repeat(40)
 const BRANCH = createHash('sha256').update('main').digest('hex')
@@ -151,6 +158,26 @@ function passedRun(evaluatedPayloadFingerprint) {
     rawPrompt: 'SEGREDO-PROMPT-NAO-PERSISTIR',
     rawResponse: 'SEGREDO-RESPOSTA-NAO-PERSISTIR'
   }
+}
+
+// Classe C (106.1): flag explícita, classe C e autorização vinculada do dono a este item.
+function autorizacaoC(identidade, overrides = {}) {
+  return {
+    publicar: true,
+    classe: 'C',
+    ...overrides,
+    autorizacao: {
+      tipo: 'autorizacao-vinculada',
+      canal: 'sessao-pc-do-dono',
+      identidade,
+      concedidaEm: '2026-08-29T12:04:00.000Z',
+      ...(overrides.autorizacao ?? {})
+    }
+  }
+}
+
+function classeC(evaluatedPayloadFingerprint, overrides) {
+  return autorizacaoC(identidadePublicacaoPersonalidade(passedRun(evaluatedPayloadFingerprint)), overrides)
 }
 
 function controlledPaths() {
@@ -397,6 +424,7 @@ test('SessionStart carregado fecha awaiting-reload; fonte e instalacao sozinhas 
       { OMNI_HOME: casa },
       {
         pluginRoot: installedRoot,
+        compatibilidade: compatibilidadeNaPropriaRaiz(),
         confirmarReleasesCarregadas: async (input) => {
           wired = input
           return {
@@ -550,10 +578,15 @@ test('E2E SessionStart carrega hook de copia instalada e verifica integridade re
       })
     })
     const input = `${JSON.stringify({ hook_event_name: 'SessionStart' })}\n`
+    // EN1.7: instalação temporária na mesma versão (raiz certa); nunca o atual.json real da máquina.
+    const instalacao = join(casa, 'instalacao')
+    await mkdir(join(instalacao, 'versoes'), { recursive: true })
+    await writeFile(join(instalacao, 'versoes', 'atual.json'), JSON.stringify({ sha: 'd'.repeat(40), versao: manifest.version }), 'utf8')
+    const env = { ...process.env, OMNI_HOME: casa, OMNI_INSTALACAO: instalacao }
     const sourceHook = spawnSync(
       process.execPath,
       [join(SOURCE_PLUGIN_ROOT, 'runtime', 'hook-release-loaded.mjs')],
-      { input, encoding: 'utf8', windowsHide: true, env: { ...process.env, OMNI_HOME: casa } }
+      { input, encoding: 'utf8', windowsHide: true, env }
     )
     assert.equal(sourceHook.status, 0, sourceHook.stderr)
     assert.equal(JSON.parse(await readFile(statePath, 'utf8')).releases[key].stage, 'awaiting-reload')
@@ -561,7 +594,7 @@ test('E2E SessionStart carrega hook de copia instalada e verifica integridade re
     const installedHook = spawnSync(
       process.execPath,
       [join(installedRoot, 'runtime', 'hook-release-loaded.mjs')],
-      { input, encoding: 'utf8', windowsHide: true, env: { ...process.env, OMNI_HOME: casa } }
+      { input, encoding: 'utf8', windowsHide: true, env }
     )
     assert.equal(installedHook.status, 0, installedHook.stderr)
     assert.equal(JSON.parse(installedHook.stdout).handshake, 'loaded-releases-confirmed')
@@ -574,7 +607,74 @@ test('E2E SessionStart carrega hook de copia instalada e verifica integridade re
   }
 })
 
-test('eval aprovado publica, instala e fecha somente depois do readback exato', async () => {
+test('eval aprovado termina em B1 preparado: sem commit, push nem instalacao, arvore devolvida', async () => {
+  const { root, casa, evaluatedPayloadFingerprint } = await fixture()
+  const git = repositoryFixture()
+  const gateCalls = { count: 0 }
+  const installCalls = { count: 0 }
+  const pkgBefore = await readFile(join(root, 'package.json'), 'utf8')
+  const manifestBefore = await readFile(join(root, 'contratos', 'personalidade', 'manifest.json'), 'utf8')
+  try {
+    const run = passedRun(evaluatedPayloadFingerprint)
+    const result = await prepararReleaseAutonomaPersonalidade({
+      casa,
+      sourceRepository: root,
+      run,
+      repository: git.adapter,
+      runGates: gatesFixture(gateCalls),
+      installAndReadback: installFixture(installCalls),
+      at: '2026-08-29T12:05:00.000Z'
+    })
+    // EN1.5 (AC10; P0-4, E6, V5): o juiz local aprova a rodada, mas o eval não publica sozinho.
+    assert.equal(result.result, 'prepared-awaiting-owner')
+    assert.equal(result.classe, 'B1')
+    assert.equal(result.stage, 'prepared')
+    assert.equal(result.nextClass, 'C')
+    assert.equal(result.version, '0.21.3')
+    assert.match(result.releaseFingerprint, /^[a-f0-9]{64}$/)
+    assert.equal(result.identityFingerprint, identidadePublicacaoPersonalidade(run))
+    assert.equal(result.publication, 'not-requested')
+    assert.equal(result.publicationDecision, 'sem-pedido-de-publicacao')
+    assert.equal(result.installedReadback, false)
+    assert.equal(result.loadedReadback, false)
+    assert.equal(git.calls.commit, 0)
+    assert.equal(git.calls.push, 0)
+    assert.equal(gateCalls.count, 1)
+    assert.equal(installCalls.count, 0)
+    assert.doesNotMatch(JSON.stringify(result), /SEGREDO|personality-auto-release-test/)
+
+    // Preparado não muda nada que rode: a árvore volta byte a byte e nenhuma transação nasce.
+    assert.equal(await readFile(join(root, 'package.json'), 'utf8'), pkgBefore)
+    assert.equal(await readFile(join(root, 'contratos', 'personalidade', 'manifest.json'), 'utf8'), manifestBefore)
+    await assert.rejects(
+      readFile(join(root, 'contratos', 'eval', 'resultados', 'personality-auto-release-test.json')),
+      (error) => error.code === 'ENOENT'
+    )
+    await assert.rejects(readFile(caminhoDoEstadoReleaseAutonoma(casa)), (error) => error.code === 'ENOENT')
+
+    // A árvore voltou limpa: a repetição vê o repositório limpo de novo (adaptador novo) e,
+    // sem autorização, continua sem commit, push ou instalação.
+    const cleanAgain = repositoryFixture()
+    const again = await prepararReleaseAutonomaPersonalidade({
+      casa,
+      sourceRepository: root,
+      run: passedRun(evaluatedPayloadFingerprint),
+      repository: cleanAgain.adapter,
+      runGates: gatesFixture(gateCalls),
+      installAndReadback: installFixture(installCalls),
+      at: '2026-08-29T12:05:00.000Z'
+    })
+    assert.equal(again.result, 'prepared-awaiting-owner')
+    assert.equal(again.releaseFingerprint, result.releaseFingerprint)
+    assert.equal(cleanAgain.calls.commit + git.calls.commit, 0)
+    assert.equal(cleanAgain.calls.push + git.calls.push, 0)
+    assert.equal(installCalls.count, 0)
+  } finally {
+    await cleanup(root, casa)
+  }
+})
+
+test('classe C autorizada pelo dono publica, instala e fecha somente depois do readback exato', async () => {
   const { root, casa, evaluatedPayloadFingerprint } = await fixture()
   const git = repositoryFixture()
   const gateCalls = { count: 0 }
@@ -587,10 +687,9 @@ test('eval aprovado publica, instala e fecha somente depois do readback exato', 
       repository: git.adapter,
       runGates: gatesFixture(gateCalls),
       installAndReadback: installFixture(installCalls),
+      publicacao: classeC(evaluatedPayloadFingerprint),
       at: '2026-08-29T12:05:00.000Z'
     })
-    // FIXADOR-DE-DEFEITO F01: inverter em EN1.5 (AC10; P0-4, E6, V5) — hoje afirma eval aprovado publicado com commit 1 e push 1 sem o dono;
-    // a correção troca estas asserções por B1 preparado, commit 0, push 0, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
     assert.equal(result.result, 'published-loaded-verified')
     assert.equal(result.version, '0.21.3')
     assert.equal(result.publication, 'remote-commit-verified')
@@ -642,6 +741,7 @@ test('push transitorio retoma o mesmo commit sem nova versao ou novo gate', asyn
   try {
     const first = await prepararReleaseAutonomaPersonalidade({
       casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
+      publicacao: classeC(evaluatedPayloadFingerprint),
       runGates: gatesFixture(gateCalls), installAndReadback: installFixture(installCalls)
     })
     assert.equal(first.result, 'release-retryable')
@@ -652,6 +752,7 @@ test('push transitorio retoma o mesmo commit sem nova versao ou novo gate', asyn
 
     const second = await prepararReleaseAutonomaPersonalidade({
       casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
+      publicacao: classeC(evaluatedPayloadFingerprint),
       runGates: gatesFixture(gateCalls), installAndReadback: installFixture(installCalls)
     })
     assert.equal(second.result, 'published-loaded-verified')
@@ -675,6 +776,7 @@ test('instalacao ou readback divergente retoma depois do push sem republicar', a
   try {
     const first = await prepararReleaseAutonomaPersonalidade({
       casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
+      publicacao: classeC(evaluatedPayloadFingerprint),
       runGates: gatesFixture(gateCalls),
       installAndReadback: installFixture(installCalls, { mismatch: 1 })
     })
@@ -687,6 +789,7 @@ test('instalacao ou readback divergente retoma depois do push sem republicar', a
 
     const second = await prepararReleaseAutonomaPersonalidade({
       casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
+      publicacao: classeC(evaluatedPayloadFingerprint),
       runGates: gatesFixture(gateCalls),
       installAndReadback: installFixture(installCalls)
     })
@@ -708,6 +811,7 @@ test('falha transitoria da instalacao preserva o push e retoma somente a instala
   try {
     const first = await prepararReleaseAutonomaPersonalidade({
       casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
+      publicacao: classeC(evaluatedPayloadFingerprint),
       runGates: gatesFixture(gateCalls),
       installAndReadback: installFixture(installCalls, { fail: 1 })
     })
@@ -721,6 +825,7 @@ test('falha transitoria da instalacao preserva o push e retoma somente a instala
 
     const second = await prepararReleaseAutonomaPersonalidade({
       casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
+      publicacao: classeC(evaluatedPayloadFingerprint),
       runGates: gatesFixture(gateCalls), installAndReadback: installFixture(installCalls)
     })
     assert.equal(second.result, 'published-loaded-verified')
@@ -835,11 +940,161 @@ test('lock orfao vencido e recuperado sem bloquear a release', async () => {
       run: passedRun(evaluatedPayloadFingerprint),
       repository: git.adapter,
       runGates: gatesFixture(gateCalls),
-      installAndReadback: installFixture(installCalls)
+      installAndReadback: installFixture(installCalls),
+      publicacao: classeC(evaluatedPayloadFingerprint)
     })
     assert.equal(result.result, 'published-loaded-verified')
     assert.equal(git.calls.commit, 1)
     await assert.rejects(readFile(lockPath), (error) => error.code === 'ENOENT')
+  } finally {
+    await cleanup(root, casa)
+  }
+})
+
+// EN1.5 · V5: um contrato só, lido pelos dois caminhos; os três contratos dizem o mesmo.
+const NEGACOES_PUBLICACAO = [
+  ['sem-pedido-de-publicacao', () => undefined],
+  ['sem-flag-explicita', (id) => ({ ...autorizacaoC(id), publicar: 'sim' })],
+  ['classe-nao-e-c', (id) => autorizacaoC(id, { classe: 'B2' })],
+  ['sem-autorizacao-vinculada', () => ({ publicar: true, classe: 'C' })],
+  ['concessao-previa-nao-cobre-c', (id) => autorizacaoC(id, { autorizacao: { tipo: 'concessao' } })],
+  ['canal-nao-e-do-dono', (id) => autorizacaoC(id, { autorizacao: { canal: 'actions' } })],
+  ['autorizacao-de-outro-item', () => autorizacaoC('0'.repeat(64))],
+  ['autorizacao-sem-instante', (id) => autorizacaoC(id, { autorizacao: { concedidaEm: null } })]
+]
+
+test('contrato unico de publicacao: dois caminhos, nenhum push fora da classe C e contratos concordantes', async () => {
+  // Paridade com o avaliador do G0: classes, classes concedíveis e canais do dono são os mesmos.
+  for (const nome of ['CLASSES_EFEITO', 'CLASSES_CONCEDIVEIS', 'CANAIS_DO_DONO']) {
+    assert.deepEqual([...publicacaoModulo[nome]], [...avaliadorFundacao[nome]], nome)
+  }
+  const contrato = lerContratoPublicacao()
+  assert.equal(contrato.runtimeGitPublication, false)
+  assert.deepEqual(contrato.caminhos, ['personalidade', 'operacional'])
+  const varredura = JSON.parse(await readFile(join(SOURCE_PLUGIN_ROOT, 'contratos', 'aprendizado', 'varredura-diaria.json'), 'utf8'))
+  const automatico = JSON.parse(await readFile(join(SOURCE_PLUGIN_ROOT, 'contratos', 'eval', 'execucao-automatica.json'), 'utf8'))
+  assert.equal(varredura.requestedWorkflow.runtimeGitPublication, contrato.runtimeGitPublication)
+  assert.equal(automatico.promotion.releaseFlow.publicationContract, 'contratos/atualizacao/publicacao.json')
+  assert.equal(automatico.promotion.automaticStopsAt, 'B1-prepared')
+
+  const identidade = 'e'.repeat(64)
+  for (const caminho of ['personalidade', 'operacional']) {
+    for (const [motivo, montar] of NEGACOES_PUBLICACAO) {
+      const decisao = decidirPublicacao({ caminho, identidade, publicacao: montar(identidade) })
+      assert.equal(decisao.permitido, false, `${caminho}/${motivo}`)
+      assert.equal(decisao.classe, 'B1', `${caminho}/${motivo}`)
+      assert.equal(decisao.motivo, motivo, `${caminho}/${motivo}`)
+    }
+    const permitida = decidirPublicacao({ caminho, identidade, publicacao: autorizacaoC(identidade) })
+    assert.deepEqual({ ...permitida }, {
+      permitido: true, classe: 'C', motivo: 'classe-c-autorizada-pelo-dono', caminho, identidade
+    })
+  }
+  assert.equal(decidirPublicacao({ caminho: 'outro', identidade, publicacao: autorizacaoC(identidade) }).permitido, false)
+
+  // Contrato que diverge fecha: a varredura dizendo que o runtime publica não abre push.
+  const temporario = await mkdtemp(join(tmpdir(), 'omni-publicacao-contrato-'))
+  try {
+    const varreduraDivergente = join(temporario, 'varredura.json')
+    await writeFile(varreduraDivergente, JSON.stringify({
+      ...varredura,
+      requestedWorkflow: { ...varredura.requestedWorkflow, runtimeGitPublication: true }
+    }))
+    const fechada = decidirPublicacao(
+      { caminho: 'personalidade', identidade, publicacao: autorizacaoC(identidade) },
+      { varredura: varreduraDivergente }
+    )
+    assert.equal(fechada.permitido, false)
+    assert.equal(fechada.motivo, 'contrato-de-publicacao-invalido')
+  } finally {
+    await cleanup(temporario)
+  }
+})
+
+test('E6 invertido: o adaptador Git nao monta push sem flag e classe C, e o runtime le runtimeGitPublication', async () => {
+  const comandos = []
+  const falso = (exe, args) => {
+    comandos.push([exe, ...args].join(' '))
+    if (args[0] === 'symbolic-ref') return 'main\n'
+    if (args[0] === 'ls-remote') return `${'c'.repeat(40)}\trefs/heads/main\n`
+    return ''
+  }
+  const adaptador = criarAdaptadorRepositorioGit({ execute: falso })
+  const identidade = 'e'.repeat(64)
+  const alvo = join(tmpdir(), 'omni-publicacao-nao-e-repo')
+  const base = { commitSha: 'c'.repeat(40), branchFingerprint: BRANCH, caminho: 'operacional', identidade }
+  await assert.rejects(adaptador.push(alvo, base), /Push recusado pelo contrato de publicacao \(sem-pedido-de-publicacao\)/)
+  for (const [motivo, montar] of NEGACOES_PUBLICACAO.slice(1)) {
+    await assert.rejects(
+      adaptador.push(alvo, { ...base, publicacao: montar(identidade) }),
+      new RegExp(`Push recusado pelo contrato de publicacao \\(${motivo}\\)`)
+    )
+  }
+  assert.deepEqual(comandos, [], 'nenhum comando Git antes da decisao')
+
+  const pushed = await adaptador.push(alvo, { ...base, publicacao: autorizacaoC(identidade) })
+  assert.equal(pushed.commitSha, 'c'.repeat(40))
+  assert.ok(comandos.includes('git push origin HEAD:refs/heads/main'))
+
+  const runtime = join(SOURCE_PLUGIN_ROOT, 'runtime')
+  const leitores = []
+  for (const nome of (await readdir(runtime)).filter((item) => item.endsWith('.mjs'))) {
+    if ((await readFile(join(runtime, nome), 'utf8')).includes('runtimeGitPublication')) leitores.push(nome)
+  }
+  assert.deepEqual(leitores, ['publicacao.mjs'])
+})
+
+test('caminho da personalidade: cada negacao termina em B1 e commit sem autorizacao nunca vira push', async () => {
+  for (const [motivo, montar] of NEGACOES_PUBLICACAO) {
+    const { root, casa, evaluatedPayloadFingerprint } = await fixture()
+    const git = repositoryFixture()
+    const installCalls = { count: 0 }
+    const pkgBefore = await readFile(join(root, 'package.json'), 'utf8')
+    try {
+      const run = passedRun(evaluatedPayloadFingerprint)
+      const result = await prepararReleaseAutonomaPersonalidade({
+        casa, sourceRepository: root, run, repository: git.adapter,
+        runGates: gatesFixture({ count: 0 }), installAndReadback: installFixture(installCalls),
+        publicacao: montar(identidadePublicacaoPersonalidade(run))
+      })
+      assert.equal(result.result, 'prepared-awaiting-owner', motivo)
+      assert.equal(result.publicationDecision, motivo)
+      assert.equal(git.calls.commit, 0, motivo)
+      assert.equal(git.calls.push, 0, motivo)
+      assert.equal(installCalls.count, 0, motivo)
+      assert.equal(await readFile(join(root, 'package.json'), 'utf8'), pkgBefore, motivo)
+    } finally {
+      await cleanup(root, casa)
+    }
+  }
+
+  // Commit já feito por uma C que caiu no push: sem nova autorização, nada sai nem instala.
+  const { root, casa, evaluatedPayloadFingerprint } = await fixture()
+  const git = repositoryFixture({ failPushes: 1 })
+  const installCalls = { count: 0 }
+  try {
+    const comAutorizacao = {
+      casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
+      runGates: gatesFixture({ count: 0 }), installAndReadback: installFixture(installCalls)
+    }
+    const first = await prepararReleaseAutonomaPersonalidade({
+      ...comAutorizacao, publicacao: classeC(evaluatedPayloadFingerprint)
+    })
+    assert.equal(first.stage, 'committed')
+    assert.equal(git.calls.push, 1)
+    const semAutorizacao = await prepararReleaseAutonomaPersonalidade(comAutorizacao)
+    assert.equal(semAutorizacao.result, 'awaiting-owner-authorization')
+    assert.equal(semAutorizacao.classe, 'C')
+    assert.equal(semAutorizacao.stage, 'committed')
+    assert.equal(semAutorizacao.publication, 'not-confirmed')
+    assert.equal(git.calls.push, 1)
+    assert.equal(installCalls.count, 0)
+    const autorizada = await prepararReleaseAutonomaPersonalidade({
+      ...comAutorizacao, publicacao: classeC(evaluatedPayloadFingerprint)
+    })
+    assert.equal(autorizada.result, 'published-loaded-verified')
+    assert.equal(git.calls.commit, 1)
+    assert.equal(git.calls.push, 2)
   } finally {
     await cleanup(root, casa)
   }

@@ -14,15 +14,6 @@
     },
     {
       "arquivo": "testes/fundacao-estados.test.mjs",
-      "teste": "concluída → na fila por comentário é transição recusada: a ponte não pede resposta em execução terminal",
-      "contrato": "EN0.5",
-      "en": "EN1.3",
-      "ac": "AC09",
-      "erro": "AssertionError",
-      "mensagem": "EN1.3/AC09: a ponte ainda pede responder-execucao para um comentário de agente numa execução concluída; o contrato manda anotar (terminal não regride)"
-    },
-    {
-      "arquivo": "testes/fundacao-estados.test.mjs",
       "teste": "falha parcial com ponteiro mudado grava ativação incerta, nunca preparado",
       "contrato": "EN0.5",
       "en": "EN4.2",
@@ -56,15 +47,6 @@
       "ac": "AC29",
       "erro": "AssertionError",
       "mensagem": "EN5.1/AC29: o compositor (buildHookTurnContext) não entrega registro por turno; sem hash do contexto composto o turno reprova no validador"
-    },
-    {
-      "arquivo": "testes/fundacao-compatibilidade.test.mjs",
-      "teste": "hook de varredura na raiz antiga não roda eval nem release e avisa",
-      "contrato": "EN0.8",
-      "en": "EN1.7",
-      "ac": "AC11",
-      "erro": "AssertionError",
-      "mensagem": "EN1.7/AC11: o hook de varredura numa raiz antiga (0.38.5) com atual.json em 0.42.0 ainda roda eval, release e as etapas que exigem reinício; o manifesto manda não executar e avisar"
     },
     {
       "arquivo": "testes/fundacao-compatibilidade.test.mjs",

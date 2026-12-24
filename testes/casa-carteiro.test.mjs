@@ -2,9 +2,14 @@
 // entrega. Aqui a fila é um Oráculo falso em memória que imita o contrato do E3 (leitura devolve o dado
 // cru; assumir dá 409 fora da fila; estado aceita destino).
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 
+import { criarActions } from '../runtime/actions/rotas.mjs'
 import { criarCarteiro, temFila } from '../runtime/casa/carteiro.mjs'
+import { atualizacoesPendentes, geracaoDaExecucao, mesmoDestino, situacaoDaAtualizacao } from '../runtime/actions/vinculo-atualizacao.mjs'
 
 const ID = '20261109-120000-abcd'
 const ID2 = '20261109-120500-beef'
@@ -30,7 +35,21 @@ function oraculoFalso(execucoes, { mesa = { raiz: 'C:\\U\\Actions', projetos: PR
     chamadas.push({ agente, metodo, rota, corpo, papel: opcoes.papel })
     let m
     if (metodo === 'GET' && rota === '/v1/actions/execucoes?estado=pendente') {
-      return { status: 200, corpo: { execucoes: [...fila.values()].filter((e) => e.estado === 'na fila').map((e) => structuredClone(e)) } }
+      // EN1.3: a caixa do carteiro é a fila e, depois dela, a execução com atualização em voo não entregue
+      const lista = [...fila.values()]
+      return { status: 200, corpo: { execucoes: [...lista.filter((e) => e.estado === 'na fila'), ...lista.filter((e) => e.estado !== 'na fila' && atualizacoesPendentes(e).length)].map((e) => structuredClone(e)) } }
+    }
+    // a reserva e o carimbo com o vínculo lido (o servidor de verdade está nos testes de integração abaixo)
+    if (metodo === 'POST' && (m = /^\/v1\/actions\/execucoes\/([\w-]+)\/atualizacao-(tentada|entregue)$/.exec(rota))) {
+      const e = fila.get(m[1])
+      const ev = e?.eventos?.[corpo.evento]
+      const s = situacaoDaAtualizacao(e, ev)
+      const recusa = (erro) => ({ status: 409, corpo: { ok: false, erro } })
+      if (corpo.geracao !== geracaoDaExecucao(e) || !mesmoDestino(corpo.destino, e.destino)) return recusa('o vínculo mudou')
+      if (m[2] === 'tentada' && corpo.desfazer) { if (s !== 'tentada') return recusa(s); delete ev.tentadaEm }
+      else if (m[2] === 'tentada') { if (s !== 'pendente') return recusa(s); ev.tentadaEm = 2 }
+      else { if (s !== 'tentada') return recusa(s); Object.assign(ev, { entregueEm: 2, entregueA: corpo.sessao }) }
+      return { status: 200, corpo: { ok: true, dados: { id: m[1], estado: e.estado } } }
     }
     if (metodo === 'GET' && rota === '/v1/actions/mesa') return mesa === null ? { status: 0, corpo: { ok: false, erro: 'fora do ar' } } : { status: 200, corpo: mesa }
     if (metodo === 'GET' && (m = /^\/v1\/actions\/pontos\/([a-z0-9-]+)$/.exec(rota))) return PONTOS[m[1]] ? { status: 200, corpo: PONTOS[m[1]] } : naoAchou
@@ -230,6 +249,52 @@ test('resposta em execução que nunca foi entregue não vira pedido de resposta
   const pedido = pedidos.get(entregas[0].arquivo)
   assert.doesNotMatch(pedido, /Resposta do Weriton/)
   assert.doesNotMatch(pedido, /perdida/)
+})
+
+// EN1.3 (caso #15): o comentário numa execução em voo não a devolve à fila; vira atualização para a mesma
+// sessão, mesmo depois de a sessão gravar outro estado, e o estado não se mexe por isso.
+const EM_VOO = (estado, extra = {}) => execucao(ID, {
+  instrucao: `[rick] issue #15 — https://exemplo.invalid/Actions/issues/15\nsintético`,
+  estado, destino: { nome: 'omni-24', cwd: 'C:\\U\\Omni' },
+  eventos: [
+    { estado: 'na fila', nota: 'aberta pela ponte (pedido de Trama)' },
+    { estado: 'enviada', nota: 'entregue a omni-24' },
+    { estado: 'enviada', nota: 'atualização pela ponte (comentário de Trama na issue): Trama · isto é do Squad', atualizacao: 'Trama · isto é do Squad', ator: 'ponte', geracao: 1 },
+    { estado: 'bloqueada', nota: 'trabalho de outro projeto' }
+  ].slice(0, estado === 'bloqueada' ? 4 : 3),
+  ...extra
+})
+
+test('EN1.3 #15: atualização em voo vai à MESMA sessão como comentário de fora, sem assumir e sem mexer no estado', async () => {
+  for (const estado of ['enviada', 'bloqueada']) {
+    const o = oraculoFalso([EM_VOO(estado)])
+    const { carteiro, entregas, pedidos, recibos } = montar(o)
+    await carteiro.tocar('oraculo')
+    assert.deepEqual(entregas.map((e) => e.nome), ['omni-24'], `${estado}: a mesma sessão`)
+    const pedido = pedidos.get(entregas[0].arquivo)
+    assert.match(pedido.split('\n')[0], /comentário de fora/)
+    assert.match(pedido, /isto é do Squad/)
+    assert.doesNotMatch(pedido, /Resposta do Weriton/)
+    const rotas = rotasDe(o)
+    assert.ok(!rotas.some((r) => r.endsWith('/assumir') || r.endsWith('/estado')), `${estado}: nem assumir nem estado: ${rotas.join(', ')}`)
+    assert.equal(o.fila.get(ID).estado, estado, 'o estado é o que a sessão gravou')
+    assert.equal(o.fila.get(ID).eventos[2].entregueA, 'omni-24')
+    assert.deepEqual(recibos.map((r) => r.estado), ['assumido'])
+    // segunda volta: nada pendente, nada entregue de novo
+    await carteiro.tocar('oraculo')
+    assert.equal(entregas.length, 1)
+  }
+})
+
+test('EN1.3: sem a sessão da execução viva, a atualização espera em silêncio e continua pendente', async () => {
+  const o = oraculoFalso([EM_VOO('enviada', { destino: { nome: 'fechada-9' } })])
+  const { carteiro, entregas, recibos } = montar(o)
+  await carteiro.tocar('oraculo')
+  assert.deepEqual(entregas, [], 'não vai para outra sessão')
+  assert.deepEqual(recibos, [])
+  assert.ok(!rotasDe(o).some((r) => r.endsWith('/estado')), 'nada de "sem sessão" numa execução em voo')
+  assert.equal(o.fila.get(ID).eventos[2].entregueEm, undefined)
+  await carteiro.parar()
 })
 
 test('assumir que falha sem ser 409: nada é entregue, recibo falhou com o erro', async () => {
@@ -585,4 +650,150 @@ test('com uma assentada na pasta, a recém-aberta não segura a entrega', async 
   })
   await carteiro.tocar('oraculo')
   assert.deepEqual(entregas.map((e) => e.nome), ['station-54'])
+})
+
+// ── EN1.3, revisão do PR #39: o carteiro contra o servidor de verdade (rotas do Actions num banco temporário).
+// A atualização em voo vale só para a geração e o destino em que nasceu, e chega no máximo uma vez.
+const VIVAS = [
+  { nome: 'omni-1', sessionId: 's-1', pid: 1, cwd: 'C:\\U\\Omni', status: 'idle', startedAt: 1 },
+  { nome: 'omni-2', sessionId: 's-2', pid: 2, cwd: 'C:\\U\\Omni', status: 'idle', startedAt: 1 }
+]
+const D1 = { nome: 'omni-1', sessionId: 's-1' }
+const D2 = { nome: 'omni-2', sessionId: 's-2' }
+function servidorDeVerdade(t) {
+  const pasta = mkdtempSync(join(tmpdir(), 'omni-carteiro-vinculo-'))
+  t.after(() => rmSync(pasta, { recursive: true, force: true }))
+  const raiz = join(pasta, 'Actions')
+  mkdirSync(join(raiz, 'pontos'), { recursive: true })
+  const actions = criarActions({ casa: pasta, env: { ...process.env, OMNI_CASA_BANCO: join(pasta, 'banco') }, raiz, relogio: () => Date.parse('2026-12-24T10:00:00-03:00'), maquina: 'teste' })
+  actions.reconciliar()
+  const chamadas = []
+  let antes = async () => null // gancho: roda antes de cada chamada e pode responder no lugar do servidor
+  const chamar = async (_agente, metodo, rota, corpo, opcoes = {}) => {
+    chamadas.push({ metodo, rota, corpo })
+    return (await antes(metodo, rota, corpo)) ?? actions.atender(metodo, rota, corpo, opcoes.papel)
+  }
+  const criada = actions.atender('POST', '/v1/actions/execucoes', { instrucao: '[rick] issue #15 — https://exemplo.invalid/Actions/issues/15\n[autor] Trama\nsintético', titulo: '#15' }, 'ponte')
+  const id = criada.corpo.dados
+  const visita = (rota, c) => actions.atender('POST', `/v1/actions/execucoes/${id}/${rota}`, c, 'visita')
+  const ler = () => actions.atender('GET', `/v1/actions/execucoes/${id}`, undefined, 'tela').corpo
+  const comentar = (texto, geracao) => actions.atender('POST', `/v1/actions/execucoes/${id}/responder`, { texto, geracao }, 'ponte')
+  assert.equal(visita('assumir', { sessao: 'omni-1' }).status, 200)
+  assert.equal(visita('estado', { estado: 'enviada', nota: 'entregue a omni-1', destino: D1 }).status, 200)
+  return { actions, chamar, chamadas, id, visita, ler, comentar, gancho: (f) => { antes = f } }
+}
+const comentarioDeFora = (pedidos) => [...pedidos.values()].filter((p) => /comentário de fora/.test(p.split('\n')[0]))
+
+test('EN1.3 vínculo (2): a atualização da geração em voo chega à mesma sessão uma vez, com reserva e carimbo', async (t) => {
+  const s = servidorDeVerdade(t)
+  assert.equal(s.comentar('Trama · use o número novo', 1).status, 200)
+  const { carteiro, entregas, pedidos } = montar(s, { sessoes: () => VIVAS })
+  await carteiro.tocar('oraculo')
+  await carteiro.tocar('oraculo')
+  assert.deepEqual(entregas.map((e) => e.nome), ['omni-1'], 'uma vez, à mesma sessão')
+  assert.match(comentarioDeFora(pedidos)[0], /use o número novo/)
+  const ev = s.ler().eventos.find((e) => e.atualizacao)
+  assert.equal(ev.entregueA, 'omni-1')
+  assert.ok(ev.tentadaEm, 'a reserva veio antes do envio')
+  assert.equal(s.ler().estado, 'enviada')
+  const fases = s.chamadas.filter((c) => /atualizacao-/.test(c.rota)).map((c) => c.rota.split('/').at(-1))
+  assert.deepEqual(fases, ['atualizacao-tentada', 'atualizacao-entregue'])
+  const indice = s.ler().eventos.findIndex((e) => e.atualizacao)
+  assert.deepEqual(s.chamadas.find((c) => c.rota.endsWith('atualizacao-entregue')).corpo, { evento: indice, geracao: 1, destino: D1, sessao: 'omni-1' })
+})
+
+test('EN1.3 vínculo (1): atualização da geração 1, execução concluída e reaberta na 2 para outra sessão: nada do evento antigo chega a ninguém', async (t) => {
+  const s = servidorDeVerdade(t)
+  s.comentar('Trama · use o número novo', 1)
+  s.visita('estado', { estado: 'concluida', nota: 'feito' })
+  assert.equal(s.actions.atender('POST', `/v1/actions/execucoes/${s.id}/reenviar`, {}, 'tela').status, 200)
+  s.visita('assumir', { sessao: 'omni-2' })
+  s.visita('estado', { estado: 'enviada', nota: 'entregue a omni-2', destino: D2 })
+  const { carteiro, entregas, recibos } = montar(s, { sessoes: () => VIVAS })
+  await carteiro.tocar('oraculo')
+  assert.deepEqual(entregas, [], 'nem a sessão da geração 2, nem a da 1')
+  assert.deepEqual(recibos, [])
+  const ev = s.ler().eventos.find((e) => e.atualizacao)
+  assert.equal(ev.anotacao, true)
+  assert.ok(ev.motivo, 'anotação com motivo')
+  assert.equal(ev.entregueEm, undefined)
+  assert.equal(s.ler().geracao, 2)
+})
+
+test('EN1.3 vínculo (3): execução terminal sem reabertura: o carteiro nunca entrega a atualização pendente', async (t) => {
+  const s = servidorDeVerdade(t)
+  s.comentar('Trama · use o número novo', 1)
+  s.visita('estado', { estado: 'concluida', nota: 'feito' })
+  const { carteiro, entregas } = montar(s, { sessoes: () => VIVAS })
+  await carteiro.tocar('oraculo')
+  await carteiro.tocar('oraculo')
+  assert.deepEqual(entregas, [])
+  assert.equal(s.ler().estado, 'concluida')
+  assert.equal(s.ler().eventos.find((e) => e.atualizacao).motivo, 'execucao-terminal')
+})
+
+test('EN1.3 vínculo (4): destino ou geração que mudam durante a entrega: o carimbo dá 409 e não marca o destino errado', async (t) => {
+  for (const troca of ['destino', 'geracao']) {
+    const s = servidorDeVerdade(t)
+    s.comentar('Trama · use o número novo', 1)
+    const { carteiro, entregas, logs, pedidos } = montar(s, {
+      sessoes: () => VIVAS,
+      entregar: async (nome, arquivo) => {
+        entregas.push({ nome, arquivo })
+        // enquanto o pedido ia, a execução mudou de mãos (ou de geração)
+        if (troca === 'destino') s.visita('estado', { estado: 'andando', nota: 'outra sessão', destino: D2 })
+        else { s.visita('estado', { estado: 'concluida', nota: 'feito' }); s.actions.atender('POST', `/v1/actions/execucoes/${s.id}/reenviar`, {}, 'tela') }
+        return { ok: true }
+      }
+    })
+    await carteiro.tocar('oraculo')
+    const carimbo = s.chamadas.filter((c) => c.rota.endsWith('atualizacao-entregue'))
+    assert.equal(carimbo.length, 1)
+    assert.ok(logs.some((l) => /não foi carimbada/.test(l)), `${troca}: o 409 do carimbo vira log`)
+    const ev = s.ler().eventos.find((e) => e.atualizacao)
+    assert.equal(ev.entregueEm, undefined, `${troca}: não marcou como entregue`)
+    assert.equal(ev.anotacao, true, `${troca}: anotação histórica`)
+    await carteiro.tocar('oraculo')
+    assert.equal(comentarioDeFora(pedidos).length, 1, `${troca}: a atualização não sai de novo`)
+    // na troca de geração, a 2 vai à mesma sessão pelo caminho de sempre (o reenvio dele), sem o texto da 1
+    const outros = [...pedidos.values()].filter((p) => !/comentário de fora/.test(p.split('\n')[0]))
+    assert.ok(outros.every((p) => !/use o número novo/.test(p)), `${troca}: ${outros.length} pedido(s) sem o texto velho`)
+  }
+  // a troca entre a leitura e a reserva: o carteiro leu omni-1, a reserva recusa e nada sai
+  const s = servidorDeVerdade(t)
+  s.comentar('Trama · use o número novo', 1)
+  s.gancho(async (metodo, rota) => {
+    if (rota.endsWith('atualizacao-tentada')) { s.gancho(async () => null); s.visita('estado', { estado: 'andando', nota: 'outra sessão', destino: D2 }) }
+    return null
+  })
+  const { carteiro, entregas, recibos } = montar(s, { sessoes: () => VIVAS })
+  await carteiro.tocar('oraculo')
+  assert.deepEqual(entregas, [])
+  assert.equal(recibos[0]?.estado, 'recusado')
+})
+
+test('EN1.3 vínculo (5): entrega que sai com carimbo perdido não é reentregue na volta seguinte', async (t) => {
+  const s = servidorDeVerdade(t)
+  s.comentar('Trama · use o número novo', 1)
+  // o carimbo cai (rede, servir reiniciando): a entrega saiu
+  s.gancho(async (_metodo, rota) => (rota.endsWith('atualizacao-entregue') ? { status: 0, corpo: { ok: false, erro: 'fora do ar' } } : null))
+  const { carteiro, entregas, logs } = montar(s, { sessoes: () => VIVAS })
+  await carteiro.tocar('oraculo')
+  await carteiro.tocar('oraculo')
+  await carteiro.tocar('oraculo')
+  assert.deepEqual(entregas.map((e) => e.nome), ['omni-1'], 'no máximo uma vez')
+  assert.ok(logs.some((l) => /não foi carimbada/.test(l)))
+  const ev = s.ler().eventos.find((e) => e.atualizacao)
+  assert.ok(ev.tentadaEm, 'a reserva ficou no banco')
+  assert.equal(ev.entregueEm, undefined)
+  // o envio que com certeza não saiu (FALHOU) devolve à caixa, e a volta seguinte entrega
+  const f = servidorDeVerdade(t)
+  f.comentar('Trama · use o número novo', 1)
+  let tentativas = 0
+  const m = montar(f, { sessoes: () => VIVAS, entregar: async (nome, arquivo) => { tentativas++; if (tentativas === 1) return { ok: false, motivo: 'FALHOU: ocupada' }; m.entregas.push({ nome, arquivo }); return { ok: true } } })
+  await m.carteiro.tocar('oraculo')
+  await m.carteiro.tocar('oraculo')
+  await m.carteiro.tocar('oraculo')
+  assert.deepEqual(m.entregas.map((e) => e.nome), ['omni-1'])
+  assert.equal(f.ler().eventos.find((e) => e.atualizacao).entregueA, 'omni-1')
 })

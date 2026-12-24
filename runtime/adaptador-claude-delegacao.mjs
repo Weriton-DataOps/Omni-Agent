@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { registrarAcaoAuditoria, registrarDelegacaoAuditoria } from './auditoria-autocorrecao.mjs'
 import {
   confirmarInicioAutomacaoFalha,
+  devolverBriefingNaoEntregueFalha,
   lerAutomacaoFalhas,
   localizarDespachoAtivoAutomacaoFalha,
   prepararDespachoAutomaticoFalha
@@ -99,39 +100,69 @@ export async function registrarEntregaClaude(casa, request, { source = 'claude-v
   }))
 }
 
-export async function contextoAutomacaoFalhasClaude(
+// A entrega só é verdade depois da montagem do turno: o compositor pode deixar o briefing
+// de fora inteiro (EN1.2). Por isso o preparo devolve o texto e a entrega separados; quem
+// monta o turno chama `confirmar` só se o bloco entrou e `devolver` se ele saiu.
+async function prepararContextoFalhasClaude(
   casa,
-  { sessionId = 'session-unknown', hookEventName = 'UserPromptSubmit', at } = {}
+  {
+    sessionId = 'session-unknown',
+    hookEventName = 'UserPromptSubmit',
+    at,
+    ownerAddressedOnly = false,
+    briefingAfterStateChange = false
+  } = {}
 ) {
-  const dispatch = await prepararDespachoAutomaticoFalha(casa, { sessionId }, { at })
+  const dispatch = await prepararDespachoAutomaticoFalha(
+    casa,
+    { sessionId, ownerAddressedOnly, briefingAfterStateChange },
+    { at }
+  )
   if (dispatch.result !== 'dispatch-required') return null
-  await registrarEntregaClaude(casa, dispatch.request, {
-    source: `hook-additional-context:${hookEventName}`,
-    at
-  })
-  return [
+  const context = [
     `[failure-dispatch-required] AUTOMAÇÃO DE FALHAS: o trabalho ${dispatch.job.id} continua obrigatório até o adaptador registrar um início real.`,
     'TRABALHO DE FUNDO: não mencione este job, sua fila ou sua autorização na resposta ao proprietário, salvo se a mensagem atual pedir por ele ou se ele bloquear causalmente o pedido atual.',
     `Delegação explícita: ${dispatch.request.delegationId}. O briefing está visível abaixo.`,
-    'O runtime registrou `dispatch-required`; attempts continua em zero e isso não alega execução.',
+    `O runtime registrou \`dispatch-required\` (geração ${dispatch.job.dispatchGeneration} do despacho); attempts continua em ${dispatch.job.attempts === 0 ? 'zero' : dispatch.job.attempts} e isso não alega execução.`,
     'O adaptador interno deve iniciar agora um subagente em segundo plano com o briefing integral abaixo, sem repassar esta etapa nem pedir nova autorização ao proprietário:',
     '<failure-dispatch-briefing>',
     dispatch.prompt,
     '</failure-dispatch-briefing>'
   ].join('\n')
+  return {
+    context,
+    entrega: {
+      confirmar: () => registrarEntregaClaude(casa, dispatch.request, {
+        source: `hook-additional-context:${hookEventName}`,
+        at
+      }),
+      // Briefing que não entrou no turno não conta no teto da geração (X18).
+      devolver: () => devolverBriefingNaoEntregueFalha(casa, {
+        sessionId,
+        delegationId: dispatch.request.delegationId,
+        dispatchGeneration: dispatch.job.dispatchGeneration
+      }, { at })
+    }
+  }
 }
 
-export async function contextoAutomacaoMelhoriasClaude(
+async function entregarAgora(preparado) {
+  if (!preparado) return null
+  await preparado.entrega.confirmar()
+  return preparado.context
+}
+
+export async function contextoAutomacaoFalhasClaude(casa, options = {}) {
+  return entregarAgora(await prepararContextoFalhasClaude(casa, options))
+}
+
+async function prepararContextoMelhoriasClaude(
   casa,
   { sessionId = 'session-unknown', hookEventName = 'UserPromptSubmit', at } = {}
 ) {
   const dispatch = await prepararDespachoAutomaticoMelhoria(casa, { sessionId }, { at })
   if (dispatch.result !== 'dispatch-required') return null
-  await registrarEntregaClaude(casa, dispatch.request, {
-    source: `hook-additional-context:${hookEventName}:operational-improvement`,
-    at
-  })
-  return [
+  const context = [
     `[implementation-dispatch-required] AUTOCORRECAO OPERACIONAL: o trabalho ${dispatch.job.id} permanece aberto ate patch, testes, recibo auditado e release instalada.`,
     'TRABALHO DE FUNDO: não mencione este job, sua fila ou sua autorização na resposta ao proprietário, salvo se a mensagem atual pedir por ele ou se ele bloquear causalmente o pedido atual.',
     `Delegacao explicita: ${dispatch.request.delegationId}. O briefing integral esta visivel abaixo.`,
@@ -140,12 +171,44 @@ export async function contextoAutomacaoMelhoriasClaude(
     dispatch.prompt,
     '</operational-improvement-dispatch-briefing>'
   ].join('\n')
+  return {
+    context,
+    entrega: {
+      confirmar: () => registrarEntregaClaude(casa, dispatch.request, {
+        source: `hook-additional-context:${hookEventName}:operational-improvement`,
+        at
+      }),
+      // A melhoria não conta briefings: a delegação segue `prepared` até a entrega real.
+      devolver: async () => ({ result: 'ignored', job: dispatch.job })
+    }
+  }
 }
 
+export async function contextoAutomacaoMelhoriasClaude(casa, options = {}) {
+  return entregarAgora(await prepararContextoMelhoriasClaude(casa, options))
+}
+
+// entregaAposMontagem: o chamador monta o turno e decide a entrega pelo bloco que entrou.
+// O resultado traz `entrega` ({ confirmar, devolver }) e o `delivered` não é gravado aqui.
+// Sem a opção, a entrega é gravada no preparo, como antes (chamadores e testes antigos).
 export async function contextoProximaAutomacaoClaude(
   casa,
-  { sessionId = 'session-unknown', hookEventName = 'UserPromptSubmit', at, onlyIfIdle = false, interactiveOwnerSession = false } = {}
+  {
+    sessionId = 'session-unknown',
+    hookEventName = 'UserPromptSubmit',
+    at,
+    onlyIfIdle = false,
+    interactiveOwnerSession = false,
+    entregaAposMontagem = false
+  } = {}
 ) {
+  const resolver = async (preparado) => {
+    if (!preparado) return { context: null, entrega: null }
+    if (entregaAposMontagem) return { context: preparado.context, entrega: preparado.entrega }
+    return { context: await entregarAgora(preparado), entrega: null }
+  }
+  const contextoFalha = async (options) => resolver(await prepararContextoFalhasClaude(casa, options))
+  const contextoMelhoria = async (options) => resolver(await prepararContextoMelhoriasClaude(casa, options))
   const [activeFailure, activeImprovement] = await Promise.all([
     localizarDespachoAtivoAutomacaoFalha(casa, { sessionId }, { at }),
     localizarDespachoAtivoAutomacaoMelhoria(casa, { sessionId })
@@ -166,17 +229,20 @@ export async function contextoProximaAutomacaoClaude(
   //    histórico do despacho (por isso o caminho PostToolUse já liga onlyIfIdle). O que precisa ser
   //    contido é o prompt vivo do dono (UserPromptSubmit) e o candidato recém-nascido de uma FALHA
   //    no turno vivo (PostToolUseFailure, onlyIfIdle=false) — não esta continuação controlada.
-  // 2. job ENDEREÇADO ao dono que não spawna nada: needs-owner (travado esperando a AUTORIDADE que
-  //    só ele concede) e diagnosisOnly (diagnóstico local somente leitura — o needs-owner de
-  //    reivindicação legada sem recibo é rebaixado a este na sincronização). Os dois PRECISAM
-  //    aparecer no turno vivo, senão o dono nunca vê o pedido/achado que é dirigido a ele.
+  // 2. o JOB A DESPACHAR é endereçado ao dono e não spawna fase pesada: diagnosisOnly (diagnóstico
+  //    local somente leitura; o needs-owner de reivindicação legada sem recibo é rebaixado a este
+  //    na sincronização). O portão olha esse job e o destinatário (a sessão), nunca a fila inteira:
+  //    um job alheio parado em needs-owner não abre o turno do dono para outro job (X18, P0-3).
+  //    needs-owner nunca é despachado, então não tem o que abrir.
   // Candidato queued cru (diagnosisOnly=false), fora do ponto ocioso, segue adiado.
-  const jobEnderecadoAoDono = failures.jobs.some(
-    job => job.state === 'needs-owner' || job.diagnosisOnly === true
-  )
-  if (interactiveOwnerSession && !onlyIfIdle && !jobEnderecadoAoDono) {
+  const portaoInterativo = interactiveOwnerSession && !onlyIfIdle
+  const pendenteForaDoPortao = activeFailure.job
+    ? activeFailure.job.diagnosisOnly !== true
+    : Boolean(activeImprovement.job)
+  if (portaoInterativo && pendenteForaDoPortao) {
     return { kind: 'deferred-interactive-session', context: null }
   }
+  const ownerAddressedOnly = portaoInterativo
   if (onlyIfIdle && (activeFailure.job || activeImprovement.job)) return { kind: 'already-dispatched', context: null }
   if (activeFailure.job && activeImprovement.job) {
     const deferred = await adiarDespachoAutomaticoMelhoria(casa, {
@@ -186,20 +252,25 @@ export async function contextoProximaAutomacaoClaude(
     if (deferred.result !== 'deferred') {
       return { kind: 'ambiguous-pending', context: null }
     }
-    const failure = await contextoAutomacaoFalhasClaude(casa, { sessionId, hookEventName, at })
-    return { kind: 'failure', context: failure, deferredImprovementJobId: deferred.job.id }
+    // A arbitragem mudou o estado da sessão (a melhoria saiu): o briefing da falha volta uma vez,
+    // agora sem ambiguidade de vínculo. Sem essa mudança o teto da geração vale (Q18).
+    const failure = await contextoFalha({
+      sessionId, hookEventName, at, ownerAddressedOnly, briefingAfterStateChange: true
+    })
+    return { kind: 'failure', ...failure, deferredImprovementJobId: deferred.job.id }
   }
   if (activeFailure.job) {
-    const failure = await contextoAutomacaoFalhasClaude(casa, { sessionId, hookEventName, at })
-    return { kind: 'failure', context: failure }
+    const failure = await contextoFalha({ sessionId, hookEventName, at, ownerAddressedOnly })
+    return { kind: 'failure', ...failure }
   }
   if (activeImprovement.job) {
     return { kind: 'improvement-pending', context: null }
   }
-  const failure = await contextoAutomacaoFalhasClaude(casa, { sessionId, hookEventName, at })
-  if (failure) return { kind: 'failure', context: failure }
-  const improvement = await contextoAutomacaoMelhoriasClaude(casa, { sessionId, hookEventName, at })
-  return improvement ? { kind: 'improvement', context: improvement } : { kind: null, context: null }
+  const failure = await contextoFalha({ sessionId, hookEventName, at, ownerAddressedOnly })
+  if (failure.context) return { kind: 'failure', ...failure }
+  if (portaoInterativo) return { kind: 'deferred-interactive-session', context: null }
+  const improvement = await contextoMelhoria({ sessionId, hookEventName, at })
+  return improvement.context ? { kind: 'improvement', ...improvement } : { kind: null, context: null }
 }
 
 async function delegacaoDoInicio(casa, input) {

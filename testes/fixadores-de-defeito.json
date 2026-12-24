@@ -12,19 +12,6 @@
   },
   "fixadores": [
     {
-      "id": "F01",
-      "arquivo": "testes/release-autonoma.test.mjs",
-      "ancora": "eval aprovado publica, instala e fecha somente depois do readback exato",
-      "linhas": "577-633 (asserções 592-601)",
-      "afirmaHoje": "eval aprovado termina em published-loaded-verified com commit 1 e push 1, sem o dono",
-      "defeito": "push público automático fora da classe C",
-      "refs": ["P0-4", "E6", "V5", "106.3", "P1-13"],
-      "acDaCorrecao": "AC10",
-      "acao": "inverter",
-      "inverteEm": "EN1.5",
-      "depois": "eval aprovado termina em B1 preparado, commit 0, push 0"
-    },
-    {
       "id": "F02",
       "arquivo": "testes/aprendizado-resultados.test.mjs",
       "ancora": "cinco lições ativadas não exigem Git limpo, release ou nova autorização; código não é promovido",
@@ -116,19 +103,6 @@
       "inverteEm": "EN3.1",
       "depois": "o helper manda o payload que o host manda; a correlação vem da alternativa provada no X17 (por exemplo tool_use_id do Agent) ou a lacuna fica registrada",
       "observacao": "nenhuma EN do G8 põe o X17 no campo corrigido; o EN3.1 diz que o X17 vira portão do G4"
-    },
-    {
-      "id": "F09",
-      "arquivo": "testes/automacao-falhas.test.mjs",
-      "ancora": "binding visible perdido e reatado antes do timeout e terminalizado depois de expirar",
-      "linhas": "321-366 (asserções 356-362)",
-      "afirmaHoje": "despacho sem início em 15 min vira delegação cancelled e o teste para aí, sem redespacho",
-      "defeito": "laço do despacho de falha: a expiração não avança a geração e a delegação terminal é reaproveitada",
-      "refs": ["X18", "P0-3", "K20"],
-      "acDaCorrecao": "AC07",
-      "acao": "inverter",
-      "inverteEm": "EN1.1",
-      "depois": "sem início confirmado; leitura de volta antes de novo disparo; redespacho na mesma sessão gera delegação nova e o início correlaciona, 0 ignored-stale"
     },
     {
       "id": "F10",

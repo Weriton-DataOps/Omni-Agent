@@ -11,7 +11,10 @@
 import { BancoIndisponivelError, comBancoDoActions, maquinaAtual } from './banco.mjs'
 import { gravarConversas, listarConversas } from './conversas.mjs'
 import { acrescentarHistorico, campoPelaVisita, dispensarPraVoce, lerCota, mexerNoItem, proporItem, proporVeredito, registrarVeredito } from './escrita.mjs'
-import { ESTADOS, ESTADOS_IMPORTADOS, assumirExecucao, atualizarExecucao, concluirExecucao, criarExecucao, enfileirarExecucao, execucaoVista, responderExecucao } from './execucoes.mjs'
+import {
+  ESTADOS, ESTADOS_IMPORTADOS, assumirExecucao, atualizacaoEntregue, atualizacaoTentada, atualizacoesPendentes, atualizarExecucao, concluirExecucao,
+  criarExecucao, enfileirarExecucao, execucaoVista, responderExecucao
+} from './execucoes.mjs'
 import { indexarAnexos } from './importar.mjs'
 import { filaDeExecucoes, lerExecucao, lerPonto, listarPontos, montarMesa, nomesDeProjeto, resumoActions } from './leitura.mjs'
 import { reconciliarActions } from './projecao.mjs'
@@ -47,7 +50,12 @@ function tabela() {
       const pedido = q.get('estado') ?? ''
       const estado = pedido === 'pendente' ? 'na fila' : pedido
       if (estado && !ESTADOS.includes(estado)) throw new ErroHttp(400, `estado: pendente ou ${ESTADOS.join(', ')}`)
-      return { execucoes: filaDeExecucoes(db, estado) }
+      // `pendente` é a caixa do carteiro: a fila e, depois dela, a execução fora da fila com atualização
+      // em voo ainda não entregue à sessão (EN1.3, caso #15): só a da geração corrente, fora do terminal e
+      // com o destino prometido (vinculo-atualizacao.mjs)
+      if (pedido !== 'pendente') return { execucoes: filaDeExecucoes(db, estado) }
+      const comAtualizacao = filaDeExecucoes(db).filter((e) => e.estado !== 'na fila' && atualizacoesPendentes(e).length)
+      return { execucoes: [...filaDeExecucoes(db, 'na fila'), ...comAtualizacao] }
     }),
     leitura(`/v1/actions/execucoes/${EXEC}`, (db, m) => lerExecucao(db, m[1])),
     leitura('/v1/actions/resumos', (db, _m, _c, q) => {
@@ -77,8 +85,10 @@ function tabela() {
       return ex.id
     }),
     escrita('POST', `/v1/actions/execucoes/${EXEC}/responder`, ['tela', 'ponte'], (db, m, c, _q, quem, ctx) => {
-      const ex = responderExecucao(db, op(ctx, quem), m[1], texto(c.texto))
-      if (ex.estado === 'na fila') ctx.despachar(m[1])
+      // a geração que a ponte viu ao decidir (EN1.3): comentário de geração antiga só anota
+      const geracao = quem === 'ponte' && c.geracao !== undefined ? c.geracao : undefined
+      const ex = responderExecucao(db, op(ctx, quem), m[1], texto(c.texto), { geracao })
+      if (ex.estado === 'na fila' || atualizacoesPendentes(ex).length) ctx.despachar(m[1])
       return null
     }),
     // a cerca da importada: só a ponte as fala, e só valem em execução que ela importou
@@ -115,12 +125,23 @@ function tabela() {
     }),
     escrita('POST', `/v1/actions/execucoes/${EXEC}/estado`, 'visita', (db, m, c, _q, _quem, ctx) => {
       const destino = c.destino === undefined ? undefined : c.destino
-      const ex = atualizarExecucao(db, op(ctx, 'visita'), m[1], { estado: texto(c.estado), nota: texto(c.nota), destino })
+      // `geracao` é opcional (EN1.3): quem a diz e está atrás da corrente só anota
+      const ex = atualizarExecucao(db, op(ctx, 'visita'), m[1], { estado: texto(c.estado), nota: texto(c.nota), destino, geracao: c.geracao })
       return { id: ex.id, estado: ex.estado }
     }),
     escrita('POST', `/v1/actions/execucoes/${EXEC}/assumir`, 'visita', (db, m, c, _q, _quem, ctx) => {
       const ex = assumirExecucao(db, op(ctx, 'visita'), m[1], c.sessao)
       return { id: ex.id, estado: ex.estado, destino: ex.destino }
+    }),
+    // a atualização em voo em duas fases (EN1.3): o carteiro reserva antes de enviar e carimba depois; o
+    // servidor confere a geração e o destino que o carteiro leu contra o documento atual (409 se mudaram)
+    escrita('POST', `/v1/actions/execucoes/${EXEC}/atualizacao-tentada`, 'visita', (db, m, c, _q, _quem, ctx) => {
+      const ex = atualizacaoTentada(db, op(ctx, 'visita'), m[1], { evento: c.evento, geracao: c.geracao, destino: c.destino, sessao: c.sessao, desfazer: c.desfazer === true })
+      return { id: ex.id, estado: ex.estado }
+    }),
+    escrita('POST', `/v1/actions/execucoes/${EXEC}/atualizacao-entregue`, 'visita', (db, m, c, _q, _quem, ctx) => {
+      const ex = atualizacaoEntregue(db, op(ctx, 'visita'), m[1], { evento: c.evento, geracao: c.geracao, destino: c.destino, sessao: c.sessao })
+      return { id: ex.id, estado: ex.estado }
     }),
     escrita('POST', '/v1/actions/itens/propostos', 'visita', (db, _m, c, _q, _quem, ctx) =>
       proporItem(db, op(ctx, 'visita'), texto(c.projeto), texto(c.texto), c.data === undefined || c.data === null || c.data === '' ? undefined : texto(c.data))),

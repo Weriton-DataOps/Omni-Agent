@@ -619,6 +619,18 @@
       "changes": [
         "Delta normativo do G0: especificação mestre, nota do ADR-002 e invariantes de arquitetura alinhadas aos contratos da fundação (r34, NM)"
       ]
+    },
+    {
+      "version": "0.44.0",
+      "changes": [
+        "G1 contenção (r34): despacho de falha com chave por geração e teto (EN1.1); regras obrigatórias protegidas do briefing e entrega só depois da montagem (EN1.2); ponte do Actions sem reabrir terminal e para: na linha 2 (EN1.3, EN1.4); contrato único de publicação, eval termina em B1 (EN1.5); fim do trabalho por prompt e teto de tentativas (EN1.6); hook respeita a própria raiz (EN1.7)"
+      ]
+    },
+    {
+      "version": "0.44.1",
+      "changes": [
+        "Revisão do PR #39 (EN1.3): atualização de comentário presa à geração e ao destino na pendência, na reserva e no carimbo; atualização que perdeu o vínculo vira anotação histórica; entrega no máximo uma vez por reserva persistida antes do envio"
+      ]
     }
   ]
 }

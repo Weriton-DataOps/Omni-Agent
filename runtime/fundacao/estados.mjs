@@ -209,7 +209,7 @@ export const LEGADO = congelar({
 // Quem aplica cada regra. modulo/exportacao ficam null até a EN dona ligar o consumidor; o teste
 // todo da regra só fica verde quando o aplicador existe e se comporta como o contrato diz.
 export const APLICACAO = congelar({
-  'terminal-nao-regride-actions': { en: 'EN1.3', modulo: null, exportacao: null },
+  'terminal-nao-regride-actions': { en: 'EN1.3', modulo: 'runtime/actions/execucoes.mjs', exportacao: 'responderExecucao' },
   'retorno-delegado-por-geracao': { en: 'EN3.1', modulo: null, exportacao: null },
   'ativacao-falha-parcial': { en: 'EN4.2', modulo: null, exportacao: null },
   'missao-geracao-e-lease': { en: 'EN5.5', modulo: null, exportacao: null }
