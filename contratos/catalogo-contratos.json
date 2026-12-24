@@ -106,6 +106,15 @@
       "provenance": null
     },
     {
+      "path": "contratos/atualizacao/publicacao.json",
+      "kind": "policy",
+      "owner": "runtime/publicacao.mjs",
+      "validation": { "mode": "manual", "decoder": "runtime/publicacao.mjs", "schema": null, "parityTest": "testes/release-autonoma.test.mjs" },
+      "privacy": { "classification": "public-contract", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": null
+    },
+    {
       "path": "contratos/atualizacao/releases.json",
       "kind": "store",
       "owner": "runtime/release-autonoma.mjs",

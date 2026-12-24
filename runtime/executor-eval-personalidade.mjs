@@ -25,6 +25,7 @@ import {
   criarAdaptadorRepositorioGit,
   prepararReleaseAutonomaPersonalidade
 } from './release-autonoma.mjs'
+import { RESULTADO_PREPARADO } from './publicacao.mjs'
 import { registrarRecibo } from './recibos-evolucao.mjs'
 
 const raiz = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -36,6 +37,9 @@ const COMPLETE_PROMOTIONS = new Set([
   'published-loaded-verified',
   'already-published-loaded-verified'
 ])
+// V5 (EN1.5): o eval aprovado termina em B1 preparado; a publicação (C) é decisão do dono, fora
+// desta fila. Preparado encerra a rodada para o mesmo gatilho, sem retry nem recibo de publicação.
+const PREPARED_PROMOTIONS = new Set([RESULTADO_PREPARADO])
 const REEVALUATION_REQUIRED = new Set([
   'evaluated-source-unbound',
   'evaluated-source-unverifiable',
@@ -594,8 +598,9 @@ function rodadaConcluida(state, history, trigger) {
   const samePublishedPayload = HASH_SHA256.test(last?.promotedReleaseFingerprint ?? '') &&
     last.promotedReleaseFingerprint === trigger.payloadFingerprints.releaseFingerprint &&
     last.candidateSetFingerprint === trigger.candidateSetFingerprint
+  const prepared = sameEvaluatedPayload && PREPARED_PROMOTIONS.has(last?.promotion)
   if ((!sameEvaluatedPayload && !samePublishedPayload) || last.status !== 'passed' ||
-    !COMPLETE_PROMOTIONS.has(last.promotion) || typeof last.roundId !== 'string') return false
+    (!COMPLETE_PROMOTIONS.has(last.promotion) && !prepared) || typeof last.roundId !== 'string') return false
   return history.runs.some((run) =>
     run.id === last.roundId && run.status === 'passed' && run.trust?.promotable === true &&
     run.provenance?.triggerFingerprint === last.triggerFingerprint
@@ -910,20 +915,22 @@ export async function processarFilaEvalPersonalidade(options = {}) {
       if (passedRun) {
         const promotion = await promoverRodada({ casa, pluginRoot, run: passedRun, prepareRelease })
         const completed = COMPLETE_PROMOTIONS.has(promotion?.result)
+        const prepared = PREPARED_PROMOTIONS.has(promotion?.result)
         const reevaluationRequired = REEVALUATION_REQUIRED.has(promotion?.result)
         const promotedReleaseFingerprint = completed && HASH_SHA256.test(promotion?.releaseFingerprint ?? '')
           ? promotion.releaseFingerprint
           : null
         const updatedAt = agora(now)
-        const nextRetryAt = completed ? null : retryAt(now, contract.retry.backoffMinutes)
+        const nextRetryAt = completed || prepared ? null : retryAt(now, contract.retry.backoffMinutes)
         await gravarEstado(casa, {
           schemaVersion: STORE_SCHEMA_VERSION,
-          status: completed ? 'completed' : 'retry-scheduled',
+          status: completed ? 'completed' : prepared ? RESULTADO_PREPARADO : 'retry-scheduled',
           attempts: currentState.attempts + 1,
           updatedAt,
           last: {
             ...previous,
-            phase: completed ? 'completed' : reevaluationRequired ? 'evaluation-retry' : 'promotion-retry',
+            phase: completed ? 'completed' : prepared ? RESULTADO_PREPARADO
+              : reevaluationRequired ? 'evaluation-retry' : 'promotion-retry',
             status: 'passed',
             promotion: promotion?.result ?? 'unknown',
             candidateSetFingerprint: previous.candidateSetFingerprint ?? trigger.candidateSetFingerprint,
@@ -934,6 +941,7 @@ export async function processarFilaEvalPersonalidade(options = {}) {
           }
         })
         if (completed) await registrarReciboPromocaoPersonalidade(casa, passedRun, evaluationRoot)
+        if (prepared) return { result: RESULTADO_PREPARADO, triggerFingerprint, run: passedRun, promotion }
         return completed
           ? { result: 'passed', triggerFingerprint, run: passedRun, promotion }
           : { result: 'retry-scheduled', triggerFingerprint, retryAt: nextRetryAt, promotion }
@@ -1090,14 +1098,15 @@ export async function processarFilaEvalPersonalidade(options = {}) {
         ? { result: 'awaiting-reviewed-source' }
         : await promoverRodada({ casa, pluginRoot, run: recorded.run, prepareRelease })
       const completed = COMPLETE_PROMOTIONS.has(promotion?.result)
+      const prepared = PREPARED_PROMOTIONS.has(promotion?.result)
       const reevaluationRequired = REEVALUATION_REQUIRED.has(promotion?.result)
       const promotedReleaseFingerprint = completed && HASH_SHA256.test(promotion?.releaseFingerprint ?? '')
         ? promotion.releaseFingerprint
         : null
-      const nextRetryAt = completed ? null : retryAt(now, contract.retry.backoffMinutes)
+      const nextRetryAt = completed || prepared ? null : retryAt(now, contract.retry.backoffMinutes)
       await gravarEstado(casa, {
         schemaVersion: STORE_SCHEMA_VERSION,
-        status: completed ? 'completed' : 'retry-scheduled',
+        status: completed ? 'completed' : prepared ? RESULTADO_PREPARADO : 'retry-scheduled',
         attempts: currentState.attempts + 1,
         updatedAt: agora(now),
         last: {
@@ -1105,7 +1114,8 @@ export async function processarFilaEvalPersonalidade(options = {}) {
           triggerKind: trigger.kind,
           candidateSetFingerprint: trigger.candidateSetFingerprint,
           payloadFingerprints,
-          phase: completed ? 'completed' : reevaluationRequired ? 'evaluation-retry' : 'promotion-retry',
+          phase: completed ? 'completed' : prepared ? RESULTADO_PREPARADO
+            : reevaluationRequired ? 'evaluation-retry' : 'promotion-retry',
           roundId: recorded.run.id,
           status: recorded.run.status,
           promotion: promotion?.result ?? 'unknown',
@@ -1123,6 +1133,7 @@ export async function processarFilaEvalPersonalidade(options = {}) {
         }
       })
       if (completed) await registrarReciboPromocaoPersonalidade(casa, recorded.run, evaluationRoot)
+      if (prepared) return { result: RESULTADO_PREPARADO, triggerFingerprint, run: recorded.run, promotion }
       return completed
         ? { result: 'passed', triggerFingerprint, run: recorded.run, promotion }
         : { result: 'retry-scheduled', triggerFingerprint, retryAt: nextRetryAt, run: recorded.run, promotion }
