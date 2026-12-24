@@ -241,6 +241,24 @@
       "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/eval/resultado-personalidade.schema.json", "canonicalSha256": "9c7573687729f284f98485c6aa4723f8315664d71ca29163d83c940259fcf846", "typeMode": "runtime-structural", "typeSource": "runtime/rodada-personalidade.mjs", "bindingSource": null, "parityTest": "testes/rodada-personalidade.test.mjs" }
     },
     {
+      "path": "contratos/fundacao/envelope.schema.json",
+      "kind": "schema",
+      "owner": "runtime/fundacao/envelope.mjs",
+      "validation": { "mode": "json-schema", "decoder": "runtime/fundacao/envelope.mjs", "schema": "contratos/fundacao/envelope.schema.json", "parityTest": "testes/fundacao-envelope.test.mjs" },
+      "privacy": { "classification": "public-contract", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/envelope.schema.json", "canonicalSha256": "49765e7617e40c0d4e0e6c649a2e7b50cc1a98eaa2cf99565548bed98fc3903c", "typeMode": "runtime-structural", "typeSource": "runtime/fundacao/envelope.mjs", "bindingSource": null, "parityTest": "testes/fundacao-envelope.test.mjs" }
+    },
+    {
+      "path": "contratos/fundacao/g0-todos-falhando.json",
+      "kind": "fixture",
+      "owner": "testes/fundacao-todos.test.mjs",
+      "validation": { "mode": "manual", "decoder": "testes/fundacao-todos.test.mjs", "schema": null, "parityTest": "testes/fundacao-todos.test.mjs" },
+      "privacy": { "classification": "synthetic-fixture", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": null
+    },
+    {
       "path": "contratos/integracao/delegacao.schema.json",
       "kind": "schema",
       "owner": "runtime/porta-delegacao.mjs",
