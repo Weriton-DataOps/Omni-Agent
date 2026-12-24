@@ -1,0 +1,805 @@
+{
+  "schemaVersion": 1,
+  "contract": "omni-fundacao-compatibilidade-politica-v1",
+  "descricao": "EN0.8 (r34 AC05, RI P1-1, D6, V21, Q17). Manifesto de compatibilidade por raiz (raiz, esquema, politica, modelo) e classe de cada operacao dos hooks e do servir. Sob divergencia: segura roda e avisa uma vez por sessao (Q17); incompativel nao roda (V21); exige reinicio roda so com o mesmo esquema e senao pede reinicio. Nunca reinicia sozinho (D6). Operacao sem classe cai em incompativel. Mudanca: versao nova do contrato com teste.",
+  "esquema": "contratos/fundacao/compatibilidade.schema.json",
+  "origemDoAtual": "atual.json da casa (scripts/omni-instalar.ps1): sha e versao da raiz instalada; o manifesto da instalada vem da propria raiz",
+  "classes": [
+    "segura",
+    "incompativel",
+    "exige-reinicio"
+  ],
+  "divergencias": [
+    "nenhuma",
+    "raiz",
+    "esquema",
+    "indeterminada"
+  ],
+  "decisoes": [
+    "executar",
+    "executar-e-avisar",
+    "recusar",
+    "recusar-e-pedir-reinicio"
+  ],
+  "decisao": {
+    "nenhuma": {
+      "segura": "executar",
+      "exige-reinicio": "executar",
+      "incompativel": "executar"
+    },
+    "raiz": {
+      "segura": "executar-e-avisar",
+      "exige-reinicio": "executar-e-avisar",
+      "incompativel": "recusar"
+    },
+    "esquema": {
+      "segura": "executar-e-avisar",
+      "exige-reinicio": "recusar-e-pedir-reinicio",
+      "incompativel": "recusar"
+    },
+    "indeterminada": {
+      "segura": "executar-e-avisar",
+      "exige-reinicio": "recusar-e-pedir-reinicio",
+      "incompativel": "recusar"
+    }
+  },
+  "politica": {
+    "estadoMaisNovoQueOCodigo": "ler-degradado-sem-gravar",
+    "aviso": "uma-vez-por-sessao",
+    "reinicio": "nunca-automatico",
+    "conferencia": [
+      "inicio-da-operacao",
+      "dentro-da-trava-antes-do-efeito"
+    ],
+    "operacaoSemClasse": "incompativel",
+    "modelo": "informativo"
+  },
+  "politicasAtuais": [
+    {
+      "onde": "runtime/casa/banco.mjs (SQLite)",
+      "politica": "segue e migra para a frente ao abrir"
+    },
+    {
+      "onde": "telemetria",
+      "politica": "quarentena"
+    },
+    {
+      "onde": "estados JSON",
+      "politica": "lanca erro"
+    }
+  ],
+  "operacoes": [
+    {
+      "id": "release-loaded.observar-runtime",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-release-loaded.mjs",
+        "gatilhos": [
+          "SessionStart",
+          "UserPromptSubmit"
+        ],
+        "marca": "observarRuntimeCarregado("
+      },
+      "efeito": "observa e anota a raiz carregada pela sessao"
+    },
+    {
+      "id": "release-loaded.confirmar-releases",
+      "classe": "incompativel",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-release-loaded.mjs",
+        "gatilhos": [
+          "SessionStart"
+        ],
+        "marca": "confirmarReleasesCarregadas"
+      },
+      "efeito": "confirma o handshake de release pendente (estado de release e ativacao)"
+    },
+    {
+      "id": "reconciliacao.automacao-falhas",
+      "classe": "exige-reinicio",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-reconciliacao.mjs",
+        "gatilhos": [
+          "SessionStart",
+          "Stop"
+        ],
+        "marca": "sincronizarAutomacaoFalhas"
+      },
+      "efeito": "sincroniza jobs da automacao de falhas"
+    },
+    {
+      "id": "reconciliacao.delegacoes",
+      "classe": "exige-reinicio",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-reconciliacao.mjs",
+        "gatilhos": [
+          "SessionStart",
+          "Stop"
+        ],
+        "marca": "reconciliarDelegacoesOperacionais"
+      },
+      "efeito": "reconcilia delegacoes operacionais"
+    },
+    {
+      "id": "reconciliacao.turnos-pendentes",
+      "classe": "exige-reinicio",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-reconciliacao.mjs",
+        "gatilhos": [
+          "SessionStart",
+          "Stop"
+        ],
+        "marca": "reconciliarTurnosPendentesAuditoria"
+      },
+      "efeito": "reconcilia turnos pendentes da auditoria"
+    },
+    {
+      "id": "reconciliacao.telemetria",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-reconciliacao.mjs",
+        "gatilhos": [
+          "SessionStart",
+          "Stop"
+        ],
+        "marca": "registrarTelemetriaAutocorrecao"
+      },
+      "efeito": "anota a telemetria da reconciliacao"
+    },
+    {
+      "id": "varredura.daily-scan",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-varredura.mjs",
+        "gatilhos": [
+          "SessionStart",
+          "Stop"
+        ],
+        "marca": "id: 'daily-scan'"
+      },
+      "efeito": "varredura de atividades do dia"
+    },
+    {
+      "id": "varredura.system-audit",
+      "classe": "exige-reinicio",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-varredura.mjs",
+        "gatilhos": [
+          "SessionStart",
+          "Stop"
+        ],
+        "marca": "id: 'system-audit'"
+      },
+      "efeito": "auditoria de saude com reparo"
+    },
+    {
+      "id": "varredura.personality-eval",
+      "classe": "incompativel",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-varredura.mjs",
+        "gatilhos": [
+          "SessionStart",
+          "Stop"
+        ],
+        "marca": "id: 'personality-eval'"
+      },
+      "efeito": "roda a fila de eval de personalidade"
+    },
+    {
+      "id": "varredura.operational-release",
+      "classe": "incompativel",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-varredura.mjs",
+        "gatilhos": [
+          "SessionStart",
+          "Stop"
+        ],
+        "marca": "id: 'operational-release'"
+      },
+      "efeito": "processa release pendente de melhoria"
+    },
+    {
+      "id": "varredura.durable-missions",
+      "classe": "exige-reinicio",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-varredura.mjs",
+        "gatilhos": [
+          "SessionStart",
+          "Stop"
+        ],
+        "marca": "id: 'durable-missions'"
+      },
+      "efeito": "sincroniza missoes duraveis"
+    },
+    {
+      "id": "varredura.operational-learning",
+      "classe": "exige-reinicio",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-varredura.mjs",
+        "gatilhos": [
+          "SessionStart",
+          "Stop"
+        ],
+        "marca": "id: 'operational-learning'"
+      },
+      "efeito": "sincroniza aprendizado operacional"
+    },
+    {
+      "id": "varredura.telemetria",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-varredura.mjs",
+        "gatilhos": [
+          "SessionStart",
+          "Stop"
+        ],
+        "marca": "registrarTelemetriaAutocorrecao"
+      },
+      "efeito": "anota a telemetria da manutencao"
+    },
+    {
+      "id": "contexto.ativacao-sessao",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "SessionStart",
+          "UserPromptSubmit",
+          "UserPromptExpansion",
+          "PreToolUse"
+        ],
+        "marca": "activationStore.activate("
+      },
+      "efeito": "ativa a sessao e persiste o escopo"
+    },
+    {
+      "id": "contexto.personalidade",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "SessionStart",
+          "UserPromptSubmit",
+          "UserPromptExpansion",
+          "PreToolUse",
+          "PostToolUse",
+          "PostToolUseFailure"
+        ],
+        "marca": "lerPersonalidadeAtiva("
+      },
+      "efeito": "le a personalidade ativa da raiz"
+    },
+    {
+      "id": "contexto.feedback-personalidade",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "SessionStart",
+          "UserPromptSubmit",
+          "UserPromptExpansion",
+          "PreToolUse",
+          "PostToolUse",
+          "PostToolUseFailure"
+        ],
+        "marca": "resumirFeedbackPersonalidade("
+      },
+      "efeito": "resume o feedback de personalidade"
+    },
+    {
+      "id": "contexto.recibos-evolucao",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "SessionStart"
+        ],
+        "marca": "recibosAtivos("
+      },
+      "efeito": "le os recibos de evolucao ativos"
+    },
+    {
+      "id": "contexto.memoria-experiencia",
+      "classe": "exige-reinicio",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "UserPromptSubmit"
+        ],
+        "marca": "processarExperiencia("
+      },
+      "efeito": "analisa a intencao e grava memoria"
+    },
+    {
+      "id": "contexto.observador-prompt",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "UserPromptSubmit"
+        ],
+        "marca": "observarPrompt("
+      },
+      "efeito": "observa o prompt"
+    },
+    {
+      "id": "contexto.auditoria-turno",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "UserPromptSubmit"
+        ],
+        "marca": "abrirTurnoAuditoria("
+      },
+      "efeito": "abre o turno na auditoria (acrescimo)"
+    },
+    {
+      "id": "contexto.aprendizado-operacional",
+      "classe": "exige-reinicio",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "UserPromptSubmit"
+        ],
+        "marca": "ativarAprendizadosOperacionais("
+      },
+      "efeito": "ativa aprendizados operacionais"
+    },
+    {
+      "id": "contexto.cobertura-ao-vivo",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "UserPromptSubmit",
+          "PostToolUse",
+          "PostToolUseFailure"
+        ],
+        "marca": "registrarCoberturaAoVivo("
+      },
+      "efeito": "anota a cobertura ao vivo"
+    },
+    {
+      "id": "contexto.montar-contexto",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "UserPromptSubmit"
+        ],
+        "marca": "montarContexto("
+      },
+      "efeito": "compoe o contexto do turno"
+    },
+    {
+      "id": "contexto.arbitro-automacoes",
+      "classe": "exige-reinicio",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "UserPromptSubmit",
+          "PostToolUse",
+          "PostToolUseFailure"
+        ],
+        "marca": "contextoProximaAutomacaoClaude("
+      },
+      "efeito": "arbitra e despacha a proxima automacao"
+    },
+    {
+      "id": "contexto.auditoria-sistema",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "UserPromptSubmit"
+        ],
+        "marca": "consumirContextoAuditoriaSistema("
+      },
+      "efeito": "consome o aviso da auditoria de sistema"
+    },
+    {
+      "id": "contexto.tarefas-externas",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "UserPromptSubmit"
+        ],
+        "marca": "contextoFluxosOvercore("
+      },
+      "efeito": "le fluxos de tarefas externas"
+    },
+    {
+      "id": "contexto.observador-ferramenta",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "PostToolUse",
+          "PostToolUseFailure"
+        ],
+        "marca": "observarFerramenta("
+      },
+      "efeito": "observa a ferramenta usada"
+    },
+    {
+      "id": "contexto.auditoria-acao",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "PostToolUse",
+          "PostToolUseFailure"
+        ],
+        "marca": "registrarAcaoAuditoria("
+      },
+      "efeito": "registra a acao na auditoria (acrescimo)"
+    },
+    {
+      "id": "contexto.auditoria-acao-delegada",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "PostToolUse",
+          "PostToolUseFailure"
+        ],
+        "marca": "registrarAcaoSubagenteClaude("
+      },
+      "efeito": "registra a acao do subagente (acrescimo)"
+    },
+    {
+      "id": "contexto.delegacao-inicio",
+      "classe": "exige-reinicio",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "SubagentStart"
+        ],
+        "marca": "adaptarInicioSubagenteClaude("
+      },
+      "efeito": "abre a delegacao do subagente"
+    },
+    {
+      "id": "contexto.delegacao-relato",
+      "classe": "exige-reinicio",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "SubagentStop"
+        ],
+        "marca": "adaptarFimSubagenteClaude("
+      },
+      "efeito": "fecha a delegacao com o relato"
+    },
+    {
+      "id": "contexto.exigir-despacho-falha",
+      "classe": "exige-reinicio",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "Stop",
+          "StopFailure"
+        ],
+        "marca": "exigirInicioDespachoAntesDaParada("
+      },
+      "efeito": "exige o inicio do despacho de falha antes da parada"
+    },
+    {
+      "id": "contexto.exigir-despacho-melhoria",
+      "classe": "exige-reinicio",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "Stop",
+          "StopFailure"
+        ],
+        "marca": "exigirInicioDespachoMelhoriaAntesDaParada("
+      },
+      "efeito": "exige o inicio do despacho de melhoria antes da parada"
+    },
+    {
+      "id": "contexto.auditar-parada",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "Stop",
+          "StopFailure"
+        ],
+        "marca": "auditarParada("
+      },
+      "efeito": "audita a parada (acrescimo)"
+    },
+    {
+      "id": "contexto.observar-parada",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "Stop",
+          "StopFailure"
+        ],
+        "marca": "observarParada("
+      },
+      "efeito": "observa a parada"
+    },
+    {
+      "id": "contexto.evento-tarefa-concluida",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "TaskCompleted"
+        ],
+        "marca": "eventType: 'task-complete'"
+      },
+      "efeito": "anota a tarefa concluida no ciclo"
+    },
+    {
+      "id": "contexto.auditoria-conclusao-tarefa",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "TaskCompleted"
+        ],
+        "marca": "registrarConclusaoTarefaAuditoria("
+      },
+      "efeito": "registra a conclusao na auditoria (acrescimo)"
+    },
+    {
+      "id": "contexto.evento-fim-sessao",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "SessionEnd"
+        ],
+        "marca": "eventType: 'session-end'"
+      },
+      "efeito": "anota o fim da sessao no ciclo"
+    },
+    {
+      "id": "contexto.encerrar-sessao-auditoria",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "SessionEnd"
+        ],
+        "marca": "encerrarSessaoAuditoria("
+      },
+      "efeito": "encerra a sessao na auditoria"
+    },
+    {
+      "id": "servir.api.saude",
+      "classe": "segura",
+      "origem": {
+        "tipo": "servir",
+        "arquivo": "runtime/casa/api-omni.mjs",
+        "gatilhos": [
+          "GET /v1/saude"
+        ],
+        "marca": "'/v1/saude'"
+      },
+      "efeito": "le a saude"
+    },
+    {
+      "id": "servir.api.agentes",
+      "classe": "segura",
+      "origem": {
+        "tipo": "servir",
+        "arquivo": "runtime/casa/api-omni.mjs",
+        "gatilhos": [
+          "GET /v1/agentes"
+        ],
+        "marca": "'/v1/agentes'"
+      },
+      "efeito": "le o estado dos agentes"
+    },
+    {
+      "id": "servir.api.despachos-ler",
+      "classe": "segura",
+      "origem": {
+        "tipo": "servir",
+        "arquivo": "runtime/casa/api-omni.mjs",
+        "gatilhos": [
+          "GET /v1/despachos"
+        ],
+        "marca": "'/v1/despachos'"
+      },
+      "efeito": "le a fila de despachos"
+    },
+    {
+      "id": "servir.api.despachos-campainha",
+      "classe": "exige-reinicio",
+      "origem": {
+        "tipo": "servir",
+        "arquivo": "runtime/casa/api-omni.mjs",
+        "gatilhos": [
+          "POST /v1/despachos"
+        ],
+        "marca": "'/v1/despachos'"
+      },
+      "efeito": "grava despacho e toca o carteiro"
+    },
+    {
+      "id": "servir.api.chamar-agente",
+      "classe": "exige-reinicio",
+      "origem": {
+        "tipo": "servir",
+        "arquivo": "runtime/casa/api-omni.mjs",
+        "gatilhos": [
+          "POST /v1/agentes/:agente/chamar"
+        ],
+        "marca": "chamarAgente("
+      },
+      "efeito": "repassa a chamada a um agente no ar"
+    },
+    {
+      "id": "servir.actions.leitura",
+      "classe": "segura",
+      "origem": {
+        "tipo": "servir",
+        "arquivo": "runtime/actions/rotas.mjs",
+        "gatilhos": [
+          "GET /v1/actions/*"
+        ],
+        "marca": "leitura("
+      },
+      "efeito": "le o actions.db"
+    },
+    {
+      "id": "servir.actions.escrita",
+      "classe": "exige-reinicio",
+      "origem": {
+        "tipo": "servir",
+        "arquivo": "runtime/actions/rotas.mjs",
+        "gatilhos": [
+          "POST /v1/actions/*",
+          "PATCH /v1/actions/*"
+        ],
+        "marca": "escrita("
+      },
+      "efeito": "grava no actions.db (veredito, execucao, resumo, conversa)"
+    },
+    {
+      "id": "servir.actions.reconciliar-na-subida",
+      "classe": "exige-reinicio",
+      "origem": {
+        "tipo": "servir",
+        "arquivo": "runtime/servir.mjs",
+        "gatilhos": [
+          "subida"
+        ],
+        "marca": "actions.reconciliar()"
+      },
+      "efeito": "reconcilia o deposito com o actions.db"
+    },
+    {
+      "id": "servir.carteiro",
+      "classe": "exige-reinicio",
+      "origem": {
+        "tipo": "servir",
+        "arquivo": "runtime/servir.mjs",
+        "gatilhos": [
+          "subida",
+          "campainha"
+        ],
+        "marca": "criarCarteiro("
+      },
+      "efeito": "entrega despachos as sessoes"
+    },
+    {
+      "id": "servir.supervisor",
+      "classe": "exige-reinicio",
+      "origem": {
+        "tipo": "servir",
+        "arquivo": "runtime/servir.mjs",
+        "gatilhos": [
+          "subida"
+        ],
+        "marca": "criarSupervisor("
+      },
+      "efeito": "sobe e supervisiona o servir dos agentes"
+    },
+    {
+      "id": "servir.ponte-vigia",
+      "classe": "exige-reinicio",
+      "origem": {
+        "tipo": "servir",
+        "arquivo": "runtime/servir.mjs",
+        "gatilhos": [
+          "subida"
+        ],
+        "marca": "vigiaDaPonte"
+      },
+      "efeito": "sobe a vigia da ponte do GitHub"
+    },
+    {
+      "id": "servir.publicar-servir-json",
+      "classe": "segura",
+      "origem": {
+        "tipo": "servir",
+        "arquivo": "runtime/servir.mjs",
+        "gatilhos": [
+          "subida",
+          "mudanca-de-agente"
+        ],
+        "marca": "gravarJson(servirJson"
+      },
+      "efeito": "publica onde cada agente escuta"
+    },
+    {
+      "id": "casa.migrar-banco-ao-abrir",
+      "classe": "incompativel",
+      "origem": {
+        "tipo": "casa",
+        "arquivo": "runtime/casa/banco.mjs",
+        "gatilhos": [
+          "abertura-de-banco"
+        ],
+        "marca": "aplicarMigracoes(db, migracoes)"
+      },
+      "efeito": "qualquer abertura de banco migra para a frente (sai da abertura no EN4.4)"
+    }
+  ],
+  "aplicacao": {
+    "hook-consulta-manifesto": {
+      "en": "EN1.7",
+      "modulo": null,
+      "exportacao": null
+    },
+    "manifesto-aplicado-na-trava": {
+      "en": "EN4.1",
+      "modulo": null,
+      "exportacao": null
+    },
+    "migracao-so-pela-porta": {
+      "en": "EN4.4",
+      "modulo": null,
+      "exportacao": null
+    }
+  }
+}
