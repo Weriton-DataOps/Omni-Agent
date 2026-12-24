@@ -130,7 +130,19 @@ const rotaComentarios = (n) => `/issues/${Number(n)}/comments`
 export const POR_PAGINA = 100
 // teto de segurança: 20 páginas = 2.000 comentários numa issue. Batendo no teto, a leitura NÃO se diz
 // completa — e canal incompleto nunca marca nada como apagado.
+//
+// EN1.4 (r34 P1-17, CF.4 item "Cursor", CF16): o teto era dos 2.000 MAIS VELHOS — no comentário 2.001 a
+// ponte ficava surda, sem erro nenhum, e ainda republicava o que não via. Agora a janela é a dos 2.000
+// MAIS NOVOS: a leitura segue até a última página e guarda só as últimas, e um cursor por canal (a última
+// página conhecida) faz a volta seguinte começar perto do fim em vez de varrer tudo de novo. Perto do teto
+// (90%) e acima dele há aviso, com rastro; o canal truncado chega ao plano marcado, e o que ficou fora da
+// janela não é republicado.
 export const MAX_PAGINAS = 20
+export const TETO_COMENTARIOS = MAX_PAGINAS * POR_PAGINA
+export const PERTO_DO_TETO = Math.floor(TETO_COMENTARIOS * 0.9)
+// quantas páginas uma leitura pode varrer sem cursor (o primeiro olhar do processo num canal enorme): além
+// disso ela para, avisa e a volta seguinte continua de onde parou
+export const MAX_VARREDURA = 200
 const rotaLerComentarios = (n, pagina = 1) =>
   `${rotaComentarios(n)}?per_page=${POR_PAGINA}${pagina > 1 ? `&page=${Number(pagina)}` : ''}`
 
@@ -215,24 +227,39 @@ export function clienteGitHub({ env = process.env, buscar = fetch, executar = sp
     memoria.set(chave, [...antes, criado])
   }
 
-  // Lê o canal inteiro, página por página, até a primeira que não vem cheia. Cada página tem o seu par
-  // ETag/memória: no 304 a volta lê todas elas sem gastar chamada. Falha no meio ESTOURA — meia leitura
-  // não pode passar por completa, senão o banco marcaria como apagado o que só não foi lido.
+  // Lê o canal página por página até a primeira que não vem cheia, e devolve a JANELA dos mais novos (até
+  // TETO_COMENTARIOS). Cada página tem o seu par ETag/memória: no 304 a volta lê todas elas sem gastar
+  // chamada. Falha no meio ESTOURA — meia leitura não pode passar por completa, senão o banco marcaria
+  // como apagado o que só não foi lido. `completo` só quando a leitura foi do comentário 1 ao último.
   const ultimaPagina = new Map()
+  const cursores = new Map()
   async function lerTodasAsPaginas(n, lembrado) {
-    const comentarios = []
-    for (let pagina = 1; pagina <= MAX_PAGINAS; pagina += 1) {
-      const opcoes = lembrado ? { lembrado: true, lembrar: true } : { condicional: true, lembrar: true }
-      const lista = await gh('GET', rotaLerComentarios(n, pagina), undefined, opcoes)
-      const dados = Array.isArray(lista) ? lista : []
-      comentarios.push(...dados)
-      if (dados.length < POR_PAGINA) {
-        ultimaPagina.set(Number(n), { pagina, cheia: false })
-        return { comentarios, completo: true, paginas: pagina }
+    const opcoes = lembrado ? { lembrado: true, lembrar: true } : { condicional: true, lembrar: true }
+    const conhecida = cursores.get(Number(n)) ?? 0
+    // com cursor, começa uma página antes da janela: a última pode estar quase vazia
+    let inicio = conhecida > MAX_PAGINAS ? conhecida - MAX_PAGINAS : 1
+    for (;;) {
+      const paginas = []
+      let pagina = inicio
+      let fim = false
+      for (; pagina < inicio + MAX_VARREDURA; pagina += 1) {
+        const lista = await gh('GET', rotaLerComentarios(n, pagina), undefined, opcoes)
+        const dados = Array.isArray(lista) ? lista : []
+        paginas.push(dados)
+        if (paginas.length > MAX_PAGINAS + 1) paginas.shift()
+        if (dados.length < POR_PAGINA) { fim = true; break }
       }
+      const ultima = fim ? pagina : pagina - 1
+      // o canal encolheu (comentários apagados) e o cursor passou do fim: relê do começo, uma vez
+      if (fim && inicio > 1 && paginas.every((p) => p.length === 0)) { cursores.delete(Number(n)); inicio = 1; continue }
+      cursores.set(Number(n), ultima)
+      ultimaPagina.set(Number(n), { pagina: ultima, cheia: !fim })
+      const lidos = paginas.flat()
+      const comentarios = lidos.slice(-TETO_COMENTARIOS)
+      const total = (ultima - 1) * POR_PAGINA + (paginas.at(-1)?.length ?? 0)
+      const truncado = !fim || inicio > 1 || lidos.length > comentarios.length
+      return { comentarios, completo: fim && !truncado, truncado, total, paginas: ultima }
     }
-    ultimaPagina.set(Number(n), { pagina: MAX_PAGINAS, cheia: true })
-    return { comentarios, completo: false, paginas: MAX_PAGINAS }
   }
 
   // Idem para a etiqueta, e aqui o preço de esquecer é maior: o `tira` do plano sai das etiquetas que a
@@ -365,12 +392,17 @@ export async function umaVolta({ gh, api, agora = () => Date.now(), registrar = 
   const brutas = noGitHub ? resposta : await gh.issuesLembradas()
   const lerComentarios = noGitHub ? gh.comentarios : gh.comentariosLembrados
   const issues = []
+  const avisos = []
   for (const i of brutas ?? []) {
     const etiquetas = (i.labels ?? []).map((l) => (typeof l === 'string' ? l : l.name))
     // PR só entra pelo canal da conversa (lote 9): demanda, importação, resumo e andamento seguem sendo
     // coisa de issue, e um PR gritando `demanda` continua sendo pulado.
     if (i.pull_request && !etiquetas.includes(ETIQUETA_CONVERSA)) continue
-    const { comentarios: cs, completo } = await lerComentarios(i.number)
+    const { comentarios: cs, completo, truncado = false, total = (cs ?? []).length } = await lerComentarios(i.number)
+    // o teto avisa em vez de calar (EN1.4, P1-17): perto dele e acima dele, uma linha no registro
+    if (total >= PERTO_DO_TETO) {
+      avisos.push({ issue: i.number, nivel: truncado ? 'teto' : 'perto-do-teto', total, lidos: (cs ?? []).length, teto: TETO_COMENTARIOS })
+    }
     issues.push({
       numero: i.number,
       url: i.html_url,
@@ -381,6 +413,8 @@ export async function umaVolta({ gh, api, agora = () => Date.now(), registrar = 
       // `completo` diz se TODAS as páginas de comentários vieram (lote 11). Leitura que bateu no teto de
       // páginas chega como false, e aí o banco não marca nada como apagado: retrato parcial não apaga.
       completo,
+      // a janela tem só os mais novos (EN1.4): o plano não republica o que ficou fora dela
+      truncado,
       // `app` é o `performed_via_github_app.slug` do GitHub: é ele que confirma a Trama (lote 9, item 7)
       comentarios: (cs ?? []).map((c) => ({
         id: c.id, corpo: c.body ?? '', em: Date.parse(c.created_at ?? 0) || 0,
@@ -416,7 +450,23 @@ export async function umaVolta({ gh, api, agora = () => Date.now(), registrar = 
   const [{ projetos = [] } = {}, { execucoes = [] } = {}, { resumos = [] } = {}] = await Promise.all([
     api('GET', '/actions/projetos'), api('GET', '/actions/execucoes'), api('GET', '/actions/resumos')
   ])
-  const acoes = plano({ issues, execucoes, projetos, pedidos: resumos, agora: agora() })
+  // Rastro uma vez por processo (EN1.4): o aviso do teto, quando o nível do canal muda, e o formato
+  // inválido, por comentário. A vigia guarda o `estado` entre as voltas; sem isso, a cada 20 s o mesmo
+  // comentário velho voltaria ao registro.
+  const avisados = (estado.avisosDoTeto ??= new Map())
+  const avisosNovos = avisos.filter((a) => avisados.get(a.issue) !== a.nivel)
+  for (const a of avisosNovos) {
+    avisados.set(a.issue, a.nivel)
+    registrar({ etapa: 'teto-de-leitura', issue: a.issue, nota: `${a.nivel}: ${a.total} comentários no canal; a leitura vê os ${a.lidos} mais novos (teto ${a.teto})` })
+  }
+  const rastreados = (estado.formatosRastreados ??= new Set())
+  const acoes = plano({ issues, execucoes, projetos, pedidos: resumos, agora: agora() }).filter((a) => {
+    if (a.tipo !== 'formato-invalido') return true
+    const chave = `${a.issue}/${a.comentario}`
+    if (rastreados.has(chave)) return false
+    rastreados.add(chave)
+    return true
+  })
   // etiqueta que falta é pane da casa, não da volta: confere ANTES de publicar o primeiro comentário
   if (acoes.some((a) => a.tipo === 'etiquetar')) await gh.conferirEtiquetas()
 
@@ -449,9 +499,10 @@ export async function umaVolta({ gh, api, agora = () => Date.now(), registrar = 
     // `conversa-segurada` nao cai em nenhum ramo de proposito (lote 9, item 5): o freio de laco se cumpre
     // justamente NAO fazendo nada — o comentario fica la, com a chave dele, e nasce na hora seguinte. O
     // que ele precisa e' aparecer no registro, e e' o que a linha abaixo faz.
-    registrar({ etapa: a.tipo, issue: a.issue, chave: a.chave })
+    // `formato-invalido` também não cai em ramo nenhum (EN1.4): é só rastro, e a linha abaixo é ele
+    registrar({ etapa: a.tipo, issue: a.issue, chave: a.chave ?? (a.motivo ? `${a.motivo}/${a.comentario}` : undefined) })
   }
-  return { acoes, mudou: noGitHub }
+  return { acoes, mudou: noGitHub, ...(avisosNovos.length ? { avisos: avisosNovos } : {}) }
 }
 
 // ── CLI ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -500,7 +551,7 @@ export async function principal(argv, { env = process.env, buscar = fetch, dormi
       const api = clienteActions({ env, buscar })
       if (cmd === 'uma-volta') {
         const r = await umaVolta({ gh, api })
-        return saida({ ok: true, repo: gh.repo, mudou: r.mudou, acoes: r.acoes.map((a) => ({ tipo: a.tipo, issue: a.issue })) })
+        return saida({ ok: true, repo: gh.repo, mudou: r.mudou, acoes: r.acoes.map((a) => ({ tipo: a.tipo, issue: a.issue })), avisos: r.avisos })
       }
       console.log(JSON.stringify({ ok: true, vigia: 'de pé', repo: gh.repo, intervalo: `${INTERVALO_MS / 1000}s` }))
       // o estado atravessa as voltas: é por ele que o retrato que falhou é tentado de novo
@@ -509,6 +560,8 @@ export async function principal(argv, { env = process.env, buscar = fetch, dormi
         try {
           const r = await umaVolta({ gh, api, estado })
           if (r.acoes.length) console.log(JSON.stringify({ em: new Date().toISOString(), acoes: r.acoes.map((a) => ({ tipo: a.tipo, issue: a.issue })) }))
+          // o teto avisa no log do servir (a vigia repassa as linhas), uma vez por mudança de nível
+          if (r.avisos?.length) console.log(JSON.stringify({ em: new Date().toISOString(), avisos: r.avisos }))
         } catch (e) {
           console.log(JSON.stringify({ em: new Date().toISOString(), erro: String(e.message).slice(0, 300) }))
         }

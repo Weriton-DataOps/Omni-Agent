@@ -69,16 +69,58 @@ export function autorDe(texto) {
 export const APP_DOS_AGENTES = { 'chatgpt-codex-connector': 'Trama' }
 export const autorDoComentario = (c) => APP_DOS_AGENTES[String(c?.app ?? '')] ?? autorDe(c?.corpo)
 
-// `para: <nome>[, <nome>]`, linha opcional em qualquer altura do texto. Devolve a lista canônica, ou null
-// quando a linha não existe, está vazia OU cita um nome que a ponte não conhece: nome desconhecido não
-// pode fazer um comentário sumir, então nesse caso vale como se a linha não estivesse lá. É também o que
-// protege de falso positivo — um "para: ele ver" no meio da prosa não dirige nada a ninguém.
+// `para: <nome>[, <nome>]`. Devolve a lista canônica, ou null quando a linha não existe, está vazia OU cita
+// um nome que a ponte não conhece: nome desconhecido não pode fazer um comentário sumir, então nesse caso
+// vale como se a linha não estivesse lá. É também o que protege de falso positivo — um "para: ele ver" no
+// meio da prosa não dirige nada a ninguém.
 // a linha pode vir sozinha ou colada na assinatura (`Trama · para: Rick`), que é como se escreve um
 // bilhete curto; o prefixo opcional exige um nome DA LISTA, então "sala · para: ..." não dirige nada
+//
+// ONDE se lê (EN1.4, r34 CF.4 item 4, CF15, P1-4): o `para:` vale na SEGUNDA linha física, uma vez. Até
+// aqui valia em qualquer linha, com a primeira ocorrência vencendo, e um `para:` citado numa lista ou
+// escrito no fim de uma nota longa chamava alguém. A linha 1 continua lida só quando a 2 não tem `para:`
+// — é o bilhete curto de sempre (`Trama · para: Omni`), e publicação antiga segue legível. Da linha 3 em
+// diante, `para:` é formato inválido: não chama ninguém e deixa rastro (`formatoDoPara`).
 const ASSINA = `${MARCACAO}[ \\t]*(?:${NOMES})[ \\t]*${MARCACAO}[ \\t]*·[ \\t]*`
-const LINHA_PARA = new RegExp(`^[ \\t]*(?:${ASSINA})?${MARCACAO}[ \\t]*para[ \\t]*:[ \\t]*(.*)$`, 'im')
+const UMA_LINHA_PARA = new RegExp(`^[ \\t]*(?:${ASSINA})?${MARCACAO}[ \\t]*para[ \\t]*:[ \\t]*(.*)$`, 'i')
 const ditosDe = (bruto) => String(bruto ?? '').replace(/\*\*|__|\*|_/g, '').split(',').map((s) => s.trim()).filter(Boolean)
-const linhaPara = (texto) => LINHA_PARA.exec(String(texto ?? ''))?.[1]
+const linhasFisicas = (texto) => String(texto ?? '').replace(/\r/g, '').trimStart().split('\n')
+const linhaPara = (texto) => {
+  const [l1 = '', l2 = ''] = linhasFisicas(texto)
+  const m2 = UMA_LINHA_PARA.exec(l2)
+  return m2 ? m2[1] : UMA_LINHA_PARA.exec(l1)?.[1]
+}
+
+// O rastro do formato: em que linha o `para:` foi lido e o que está fora do protocolo. `invalido` é
+// 'para-fora-da-linha-2' (há `para:` da linha 3 em diante) ou 'dois-para' (mais de uma linha `para:`).
+export function formatoDoPara(texto) {
+  const com = linhasFisicas(texto).map((l, i) => (UMA_LINHA_PARA.test(l) ? i + 1 : 0)).filter(Boolean)
+  const linha = com.includes(2) ? 2 : com.includes(1) ? 1 : null
+  const invalido = com.some((n) => n > 2) ? 'para-fora-da-linha-2' : com.length > 1 ? 'dois-para' : null
+  return { linha, invalido }
+}
+
+// ── o cabeçalho que só a ponte escreve (EN1.4) ───────────────────────────────────────────────────────
+// A nota da sessão é CORPO: as linhas 1 e 2 do que a ponte publica saem de campos (o prefixo, o resumo e
+// quem pediu), nunca do texto. Então a nota que já traz cabeçalho próprio é normalizada antes: o prefixo
+// "Omni ·" no começo sai (quantas vezes vier — eram as 41 "Omni · Omni ·" no actions.db) e a linha
+// `para:` que a sessão escreveu nas duas primeiras linhas sai também (a ponte escreve a dela). Qualquer
+// outra linha que se leria como `para:` fica no texto, mas com os dois-pontos escapados (`para\:`): o
+// Markdown do GitHub mostra igual, e nenhum leitor de `para:` acorda com ela.
+const PREFIXO_PROPRIO = new RegExp(`^[ \\t]*${MARCACAO}[ \\t]*Omni[ \\t]*${MARCACAO}[ \\t]*·[ \\t]*`, 'i')
+const PARA_LEGIVEL = new RegExp(`^([ \\t]*(?:[>*+-][ \\t]*)*(?:${ASSINA})?${MARCACAO}[ \\t]*para[ \\t]*):`, 'i')
+export const neutralizarPara = (linha) => String(linha ?? '').replace(PARA_LEGIVEL, '$1\\:')
+
+export function linhasDaNota(nota) {
+  const linhas = String(nota ?? '').replace(/\r/g, '').trim().split('\n')
+  while (PREFIXO_PROPRIO.test(linhas[0])) linhas[0] = linhas[0].replace(PREFIXO_PROPRIO, '')
+  for (let i = 0; i < 2 && i < linhas.length;) {
+    if (UMA_LINHA_PARA.test(linhas[i])) linhas.splice(i, 1)
+    else i += 1
+  }
+  while (linhas.length && !linhas[0].trim()) linhas.shift()
+  return linhas.map(neutralizarPara)
+}
 
 export function paraDe(texto) {
   const bruto = linhaPara(texto)
@@ -216,18 +258,31 @@ export const MARCA_COMENTARIO = (chave) => `<!-- omni:${chave} -->`
 export const meuComentario = (c) => String(c?.corpo ?? '').trimStart().startsWith(PREFIXO)
 
 // Corpo do comentário da ponte: a linha visível e, embaixo, a marca invisível que dá a idempotência.
+// Recibo e status nunca levam `para:` (r34 CF.4): a nota entra normalizada, sem chamar ninguém (EN1.4).
 export function corpoComentario(estado, nota, chave) {
-  const linha = nota ? `${PREFIXO} ${estado}: ${nota}` : `${PREFIXO} ${estado}`
-  return `${linha}\n\n${MARCA_COMENTARIO(chave)}`
+  const [primeira = '', ...resto] = nota ? linhasDaNota(nota) : []
+  const linha = primeira ? `${PREFIXO} ${estado}: ${primeira}` : `${PREFIXO} ${estado}`
+  return [linha, ...resto, '', MARCA_COMENTARIO(chave)].join('\n')
 }
 
-// O que a ponte publica na conversa: a resposta, e embaixo o nome de quem perguntou — é essa linha que o
-// Rick e a Trama leem para saber que é com eles. A marca invisível continua sendo o livro-caixa.
-export const corpoDaConversa = (resposta, autor, chave) =>
-  [`${PREFIXO} ${String(resposta ?? '').trim()}`, ...(autor ? [`para: ${autor}`] : []), '', MARCA_COMENTARIO(chave)].join('\n')
+// O que a ponte publica na conversa (EN1.4): a linha 1 é a assinatura com o resumo (a primeira linha da
+// nota) e a linha 2 é `para: <quem perguntou>`, uma vez — é ela que o Rick e a Trama leem para saber que é
+// com eles. O resto da nota vem depois, e a marca invisível continua sendo o livro-caixa.
+export function corpoDaConversa(resposta, autor, chave) {
+  const [resumo = '', ...resto] = linhasDaNota(resposta)
+  return [`${PREFIXO} ${resumo}`.trimEnd(), ...(autor ? [`para: ${autor}`] : []), ...resto, '', MARCA_COMENTARIO(chave)].join('\n')
+}
 
 const jaPublicado = (issue, chave) =>
   (issue?.comentarios ?? []).some((c) => meuComentario(c) && String(c.corpo).includes(MARCA_COMENTARIO(chave)))
+
+// A janela de leitura (EN1.4, P1-17): canal com mais comentários que o teto chega só com os MAIS NOVOS e
+// `truncado: true`. O que é mais velho que a janela não pode ser conferido no livro-caixa.
+const inicioDaJanela = (issue) => (issue?.truncado
+  ? Math.min(...(issue.comentarios ?? []).map((c) => emMs(c.em)), Number.POSITIVE_INFINITY)
+  : Number.NEGATIVE_INFINITY)
+const foraDaJanela = (issue, idDoComentario) =>
+  Boolean(issue?.truncado) && !(issue.comentarios ?? []).some((c) => String(c.id) === String(idDoComentario))
 
 // ── o projeto, casado contra a lista fechada ─────────────────────────────────────────────────────────
 // A execução precisa de um ponto ou de um projeto (contrato). A ponte só aceita projeto que EXISTA na
@@ -529,9 +584,13 @@ export function plano({ issues = [], execucoes = [], projetos = [], pedidos = []
     // `desdeEvento` é o começo do acompanhamento: uma importada que foi à fila não tem os eventos do
     // retrato comentados retroativamente, senão a importação silenciosa viraria barulho um dia depois.
     // Anotação e atualização em voo (EN1.3) não são estado: quem as publica é o "anotei"/"levei" abaixo.
+    // canal maior que a janela de leitura (EN1.4): evento mais velho que o comentário mais velho lido teve a
+    // marca publicada antes da janela — repetir seria republicar
+    const janelaDesde = inicioDaJanela(issue)
     for (const [i, ev] of (ex.eventos ?? []).entries()) {
       if (i < (ex.desdeEvento ?? 0)) continue
       if (ev?.anotacao || ev?.atualizacao) continue
+      if (emMs(ev?.em) < janelaDesde) continue
       const chave = `evento/${ex.id}/${i}`
       comentar(issue, ev.estado, String(ev.nota ?? '').slice(0, 1000), chave)
     }
@@ -617,6 +676,9 @@ export function plano({ issues = [], execucoes = [], projetos = [], pedidos = []
     for (const ex of deConversa) {
       const m = marcaDeConversa(ex.instrucao)
       if (m.numero !== Number(pr.numero) || ex.estado !== 'concluida') continue
+      // canal maior que a janela de leitura (EN1.4, CF16): a marca de um chamado que ficou fora da janela
+      // também ficou fora dela, então "não vi a marca" não quer dizer "não publiquei" — 0 republicação
+      if (foraDaJanela(pr, m.comentario)) continue
       const resposta = respostaDaConversa(ex)
       if (!resposta) continue
       // reaberta pela tela, a execução está noutra geração (EN1.3, Q22): a conclusão nova é outro efeito,
@@ -625,6 +687,18 @@ export function plano({ issues = [], execucoes = [], projetos = [], pedidos = []
       const chave = g > 1 ? `conversa/${ex.id}/g${g}/fim` : `conversa/${ex.id}/fim`
       if (jaPublicado(pr, chave)) continue
       acoes.push({ tipo: 'comentar', issue: pr.numero, estado: 'conversa', nota: resposta, chave, corpo: corpoDaConversa(resposta, m.autor, chave) })
+    }
+  }
+
+  // ---- o rastro do formato (EN1.4): `para:` fora da linha 2, ou dois `para:` ----
+  // Não muda decisão nenhuma (a leitura já ignorou o que está fora): só deixa rastro, e a casca registra
+  // cada comentário uma vez por processo. Comentário meu não entra: o que a ponte escreve sai no formato.
+  for (const issue of issues) {
+    if (issue?.fechada) continue
+    for (const c of issue?.comentarios ?? []) {
+      if (meuComentario(c)) continue
+      const { invalido } = formatoDoPara(c?.corpo)
+      if (invalido) acoes.push({ tipo: 'formato-invalido', issue: issue.numero, comentario: String(c.id), motivo: invalido })
     }
   }
   return acoes

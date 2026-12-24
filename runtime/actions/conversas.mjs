@@ -46,8 +46,10 @@ export function textoLimpo(texto) {
   }
   while (linhas.length && !linhas[0].trim()) linhas.shift()
   while (linhas.length && !linhas.at(-1).trim()) linhas.pop()
-  return linhas.join('\n').trim()
+  // o `para\:` que a ponte escapou no corpo (EN1.4) é, para quem lê, o `para:` que a sessão escreveu
+  return linhas.map((l) => l.replace(PARA_ESCAPADO, '$1:')).join('\n').trim()
 }
+const PARA_ESCAPADO = /^([ \t]*(?:[>*+-][ \t]*)*(?:\*\*|__|\*|_)?[ \t]*para[ \t]*)\\:/i
 
 // ── o tempo em português ─────────────────────────────────────────────────────────────────────────────
 export function duracao(ms) {
