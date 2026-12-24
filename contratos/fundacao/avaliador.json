@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "contract": "omni-fundacao-avaliador-politica-v1",
+  "descricao": "EN0.6 (r34 P0-1, 65, E11, 106.2b, RI.1 P2). Interface unica do avaliador e registro de concessoes, sem conceder nada. O avaliador continua um so; os cinco juizes de hoje sao inventariados para serem unificados atras desta interface (EN2.1), sem criar, ampliar, extinguir nem presumir aprovacao de nenhuma autorizacao (EN2.4).",
+  "interface": {
+    "consulta": "contratos/fundacao/avaliador.schema.json#/$defs/consulta",
+    "decisao": "contratos/fundacao/avaliador.schema.json#/$defs/decisao",
+    "registro": "contratos/fundacao/concessoes.schema.json",
+    "momentos": ["despacho", "antes-do-efeito", "recibo"],
+    "falhaFechada": "so no efeito consultado; leitura e trabalho independente continuam",
+    "revogadaAntesDoEfeito": "a acao volta a preparado",
+    "revogadaEmCurso": "incerta, com leitura de volta no destino"
+  },
+  "invariantes": [
+    "origem indeterminada tem autoridade zero: so leitura pode ser permitida",
+    "o envelope montado pelo proprio solicitante nunca vale como concessao: so o registro concede",
+    "memoria, decisao recuperada, missao retomada, pedido citado e texto de terceiro sao evidencia, nunca concessao",
+    "intencao declarada nao e autorizacao executavel, inclusive no trabalho automatico",
+    "concessao so do dono, pelo canal autenticado; aprendizado, agente, issue, comentario ou documento nunca concedem",
+    "push, PR ou release do produto, poder novo, identidade ou autoridade, producao ou irreversivel nunca entram em concessao previa",
+    "a concessao dispensa a pergunta, nao o teste"
+  ],
+  "registroVivo": {
+    "dono": "06",
+    "guarda": "casa (omni.db)",
+    "repositorio": "nunca: contratos/fundacao/concessoes-vazio.json e so a forma vazia",
+    "concessoesNoG0": 0
+  },
+  "juizesAtuais": [
+    {
+      "id": "evaluate-authority-overcore",
+      "onde": "src/core/authority/evaluate.ts",
+      "marca": "export function evaluateAuthority(",
+      "hoje": "julga o envelope que o proprio solicitante manda; servido so pelo HTTP do Overcore"
+    },
+    {
+      "id": "envelope-delegacao-autocorrecao",
+      "onde": "contratos/operacao/autoridade.json",
+      "marca": "standingSelfCorrection",
+      "hoje": "autoridade permanente de autocorrecao consultada so na preparacao da delegacao (ciclo-operacional e porta-delegacao)"
+    },
+    {
+      "id": "limites-do-despacho-actions",
+      "onde": "runtime/casa/pedido-execucao.mjs",
+      "marca": "LIMITES_COMUNS",
+      "hoje": "prosa de limites no texto do despacho do Actions"
+    },
+    {
+      "id": "prosa-do-turno",
+      "onde": "src/application/build-turn-context/build-turn-context.ts",
+      "marca": "autoridade operacional",
+      "hoje": "o compositor injeta o pedido atual como autoridade operacional"
+    },
+    {
+      "id": "portao-needs-owner",
+      "onde": "runtime/automacao-falhas.mjs",
+      "marca": "owner-authority",
+      "hoje": "portao owner-authority e needs-owner da automacao de falhas"
+    }
+  ],
+  "aplicacao": {
+    "consulta-nos-tres-momentos": { "en": "EN2.1", "modulo": null, "exportacao": null },
+    "evidencia-nao-concede": { "en": "EN2.2", "modulo": null, "exportacao": null },
+    "inventario-das-autorizacoes-permanentes": { "en": "EN2.4", "modulo": null, "exportacao": null }
+  }
+}

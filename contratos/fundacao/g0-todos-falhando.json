@@ -29,6 +29,24 @@
       "ac": "AC25",
       "erro": "AssertionError",
       "mensagem": "EN4.2/AC25: nenhum consumidor aplica a regra ativacao-falha-parcial; falha parcial com ponteiro mudado não tem quem grave ativação incerta em vez de preparado"
+    },
+    {
+      "arquivo": "testes/fundacao-avaliador.test.mjs",
+      "teste": "envelope montado pelo próprio solicitante não vale como concessão: sem registro, nega",
+      "contrato": "EN0.6",
+      "en": "EN2.1",
+      "ac": "AC13",
+      "erro": "AssertionError",
+      "mensagem": "EN2.1/AC13: o avaliador de hoje (evaluateAuthority) permite a mutação com o teto que o próprio solicitante montou; sem concessão no registro a decisão tem de ser negar"
+    },
+    {
+      "arquivo": "testes/fundacao-avaliador.test.mjs",
+      "teste": "origem indeterminada tem autoridade zero: mutação é negada, leitura continua",
+      "contrato": "EN0.6",
+      "en": "EN2.1",
+      "ac": "AC13",
+      "erro": "AssertionError",
+      "mensagem": "EN2.1/AC13: o avaliador de hoje permite mutação de origem indeterminada; origem indeterminada tem autoridade zero (só leitura)"
     }
   ]
 }

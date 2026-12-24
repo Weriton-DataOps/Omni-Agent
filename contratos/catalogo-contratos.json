@@ -241,6 +241,42 @@
       "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/eval/resultado-personalidade.schema.json", "canonicalSha256": "9c7573687729f284f98485c6aa4723f8315664d71ca29163d83c940259fcf846", "typeMode": "runtime-structural", "typeSource": "runtime/rodada-personalidade.mjs", "bindingSource": null, "parityTest": "testes/rodada-personalidade.test.mjs" }
     },
     {
+      "path": "contratos/fundacao/avaliador.json",
+      "kind": "policy",
+      "owner": "runtime/fundacao/avaliador.mjs",
+      "validation": { "mode": "manual", "decoder": "runtime/fundacao/avaliador.mjs", "schema": null, "parityTest": "testes/fundacao-avaliador.test.mjs" },
+      "privacy": { "classification": "public-contract", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": null
+    },
+    {
+      "path": "contratos/fundacao/avaliador.schema.json",
+      "kind": "schema",
+      "owner": "runtime/fundacao/avaliador.mjs",
+      "validation": { "mode": "json-schema", "decoder": "runtime/fundacao/avaliador.mjs", "schema": "contratos/fundacao/avaliador.schema.json", "parityTest": "testes/fundacao-avaliador.test.mjs" },
+      "privacy": { "classification": "public-contract", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/avaliador.schema.json", "canonicalSha256": "a07f21d71cd70f1328cf1ca31d0273f26639a80de8667e686b300ac7678670b3", "typeMode": "runtime-structural", "typeSource": "runtime/fundacao/avaliador.mjs", "bindingSource": null, "parityTest": "testes/fundacao-avaliador.test.mjs" }
+    },
+    {
+      "path": "contratos/fundacao/concessoes-vazio.json",
+      "kind": "fixture",
+      "owner": "runtime/fundacao/avaliador.mjs",
+      "validation": { "mode": "manual", "decoder": "runtime/fundacao/avaliador.mjs", "schema": null, "parityTest": "testes/fundacao-avaliador.test.mjs" },
+      "privacy": { "classification": "synthetic-fixture", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": null
+    },
+    {
+      "path": "contratos/fundacao/concessoes.schema.json",
+      "kind": "schema",
+      "owner": "runtime/fundacao/avaliador.mjs",
+      "validation": { "mode": "json-schema", "decoder": "runtime/fundacao/avaliador.mjs", "schema": "contratos/fundacao/concessoes.schema.json", "parityTest": "testes/fundacao-avaliador.test.mjs" },
+      "privacy": { "classification": "public-contract", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/concessoes.schema.json", "canonicalSha256": "8269706e594b05bba83e74964f79ab9c0521d397ae9d9143bd9300063389c158", "typeMode": "runtime-structural", "typeSource": "runtime/fundacao/avaliador.mjs", "bindingSource": null, "parityTest": "testes/fundacao-avaliador.test.mjs" }
+    },
+    {
       "path": "contratos/fundacao/envelope.schema.json",
       "kind": "schema",
       "owner": "runtime/fundacao/envelope.mjs",

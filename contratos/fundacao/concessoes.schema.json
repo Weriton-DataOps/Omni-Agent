@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/concessoes.schema.json",
+  "title": "Omni Fundacao Registro de Concessoes V1",
+  "description": "EN0.6 (r34 65, E11, 106.2b). Registro de concessoes: ID, geracao, escopo, maquina, limite, validade e revogacao. So o dono concede, pelo canal autenticado; nunca push, PR ou release do produto, poder novo, identidade ou autoridade, producao ou irreversivel (as classes C, D, E e F nao entram). A concessao dispensa a pergunta, nao o teste: as condicoes sao fixas. O registro vivo mora na casa (dono: 06); nada e concedido por este contrato.",
+  "type": "object",
+  "required": ["schemaVersion", "contract", "concessoes"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "contract": { "const": "omni-fundacao-concessoes-v1" },
+    "concessoes": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": { "$ref": "#/$defs/concessao" }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "^\\S+$" },
+    "maquina": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,252}$" },
+    "canalDoDono": { "enum": ["sessao-pc-do-dono", "canal-autenticado-do-dono"] },
+    "instante": { "type": "string", "format": "date-time" },
+    "concessao": {
+      "type": "object",
+      "required": ["id", "geracao", "estado", "concedidaPor", "concedidaEm", "escopo", "maquina", "outrasMaquinas", "limite", "validade", "condicoes", "revogacao"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "geracao": { "type": "integer", "minimum": 1 },
+        "estado": { "enum": ["proposta", "vigente", "revogada", "vencida"] },
+        "concedidaPor": {
+          "type": "object",
+          "required": ["canal"],
+          "properties": { "canal": { "$ref": "#/$defs/canalDoDono" } },
+          "additionalProperties": false
+        },
+        "concedidaEm": { "$ref": "#/$defs/instante" },
+        "escopo": {
+          "type": "object",
+          "required": ["classes", "alvos"],
+          "properties": {
+            "classes": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 4,
+              "uniqueItems": true,
+              "items": { "enum": ["A", "B1", "B2", "publicacao-documental"] }
+            },
+            "alvos": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 50,
+              "items": {
+                "type": "object",
+                "required": ["recurso", "operacoes", "ambiente"],
+                "properties": {
+                  "recurso": { "$ref": "#/$defs/id" },
+                  "operacoes": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "^\\S+$" }
+                  },
+                  "ambiente": { "enum": ["casa", "trabalho", "teste"] }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "maquina": { "$ref": "#/$defs/maquina" },
+        "outrasMaquinas": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "required": ["maquina", "frescorAte"],
+            "properties": {
+              "maquina": { "$ref": "#/$defs/maquina" },
+              "frescorAte": { "$ref": "#/$defs/instante" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "limite": {
+          "type": "object",
+          "required": ["quantidadePorCiclo", "versoes"],
+          "properties": {
+            "quantidadePorCiclo": { "type": "integer", "minimum": 1 },
+            "versoes": {
+              "type": "array",
+              "maxItems": 20,
+              "items": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^\\S+$" }
+            }
+          },
+          "additionalProperties": false
+        },
+        "validade": {
+          "type": "object",
+          "required": ["de", "ate"],
+          "properties": {
+            "de": { "$ref": "#/$defs/instante" },
+            "ate": { "$ref": "#/$defs/instante" }
+          },
+          "additionalProperties": false
+        },
+        "condicoes": {
+          "const": ["conferencias-previas-da-porta", "avaliador-antes-de-cada-efeito", "relatorio-posterior"]
+        },
+        "revogacao": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["em", "canal", "motivo"],
+              "properties": {
+                "em": { "$ref": "#/$defs/instante" },
+                "canal": { "$ref": "#/$defs/canalDoDono" },
+                "motivo": { "type": "string", "minLength": 1, "maxLength": 300 }
+              },
+              "additionalProperties": false
+            },
+            { "type": "null" }
+          ]
+        }
+      },
+      "if": { "properties": { "estado": { "const": "revogada" } } },
+      "then": { "properties": { "revogacao": { "type": "object" } } },
+      "else": { "properties": { "revogacao": { "type": "null" } } },
+      "additionalProperties": false
+    }
+  }
+}
