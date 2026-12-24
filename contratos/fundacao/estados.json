@@ -1,0 +1,604 @@
+{
+  "schemaVersion": 1,
+  "contract": "omni-fundacao-estados-v1",
+  "descricao": "EN0.5 (r34 106.1, V20, Q22, RI.1 P1-2, revisao 27). Maquina de estados unica: cada estado diz dono, quem grava, quem confere e ate quando vale; transicoes permitidas em tabela; terminal monotonico por ID e geracao; reabertura so explicita, autorizada e com geracao nova; evento tardio e comentario viram anotacao. Mudanca: versao nova do contrato com teste.",
+  "validades": [
+    "ate-proxima-transicao",
+    "ate-mudar-a-base",
+    "ate-resolver-ou-reavaliar",
+    "ate-verificacao",
+    "ate-nova-prova",
+    "ate-readback",
+    "ate-decisao-do-dono",
+    "terminal-na-geracao"
+  ],
+  "estados": {
+    "preparado": {
+      "dono": "10 (106.1)",
+      "gravadoPor": "preparo B1 em ramo ou árvore isolada",
+      "conferidoPor": "portão técnico: teste, regressão e verificação (105)",
+      "validade": "ate-mudar-a-base",
+      "terminal": false
+    },
+    "na-fila": {
+      "dono": "CF e 05",
+      "gravadoPor": "fila canônica, ao registrar a demanda ou o despacho",
+      "conferidoPor": "despachante ao assumir, por compare-and-set na geração",
+      "validade": "ate-proxima-transicao",
+      "terminal": false
+    },
+    "em-execucao": {
+      "dono": "07 (74)",
+      "gravadoPor": "despachante ao assumir ou início com correlação explícita",
+      "conferidoPor": "Omni, pela correlação explícita do início",
+      "validade": "ate-proxima-transicao",
+      "terminal": false
+    },
+    "aguardando": {
+      "dono": "05 (55)",
+      "gravadoPor": "quem bloqueia, com o motivo e o que resolve",
+      "conferidoPor": "Omni na retomada",
+      "validade": "ate-resolver-ou-reavaliar",
+      "terminal": false
+    },
+    "pausada": {
+      "dono": "05 (55)",
+      "gravadoPor": "Omni ou dono, com motivo",
+      "conferidoPor": "Omni na retomada",
+      "validade": "ate-proxima-transicao",
+      "terminal": false
+    },
+    "relatado": {
+      "dono": "07 e 08 (81, degrau 1)",
+      "gravadoPor": "executor, por autorrelato",
+      "conferidoPor": "Omni, por leitura independente do destino (81, degrau 3)",
+      "validade": "ate-verificacao",
+      "terminal": false
+    },
+    "nao-verificado": {
+      "dono": "08 (81)",
+      "gravadoPor": "Omni, quando falta prova ou vence o prazo da verificação",
+      "conferidoPor": "Omni na reconciliação",
+      "validade": "ate-nova-prova",
+      "terminal": false
+    },
+    "verificado": {
+      "dono": "08 (81, degrau 3)",
+      "gravadoPor": "Omni, com leitura de volta comparada ao critério declarado antes",
+      "conferidoPor": "evidência do destino registrada por ID",
+      "validade": "ate-proxima-transicao",
+      "terminal": false
+    },
+    "incerta": {
+      "dono": "05 (55)",
+      "gravadoPor": "Omni, quando a fonte some ou o efeito externo fica sem recibo",
+      "conferidoPor": "leitura de volta no destino antes de repetir",
+      "validade": "ate-readback",
+      "terminal": false
+    },
+    "aplicado": {
+      "dono": "10 (106.1, V20)",
+      "gravadoPor": "porta de ativação, depois do readback por raiz",
+      "conferidoPor": "readback por raiz (V20)",
+      "validade": "ate-mudar-a-base",
+      "terminal": false
+    },
+    "ativacao-incerta": {
+      "dono": "10 (106.1, RI.1 P1-2)",
+      "gravadoPor": "porta de ativação, quando um passo teve efeito e outro falhou",
+      "conferidoPor": "readback da volta já testada",
+      "validade": "ate-readback",
+      "terminal": false
+    },
+    "degradado": {
+      "dono": "10 (106.1)",
+      "gravadoPor": "porta de ativação, quando a volta também falha",
+      "conferidoPor": "dono, pela fila de decisões (AO.5)",
+      "validade": "ate-decisao-do-dono",
+      "terminal": false
+    },
+    "publicado": {
+      "dono": "10 (106.1, classe C)",
+      "gravadoPor": "pipeline de publicação com autorização do dono",
+      "conferidoPor": "leitura no remoto (destino)",
+      "validade": "ate-proxima-transicao",
+      "terminal": false
+    },
+    "concluida": {
+      "dono": "05 e 08 (83)",
+      "gravadoPor": "Omni, depois de verificado ou aplicado",
+      "conferidoPor": "evidência registrada da verificação",
+      "validade": "terminal-na-geracao",
+      "terminal": true
+    },
+    "cancelada": {
+      "dono": "05 (55)",
+      "gravadoPor": "decisão com motivo; nunca por silêncio, idade ou poda",
+      "conferidoPor": "registro da decisão",
+      "validade": "terminal-na-geracao",
+      "terminal": true
+    },
+    "falhou": {
+      "dono": "08 (81)",
+      "gravadoPor": "Omni, quando prova independente contradiz o efeito",
+      "conferidoPor": "evidência contraditória registrada",
+      "validade": "terminal-na-geracao",
+      "terminal": true
+    }
+  },
+  "terminais": [
+    "concluida",
+    "cancelada",
+    "falhou"
+  ],
+  "gatilhos": [
+    "despacho",
+    "assumir",
+    "relato",
+    "verificacao",
+    "falta-de-prova",
+    "contradicao",
+    "bloqueio",
+    "resolucao",
+    "resposta",
+    "pausa",
+    "retomada",
+    "encerramento",
+    "cancelamento",
+    "revogacao",
+    "fonte-indisponivel",
+    "readback",
+    "readback-sem-efeito",
+    "ativacao",
+    "falha-sem-efeito",
+    "falha-parcial",
+    "volta",
+    "volta-falhou",
+    "publicacao",
+    "desfazer",
+    "reabertura",
+    "comentario",
+    "evento-tardio"
+  ],
+  "origens": [
+    "dono-tela",
+    "dono-sessao",
+    "dono-canal-autenticado",
+    "reenvio-tela",
+    "portao",
+    "omni",
+    "executor",
+    "ponte",
+    "comentario-de-agente",
+    "rotina",
+    "indeterminada"
+  ],
+  "soAnotacao": [
+    "comentario",
+    "evento-tardio"
+  ],
+  "origensPorGatilho": {
+    "reabertura": [
+      "dono-tela",
+      "reenvio-tela",
+      "portao"
+    ],
+    "publicacao": [
+      "dono-tela",
+      "dono-sessao",
+      "dono-canal-autenticado"
+    ],
+    "verificacao": [
+      "omni"
+    ],
+    "contradicao": [
+      "omni"
+    ],
+    "readback": [
+      "omni"
+    ],
+    "readback-sem-efeito": [
+      "omni"
+    ],
+    "encerramento": [
+      "omni",
+      "dono-tela",
+      "dono-sessao"
+    ],
+    "ativacao": [
+      "omni",
+      "rotina"
+    ],
+    "revogacao": [
+      "dono-tela",
+      "dono-sessao",
+      "dono-canal-autenticado",
+      "omni"
+    ],
+    "cancelamento": [
+      "dono-tela",
+      "dono-sessao",
+      "dono-canal-autenticado",
+      "omni",
+      "ponte"
+    ],
+    "desfazer": [
+      "omni",
+      "dono-tela",
+      "dono-sessao"
+    ],
+    "resposta": [
+      "dono-tela",
+      "dono-sessao",
+      "dono-canal-autenticado",
+      "ponte",
+      "comentario-de-agente"
+    ]
+  },
+  "exigencias": {
+    "verificacao": {
+      "evidencia": true
+    },
+    "contradicao": {
+      "evidencia": true
+    },
+    "readback": {
+      "evidencia": true
+    },
+    "readback-sem-efeito": {
+      "evidencia": true
+    },
+    "volta": {
+      "evidencia": true
+    },
+    "desfazer": {
+      "evidencia": true
+    },
+    "bloqueio": {
+      "motivo": true
+    },
+    "cancelamento": {
+      "motivo": true
+    },
+    "falta-de-prova": {
+      "motivo": true
+    },
+    "fonte-indisponivel": {
+      "motivo": true
+    },
+    "volta-falhou": {
+      "motivo": true
+    },
+    "revogacao": {
+      "motivo": true
+    },
+    "falha-sem-efeito": {
+      "motivo": true,
+      "efeitos": "nenhum"
+    },
+    "falha-parcial": {
+      "motivo": true,
+      "efeitos": "algum"
+    },
+    "ativacao": {
+      "autorizacao": true
+    },
+    "publicacao": {
+      "autorizacao": true
+    },
+    "reabertura": {
+      "autorizacao": true
+    }
+  },
+  "transicoes": [
+    {
+      "de": "preparado",
+      "para": "na-fila",
+      "gatilho": "despacho"
+    },
+    {
+      "de": "preparado",
+      "para": "em-execucao",
+      "gatilho": "ativacao"
+    },
+    {
+      "de": "preparado",
+      "para": "cancelada",
+      "gatilho": "cancelamento"
+    },
+    {
+      "de": "na-fila",
+      "para": "em-execucao",
+      "gatilho": "assumir"
+    },
+    {
+      "de": "na-fila",
+      "para": "preparado",
+      "gatilho": "revogacao"
+    },
+    {
+      "de": "na-fila",
+      "para": "cancelada",
+      "gatilho": "cancelamento"
+    },
+    {
+      "de": "em-execucao",
+      "para": "relatado",
+      "gatilho": "relato"
+    },
+    {
+      "de": "em-execucao",
+      "para": "verificado",
+      "gatilho": "verificacao"
+    },
+    {
+      "de": "em-execucao",
+      "para": "aguardando",
+      "gatilho": "bloqueio"
+    },
+    {
+      "de": "em-execucao",
+      "para": "pausada",
+      "gatilho": "pausa"
+    },
+    {
+      "de": "em-execucao",
+      "para": "incerta",
+      "gatilho": "fonte-indisponivel"
+    },
+    {
+      "de": "em-execucao",
+      "para": "incerta",
+      "gatilho": "revogacao"
+    },
+    {
+      "de": "em-execucao",
+      "para": "cancelada",
+      "gatilho": "cancelamento"
+    },
+    {
+      "de": "em-execucao",
+      "para": "aplicado",
+      "gatilho": "readback"
+    },
+    {
+      "de": "em-execucao",
+      "para": "preparado",
+      "gatilho": "falha-sem-efeito"
+    },
+    {
+      "de": "em-execucao",
+      "para": "ativacao-incerta",
+      "gatilho": "falha-parcial"
+    },
+    {
+      "de": "pausada",
+      "para": "em-execucao",
+      "gatilho": "retomada"
+    },
+    {
+      "de": "pausada",
+      "para": "cancelada",
+      "gatilho": "cancelamento"
+    },
+    {
+      "de": "aguardando",
+      "para": "na-fila",
+      "gatilho": "resposta"
+    },
+    {
+      "de": "aguardando",
+      "para": "em-execucao",
+      "gatilho": "resolucao"
+    },
+    {
+      "de": "aguardando",
+      "para": "cancelada",
+      "gatilho": "cancelamento"
+    },
+    {
+      "de": "relatado",
+      "para": "verificado",
+      "gatilho": "verificacao"
+    },
+    {
+      "de": "relatado",
+      "para": "nao-verificado",
+      "gatilho": "falta-de-prova"
+    },
+    {
+      "de": "relatado",
+      "para": "falhou",
+      "gatilho": "contradicao"
+    },
+    {
+      "de": "relatado",
+      "para": "em-execucao",
+      "gatilho": "retomada"
+    },
+    {
+      "de": "nao-verificado",
+      "para": "verificado",
+      "gatilho": "verificacao"
+    },
+    {
+      "de": "nao-verificado",
+      "para": "falhou",
+      "gatilho": "contradicao"
+    },
+    {
+      "de": "incerta",
+      "para": "verificado",
+      "gatilho": "readback"
+    },
+    {
+      "de": "incerta",
+      "para": "falhou",
+      "gatilho": "contradicao"
+    },
+    {
+      "de": "incerta",
+      "para": "na-fila",
+      "gatilho": "readback-sem-efeito"
+    },
+    {
+      "de": "verificado",
+      "para": "concluida",
+      "gatilho": "encerramento"
+    },
+    {
+      "de": "aplicado",
+      "para": "publicado",
+      "gatilho": "publicacao"
+    },
+    {
+      "de": "aplicado",
+      "para": "preparado",
+      "gatilho": "desfazer"
+    },
+    {
+      "de": "aplicado",
+      "para": "concluida",
+      "gatilho": "encerramento"
+    },
+    {
+      "de": "ativacao-incerta",
+      "para": "preparado",
+      "gatilho": "volta"
+    },
+    {
+      "de": "ativacao-incerta",
+      "para": "degradado",
+      "gatilho": "volta-falhou"
+    },
+    {
+      "de": "degradado",
+      "para": "aguardando",
+      "gatilho": "bloqueio"
+    },
+    {
+      "de": "publicado",
+      "para": "concluida",
+      "gatilho": "encerramento"
+    }
+  ],
+  "reabertura": {
+    "gatilho": "reabertura",
+    "de": "terminal",
+    "para": "na-fila",
+    "geracao": "corrente+1"
+  },
+  "perfis": {
+    "missao": [
+      "na-fila",
+      "em-execucao",
+      "aguardando",
+      "pausada",
+      "incerta",
+      "verificado",
+      "concluida",
+      "cancelada"
+    ],
+    "execucao-actions": [
+      "na-fila",
+      "em-execucao",
+      "aguardando",
+      "relatado",
+      "nao-verificado",
+      "verificado",
+      "incerta",
+      "concluida",
+      "cancelada",
+      "falhou"
+    ],
+    "delegacao": [
+      "na-fila",
+      "em-execucao",
+      "aguardando",
+      "relatado",
+      "nao-verificado",
+      "verificado",
+      "incerta",
+      "concluida",
+      "cancelada",
+      "falhou"
+    ],
+    "job": [
+      "na-fila",
+      "em-execucao",
+      "aguardando",
+      "relatado",
+      "nao-verificado",
+      "verificado",
+      "incerta",
+      "concluida",
+      "cancelada",
+      "falhou"
+    ],
+    "item-evolucao": [
+      "preparado",
+      "na-fila",
+      "em-execucao",
+      "aguardando",
+      "aplicado",
+      "ativacao-incerta",
+      "degradado",
+      "publicado",
+      "concluida",
+      "cancelada",
+      "falhou"
+    ]
+  },
+  "legado": {
+    "actions": {
+      "na fila": "na-fila",
+      "enviada": "em-execucao",
+      "andando": "em-execucao",
+      "bloqueada": "aguardando",
+      "sem sessão": "incerta",
+      "concluida": "concluida",
+      "falhou": "falhou"
+    },
+    "delegacao": {
+      "prepared": "na-fila",
+      "visible": "na-fila",
+      "running": "em-execucao",
+      "reported": "relatado",
+      "verified": "verificado",
+      "closed": "concluida",
+      "blocked": "aguardando",
+      "failed": "falhou",
+      "cancelled": "cancelada",
+      "archived": "nao-verificado"
+    },
+    "missao": {
+      "open": "em-execucao",
+      "in-progress": "em-execucao",
+      "blocked": "aguardando",
+      "completed": "concluida",
+      "cancelled": "cancelada"
+    }
+  },
+  "aplicacao": {
+    "terminal-nao-regride-actions": {
+      "en": "EN1.3",
+      "modulo": null,
+      "exportacao": null
+    },
+    "retorno-delegado-por-geracao": {
+      "en": "EN3.1",
+      "modulo": null,
+      "exportacao": null
+    },
+    "ativacao-falha-parcial": {
+      "en": "EN4.2",
+      "modulo": null,
+      "exportacao": null
+    },
+    "missao-geracao-e-lease": {
+      "en": "EN5.5",
+      "modulo": null,
+      "exportacao": null
+    }
+  }
+}

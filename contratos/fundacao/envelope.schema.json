@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/envelope.schema.json",
+  "title": "Omni Fundacao Envelope V1",
+  "description": "EN0.4 (r34 RI.2 I1/I4/I5, P1-12, 26.1, 55). Envelope de evento com maquina, esquema, produtor e versao, e referencias opacas; identidade com geracao de missao, concessao, despacho e job. A geracao so entra numa referencia quando o evento nativo a trouxer. Mudanca de contrato e versao nova, nunca edicao silenciosa.",
+  "$ref": "#/$defs/envelope",
+  "$defs": {
+    "idOpaco": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "pattern": "^\\S+$"
+    },
+    "idOpacoOuNulo": {
+      "oneOf": [
+        { "$ref": "#/$defs/idOpaco" },
+        { "type": "null" }
+      ]
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "geracao": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "identidadeGerada": {
+      "type": "object",
+      "required": ["tipo", "id", "geracao"],
+      "properties": {
+        "tipo": { "enum": ["missao", "concessao", "despacho", "job"] },
+        "id": { "$ref": "#/$defs/idOpaco" },
+        "geracao": { "$ref": "#/$defs/geracao" }
+      },
+      "additionalProperties": false
+    },
+    "referencia": {
+      "type": "object",
+      "required": ["tipo", "valor"],
+      "properties": {
+        "tipo": {
+          "enum": [
+            "actions-execucao",
+            "actions-comentario",
+            "whatsapp-mensagem",
+            "tool-use",
+            "delegacao",
+            "missao",
+            "despacho",
+            "job",
+            "concessao"
+          ]
+        },
+        "valor": { "$ref": "#/$defs/idOpaco" },
+        "geracao": { "$ref": "#/$defs/geracao" }
+      },
+      "additionalProperties": false
+    },
+    "produtor": {
+      "type": "object",
+      "required": ["componente", "versao", "raiz"],
+      "properties": {
+        "componente": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "^\\S+$" },
+        "versao": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+        },
+        "raiz": { "$ref": "#/$defs/sha256" }
+      },
+      "additionalProperties": false
+    },
+    "autor": {
+      "type": "object",
+      "required": ["tipo", "fronteira"],
+      "properties": {
+        "tipo": { "enum": ["dono", "agente", "automacao", "terceiro", "desconhecido"] },
+        "fronteira": {
+          "oneOf": [
+            { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "^\\S+$" },
+            { "type": "null" }
+          ]
+        }
+      },
+      "if": { "properties": { "tipo": { "const": "dono" } } },
+      "then": { "properties": { "fronteira": { "type": "string" } } },
+      "additionalProperties": false
+    },
+    "envelope": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "contract",
+        "id",
+        "canal",
+        "tipo",
+        "maquina",
+        "sessao",
+        "projeto",
+        "produtor",
+        "refs",
+        "registradoEm"
+      ],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "contract": { "const": "omni-fundacao-envelope-v1" },
+        "id": { "$ref": "#/$defs/idOpaco" },
+        "canal": { "enum": ["claude-code", "whatsapp", "actions", "varredura", "ilha"] },
+        "tipo": { "enum": ["fala", "ferramenta", "parada", "delegacao", "sistema"] },
+        "maquina": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,252}$" },
+        "sessao": { "$ref": "#/$defs/idOpacoOuNulo" },
+        "projeto": { "$ref": "#/$defs/idOpacoOuNulo" },
+        "produtor": { "$ref": "#/$defs/produtor" },
+        "refs": {
+          "type": "array",
+          "maxItems": 20,
+          "items": { "$ref": "#/$defs/referencia" }
+        },
+        "registradoEm": { "type": "string", "format": "date-time" },
+        "autor": { "$ref": "#/$defs/autor" },
+        "digital": { "$ref": "#/$defs/sha256" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

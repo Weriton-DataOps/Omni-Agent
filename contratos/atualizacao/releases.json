@@ -606,6 +606,13 @@
         "Janela do Actions: faixa fixa da ponte em toda aba, com o freio da hora (X/10, so o automatico), quantas conversas estao seguradas, as que esperam vaga para pedir o ok e o botao liberar sempre no lugar, apagado quando nada espera o ok dele.",
         "Os numeros da faixa saem da regua da propria ponte (retratoDoFreio roda o plano sobre o retrato gravado no banco): segurada na faixa e segurada na ponte. A conta do freio virou uma funcao so, usada pelo plano e pela faixa."
       ]
+    },
+    {
+      "version": "0.43.0",
+      "changes": [
+        "Fundacao do G0 (plano r34, EN0.4 a EN0.8): contratos de envelope e geracao, maquina de estados unica com terminal invariante, interface do avaliador com registro de concessoes vazio, registro por turno e manifesto de compatibilidade das operacoes dos hooks e do servir.",
+        "Contratos inertes: nenhum hook, servir ou rotina importa runtime/fundacao; oito testes todo registram, pela assercao, o que cada entrega seguinte tem de ligar."
+      ]
     }
   ]
 }

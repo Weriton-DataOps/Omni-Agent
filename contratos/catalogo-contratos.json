@@ -241,6 +241,114 @@
       "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/eval/resultado-personalidade.schema.json", "canonicalSha256": "9c7573687729f284f98485c6aa4723f8315664d71ca29163d83c940259fcf846", "typeMode": "runtime-structural", "typeSource": "runtime/rodada-personalidade.mjs", "bindingSource": null, "parityTest": "testes/rodada-personalidade.test.mjs" }
     },
     {
+      "path": "contratos/fundacao/avaliador.json",
+      "kind": "policy",
+      "owner": "runtime/fundacao/avaliador.mjs",
+      "validation": { "mode": "manual", "decoder": "runtime/fundacao/avaliador.mjs", "schema": null, "parityTest": "testes/fundacao-avaliador.test.mjs" },
+      "privacy": { "classification": "public-contract", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": null
+    },
+    {
+      "path": "contratos/fundacao/avaliador.schema.json",
+      "kind": "schema",
+      "owner": "runtime/fundacao/avaliador.mjs",
+      "validation": { "mode": "json-schema", "decoder": "runtime/fundacao/avaliador.mjs", "schema": "contratos/fundacao/avaliador.schema.json", "parityTest": "testes/fundacao-avaliador.test.mjs" },
+      "privacy": { "classification": "public-contract", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/avaliador.schema.json", "canonicalSha256": "a07f21d71cd70f1328cf1ca31d0273f26639a80de8667e686b300ac7678670b3", "typeMode": "runtime-structural", "typeSource": "runtime/fundacao/avaliador.mjs", "bindingSource": null, "parityTest": "testes/fundacao-avaliador.test.mjs" }
+    },
+    {
+      "path": "contratos/fundacao/compatibilidade.json",
+      "kind": "policy",
+      "owner": "runtime/fundacao/compatibilidade.mjs",
+      "validation": { "mode": "manual", "decoder": "runtime/fundacao/compatibilidade.mjs", "schema": null, "parityTest": "testes/fundacao-compatibilidade.test.mjs" },
+      "privacy": { "classification": "public-contract", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": null
+    },
+    {
+      "path": "contratos/fundacao/compatibilidade.schema.json",
+      "kind": "schema",
+      "owner": "runtime/fundacao/compatibilidade.mjs",
+      "validation": { "mode": "json-schema", "decoder": "runtime/fundacao/compatibilidade.mjs", "schema": "contratos/fundacao/compatibilidade.schema.json", "parityTest": "testes/fundacao-compatibilidade.test.mjs" },
+      "privacy": { "classification": "public-contract", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/compatibilidade.schema.json", "canonicalSha256": "4112e27c491b1f215c19e12b000945ed2536f77c9e4afa89393cffc41018ceb6", "typeMode": "runtime-structural", "typeSource": "runtime/fundacao/compatibilidade.mjs", "bindingSource": null, "parityTest": "testes/fundacao-compatibilidade.test.mjs" }
+    },
+    {
+      "path": "contratos/fundacao/concessoes-vazio.json",
+      "kind": "fixture",
+      "owner": "runtime/fundacao/avaliador.mjs",
+      "validation": { "mode": "manual", "decoder": "runtime/fundacao/avaliador.mjs", "schema": null, "parityTest": "testes/fundacao-avaliador.test.mjs" },
+      "privacy": { "classification": "synthetic-fixture", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": null
+    },
+    {
+      "path": "contratos/fundacao/concessoes.schema.json",
+      "kind": "schema",
+      "owner": "runtime/fundacao/avaliador.mjs",
+      "validation": { "mode": "json-schema", "decoder": "runtime/fundacao/avaliador.mjs", "schema": "contratos/fundacao/concessoes.schema.json", "parityTest": "testes/fundacao-avaliador.test.mjs" },
+      "privacy": { "classification": "public-contract", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/concessoes.schema.json", "canonicalSha256": "8269706e594b05bba83e74964f79ab9c0521d397ae9d9143bd9300063389c158", "typeMode": "runtime-structural", "typeSource": "runtime/fundacao/avaliador.mjs", "bindingSource": null, "parityTest": "testes/fundacao-avaliador.test.mjs" }
+    },
+    {
+      "path": "contratos/fundacao/envelope.schema.json",
+      "kind": "schema",
+      "owner": "runtime/fundacao/envelope.mjs",
+      "validation": { "mode": "json-schema", "decoder": "runtime/fundacao/envelope.mjs", "schema": "contratos/fundacao/envelope.schema.json", "parityTest": "testes/fundacao-envelope.test.mjs" },
+      "privacy": { "classification": "public-contract", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/envelope.schema.json", "canonicalSha256": "49765e7617e40c0d4e0e6c649a2e7b50cc1a98eaa2cf99565548bed98fc3903c", "typeMode": "runtime-structural", "typeSource": "runtime/fundacao/envelope.mjs", "bindingSource": null, "parityTest": "testes/fundacao-envelope.test.mjs" }
+    },
+    {
+      "path": "contratos/fundacao/estados.json",
+      "kind": "policy",
+      "owner": "runtime/fundacao/estados.mjs",
+      "validation": { "mode": "manual", "decoder": "runtime/fundacao/estados.mjs", "schema": null, "parityTest": "testes/fundacao-estados.test.mjs" },
+      "privacy": { "classification": "public-contract", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": null
+    },
+    {
+      "path": "contratos/fundacao/g0-todos-falhando.json",
+      "kind": "fixture",
+      "owner": "testes/fundacao-todos.test.mjs",
+      "validation": { "mode": "manual", "decoder": "testes/fundacao-todos.test.mjs", "schema": null, "parityTest": "testes/fundacao-todos.test.mjs" },
+      "privacy": { "classification": "synthetic-fixture", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": null
+    },
+    {
+      "path": "contratos/fundacao/registro-turno.json",
+      "kind": "policy",
+      "owner": "runtime/fundacao/registro-turno.mjs",
+      "validation": { "mode": "manual", "decoder": "runtime/fundacao/registro-turno.mjs", "schema": null, "parityTest": "testes/fundacao-registro-turno.test.mjs" },
+      "privacy": { "classification": "public-contract", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": null
+    },
+    {
+      "path": "contratos/fundacao/registro-turno.schema.json",
+      "kind": "schema",
+      "owner": "runtime/fundacao/registro-turno.mjs",
+      "validation": { "mode": "json-schema", "decoder": "runtime/fundacao/registro-turno.mjs", "schema": "contratos/fundacao/registro-turno.schema.json", "parityTest": "testes/fundacao-registro-turno.test.mjs" },
+      "privacy": { "classification": "public-contract", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/registro-turno.schema.json", "canonicalSha256": "0e0b79a31bd3829d9ae7dc0b3be5974c77c41327328fb4592d19af9ba0990665", "typeMode": "runtime-structural", "typeSource": "runtime/fundacao/registro-turno.mjs", "bindingSource": null, "parityTest": "testes/fundacao-registro-turno.test.mjs" }
+    },
+    {
+      "path": "contratos/fundacao/transicao.schema.json",
+      "kind": "schema",
+      "owner": "runtime/fundacao/estados.mjs",
+      "validation": { "mode": "json-schema", "decoder": "runtime/fundacao/estados.mjs", "schema": "contratos/fundacao/transicao.schema.json", "parityTest": "testes/fundacao-estados.test.mjs" },
+      "privacy": { "classification": "public-contract", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/transicao.schema.json", "canonicalSha256": "a8bb4678e284b39c3a33bcbf10eb777a5388a6d7ea3ac2f82f897aa86534827c", "typeMode": "runtime-structural", "typeSource": "runtime/fundacao/estados.mjs", "bindingSource": null, "parityTest": "testes/fundacao-estados.test.mjs" }
+    },
+    {
       "path": "contratos/integracao/delegacao.schema.json",
       "kind": "schema",
       "owner": "runtime/porta-delegacao.mjs",

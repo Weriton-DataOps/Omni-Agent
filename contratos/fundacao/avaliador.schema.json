@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/avaliador.schema.json",
+  "title": "Omni Fundacao Avaliador V1",
+  "description": "EN0.6 (r34 P0-1, 65, E11, 106.2b). Interface unica do avaliador de autoridade: consulta (efeito, alvo, origem, geracao) e decisao. Origem indeterminada tem autoridade zero (so leitura pode ser permitida); o envelope montado pelo proprio solicitante nunca e concessao; so o registro concede. O avaliador e um so e e consultado no despacho, imediatamente antes de cada efeito e no recibo (EN2.1).",
+  "oneOf": [
+    { "$ref": "#/$defs/consulta" },
+    { "$ref": "#/$defs/decisao" }
+  ],
+  "$defs": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "^\\S+$" },
+    "maquina": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,252}$" },
+    "referenciaConcessao": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["id", "geracao"],
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "geracao": { "type": "integer", "minimum": 1 }
+          },
+          "additionalProperties": false
+        },
+        { "type": "null" }
+      ]
+    },
+    "consulta": {
+      "type": "object",
+      "required": ["schemaVersion", "contract", "consultaId", "momento", "efeito", "alvo", "origem", "geracao", "concessaoCitada"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "contract": { "const": "omni-fundacao-avaliador-v1" },
+        "consultaId": { "$ref": "#/$defs/id" },
+        "momento": { "enum": ["despacho", "antes-do-efeito", "recibo"] },
+        "efeito": {
+          "type": "object",
+          "required": ["classe", "operacao", "fronteiras"],
+          "properties": {
+            "classe": { "enum": ["leitura", "A", "B1", "B2", "C", "D", "E", "F"] },
+            "operacao": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "^\\S+$" },
+            "fronteiras": {
+              "type": "array",
+              "maxItems": 6,
+              "uniqueItems": true,
+              "items": { "enum": ["destructive", "irreversible", "financial", "privilege-expansion", "external-publication", "secret-access"] }
+            }
+          },
+          "additionalProperties": false
+        },
+        "alvo": {
+          "type": "object",
+          "required": ["recurso", "ambiente", "maquina"],
+          "properties": {
+            "recurso": { "$ref": "#/$defs/id" },
+            "ambiente": { "enum": ["casa", "trabalho", "teste"] },
+            "maquina": { "$ref": "#/$defs/maquina" }
+          },
+          "additionalProperties": false
+        },
+        "origem": {
+          "type": "object",
+          "required": ["modo", "canal", "verificada"],
+          "properties": {
+            "modo": { "enum": ["direto", "delegado", "rotina", "indeterminada"] },
+            "canal": { "enum": ["sessao-pc-do-dono", "canal-autenticado-do-dono", "tela", "actions", "whatsapp", "hook", "agendador", "desconhecido"] },
+            "verificada": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        },
+        "geracao": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["tipo", "id", "geracao"],
+              "properties": {
+                "tipo": { "enum": ["missao", "concessao", "despacho", "job"] },
+                "id": { "$ref": "#/$defs/id" },
+                "geracao": { "type": "integer", "minimum": 1 }
+              },
+              "additionalProperties": false
+            },
+            { "type": "null" }
+          ]
+        },
+        "concessaoCitada": { "$ref": "#/$defs/referenciaConcessao" }
+      },
+      "additionalProperties": false
+    },
+    "decisao": {
+      "type": "object",
+      "required": ["schemaVersion", "contract", "consultaId", "resultado", "motivo", "concessao", "avaliadoEm", "validaAte"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "contract": { "const": "omni-fundacao-avaliador-v1" },
+        "consultaId": { "$ref": "#/$defs/id" },
+        "resultado": { "enum": ["permitir", "negar"] },
+        "motivo": {
+          "enum": [
+            "concessao-vigente", "dono-direto-verificado", "leitura-sem-efeito",
+            "sem-concessao-registrada", "origem-indeterminada", "concessao-vencida", "concessao-revogada",
+            "fora-do-escopo", "limite-esgotado", "fronteira-exige-dono", "frescor-vencido"
+          ]
+        },
+        "concessao": { "$ref": "#/$defs/referenciaConcessao" },
+        "avaliadoEm": { "type": "string", "format": "date-time" },
+        "validaAte": {
+          "oneOf": [
+            { "type": "string", "format": "date-time" },
+            { "type": "null" }
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

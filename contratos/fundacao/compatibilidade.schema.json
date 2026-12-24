@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/compatibilidade.schema.json",
+  "title": "Omni Fundacao Manifesto de Compatibilidade V1",
+  "description": "EN0.8 (r34 AC05, RI P1-1, D6, V21, Q17). Manifesto de uma raiz: raiz (versao e sha), esquema (versao de migracao de cada banco da casa), politica unica para estado mais novo que o codigo, modelo (informativo, comparado por igualdade) e a classe de cada operacao dos hooks e do servir. Operacao sem classe cai em incompativel.",
+  "type": "object",
+  "required": ["schemaVersion", "contract", "raiz", "esquema", "politica", "modelo", "operacoes"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "contract": { "const": "omni-fundacao-compatibilidade-v1" },
+    "raiz": {
+      "type": "object",
+      "required": ["versao", "sha"],
+      "properties": {
+        "versao": { "type": "string", "maxLength": 64, "pattern": "^(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$" },
+        "sha": {
+          "oneOf": [
+            { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+            { "type": "null" }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "esquema": {
+      "type": "object",
+      "required": ["bancos"],
+      "properties": {
+        "bancos": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,40}$" },
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "additionalProperties": false
+    },
+    "politica": {
+      "type": "object",
+      "required": ["estadoMaisNovoQueOCodigo", "aviso", "reinicio", "conferencia", "operacaoSemClasse", "modelo"],
+      "properties": {
+        "estadoMaisNovoQueOCodigo": { "const": "ler-degradado-sem-gravar" },
+        "aviso": { "const": "uma-vez-por-sessao" },
+        "reinicio": { "const": "nunca-automatico" },
+        "conferencia": { "const": ["inicio-da-operacao", "dentro-da-trava-antes-do-efeito"] },
+        "operacaoSemClasse": { "const": "incompativel" },
+        "modelo": { "const": "informativo" }
+      },
+      "additionalProperties": false
+    },
+    "modelo": {
+      "oneOf": [
+        { "type": "string", "minLength": 1, "maxLength": 200 },
+        { "type": "null" }
+      ]
+    },
+    "operacoes": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z0-9]+(?:[.-][a-z0-9]+)*$" },
+      "additionalProperties": { "enum": ["segura", "incompativel", "exige-reinicio"] }
+    }
+  },
+  "additionalProperties": false
+}

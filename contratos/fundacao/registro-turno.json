@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "contract": "omni-fundacao-registro-turno-politica-v1",
+  "descricao": "EN0.7 (r34 RI.1 P1-11, C30 do 03, 46 do 04, A8 do 09, V12). Um registro so por turno, um produtor e uma guarda. O 03, o 04 e o 09 deixam de se apresentar como donos: o 09 nao mantem registro proprio.",
+  "esquema": "contratos/fundacao/registro-turno.schema.json",
+  "produtor": "compositor (01)",
+  "guarda": "omni.db (04)",
+  "consumidores": ["08", "09"],
+  "modo": "so-acrescimo",
+  "conteudo": "nenhum: so IDs, versoes, natureza, motivo e o hash do contexto composto",
+  "separacaoC30": {
+    "contexto-entregue": "o que o compositor pos no turno",
+    "evidencia-recuperavel": "o que o turno pode recuperar por ID",
+    "recordacao-da-resposta": "o que so o historico do host lembra; nunca registrado como uma das duas"
+  },
+  "migracaoNoG0": "nenhuma: so contrato e validador",
+  "aplicacao": {
+    "compositor-grava-registro": { "en": "EN5.1", "saida": "registroDoTurno", "modulo": null, "exportacao": null }
+  }
+}
