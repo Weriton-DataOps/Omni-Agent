@@ -7,7 +7,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
+import { ESTADOS } from '../runtime/actions/execucoes.mjs'
 import { ESCOPOS, criarActions, tabelaDeRotas } from '../runtime/actions/rotas.mjs'
+import {
+  TERMINAIS_DO_ACTIONS, assentarAtualizacoes, atualizacoesPendentes, mesmoDestino, situacaoDaAtualizacao
+} from '../runtime/actions/vinculo-atualizacao.mjs'
+import { TERMINAIS, estadoCanonico } from '../runtime/fundacao/estados.mjs'
 
 const AGORA = Date.parse('2026-12-22T10:00:00-03:00')
 const PONTO = '# Ideia\n\n**Status:** aberto\n**Aberto em:** 01/11/2026\n**Estágio:** em teste\n**Pra você:** olhar\n\n## Histórico\n\n- 01/11/2026 — aberto\n'
@@ -122,14 +127,20 @@ test('EN1.3 #15: comentário numa execução em voo vira atualização da mesma 
   assert.deepEqual(pendentes(), [id], 'o relato da sessão não apagou a atualização pendente')
   const indice = ex.eventos.findIndex((e) => e.atualizacao)
 
-  // o carteiro entrega e carimba; o estado não se mexe, e a caixa esvazia
-  const marcada = actions.atender('POST', `/v1/actions/execucoes/${id}/atualizacao-entregue`, { evento: indice, sessao: 'omni-1' }, 'visita')
+  // o carteiro reserva, entrega e carimba com o vínculo que leu; o estado não se mexe, e a caixa esvazia
+  assert.deepEqual(ex.eventos[indice].vinculo, { nome: 'omni-1' }, 'prometida à sessão que está no trabalho')
+  const vinculo = { evento: indice, geracao: 1, destino: { nome: 'omni-1' }, sessao: 'omni-1' }
+  assert.equal(actions.atender('POST', `/v1/actions/execucoes/${id}/atualizacao-entregue`, vinculo, 'visita').status, 409, 'carimbo só sobre reserva')
+  assert.equal(actions.atender('POST', `/v1/actions/execucoes/${id}/atualizacao-tentada`, vinculo, 'visita').status, 200)
+  assert.deepEqual(pendentes(), [], 'reservada sai da caixa')
+  const marcada = actions.atender('POST', `/v1/actions/execucoes/${id}/atualizacao-entregue`, vinculo, 'visita')
   assert.equal(marcada.status, 200, JSON.stringify(marcada.corpo))
   assert.equal(marcada.corpo.dados.estado, 'bloqueada')
   assert.equal(ler().eventos[indice].entregueA, 'omni-1')
   assert.deepEqual(pendentes(), [])
-  assert.equal(actions.atender('POST', `/v1/actions/execucoes/${id}/atualizacao-entregue`, { evento: indice, sessao: 'omni-1' }, 'visita').status, 409, 'carimbo é uma vez só')
-  assert.equal(actions.atender('POST', `/v1/actions/execucoes/${id}/atualizacao-entregue`, { evento: indice, sessao: 'omni-1' }, 'ponte').status, 403)
+  assert.equal(actions.atender('POST', `/v1/actions/execucoes/${id}/atualizacao-entregue`, vinculo, 'visita').status, 409, 'carimbo é uma vez só')
+  assert.equal(actions.atender('POST', `/v1/actions/execucoes/${id}/atualizacao-entregue`, vinculo, 'ponte').status, 403)
+  assert.equal(actions.atender('POST', `/v1/actions/execucoes/${id}/atualizacao-tentada`, vinculo, 'ponte').status, 403)
 })
 
 test('EN1.3 P0-2: "Trama · obrigado, ok" numa concluída é anotação; o estado não muda e nada vai à fila', (t) => {
@@ -196,4 +207,147 @@ test('EN1.3 Q22: reabrir só pela tela, com a geração seguinte; comentário e 
   assert.equal(ex.geracao, 3)
   assert.equal(ex.eventos.at(-1).reabertura, true)
   assert.equal(ex.eventos.at(-1).resposta, 'refaz com o número novo')
+})
+
+// ── EN1.3, revisão do PR #39: a atualização em voo vale para a geração e o destino em que nasceu ──────────
+const S1 = { nome: 'omni-1', sessionId: 's-1' }
+const S2 = { nome: 'omni-2', sessionId: 's-2' }
+function comAtualizacao(t) {
+  const base = execucaoDaPonte(t)
+  const { actions, id, ler, passar } = base
+  const visita = (rota, corpo) => actions.atender('POST', `/v1/actions/execucoes/${id}/${rota}`, corpo, 'visita')
+  assert.equal(visita('assumir', { sessao: 'omni-1' }).status, 200)
+  assert.equal(visita('estado', { estado: 'enviada', nota: 'entregue a omni-1', destino: S1 }).status, 200)
+  passar(1000)
+  assert.equal(actions.atender('POST', `/v1/actions/execucoes/${id}/responder`, { texto: 'Trama · use o número novo', geracao: 1 }, 'ponte').status, 200)
+  const indice = ler().eventos.findIndex((e) => e.atualizacao)
+  assert.ok(indice > 0)
+  return { ...base, visita, indice, vinculoG1: { evento: indice, geracao: 1, destino: S1, sessao: 'omni-1' } }
+}
+
+test('EN1.3 vínculo: a regra pura bate com o contrato do G0 e trata o documento antigo, gravado antes do vínculo', () => {
+  const terminaisNoContrato = ESTADOS.filter((e) => TERMINAIS.includes(estadoCanonico('actions', e)))
+  assert.deepEqual([...TERMINAIS_DO_ACTIONS].sort(), terminaisNoContrato.sort())
+  // gravado pela versão anterior: evento sem vínculo e sem geração, execução já na geração 2 em voo
+  const legado = {
+    estado: 'enviada', geracao: 2, destino: S2,
+    eventos: [{ estado: 'enviada', nota: 'x' }, { estado: 'enviada', atualizacao: 'Trama · velho', nota: 'atualização pela ponte' }]
+  }
+  assert.equal(situacaoDaAtualizacao(legado, legado.eventos[1]), 'geracao-encerrada')
+  assert.deepEqual(atualizacoesPendentes(legado), [])
+  assert.equal(assentarAtualizacoes(legado, 7), 1)
+  assert.deepEqual([legado.eventos[1].anotacao, legado.eventos[1].motivo, legado.eventos[1].encerradaEm], [true, 'geracao-encerrada', 7])
+  // na fila, sem destino: espera quem assumir (a reserva é que fixa o destino)
+  const naFila = { estado: 'na fila', destino: null, eventos: [{ atualizacao: 'Trama · x', geracao: 1 }] }
+  assert.deepEqual(atualizacoesPendentes(naFila), [])
+  assert.deepEqual(atualizacoesPendentes({ ...naFila, estado: 'enviada', destino: S1 }).map((p) => p.indice), [0])
+  assert.equal(mesmoDestino({ nome: 'a', sessionId: 'x' }, { nome: 'b', sessionId: 'x' }), true)
+  assert.equal(mesmoDestino({ nome: 'a', sessionId: 'x' }, { nome: 'a', sessionId: 'y' }), false)
+  assert.equal(mesmoDestino({ nome: 'a' }, { nome: 'a', sessionId: 'y' }), true)
+  assert.equal(mesmoDestino(null, S1), false)
+})
+
+test('EN1.3 vínculo (1): atualização da geração 1 pendente não chega à geração 2 reaberta para outro destino; fica anotada com motivo', (t) => {
+  const { actions, id, ler, pendentes, passar, visita, indice, vinculoG1 } = comAtualizacao(t)
+  assert.deepEqual(pendentes(), [id], 'antes: pendente da geração 1')
+  assert.deepEqual(ler().eventos[indice].vinculo, S1)
+  passar(1000)
+  assert.equal(visita('estado', { estado: 'concluida', nota: 'feito' }).status, 200)
+  assert.equal(actions.atender('POST', `/v1/actions/execucoes/${id}/reenviar`, {}, 'tela').status, 200)
+  assert.equal(visita('assumir', { sessao: 'omni-2' }).status, 200)
+  assert.equal(visita('estado', { estado: 'enviada', nota: 'entregue a omni-2', destino: S2 }).status, 200)
+  const ex = ler()
+  assert.equal(ex.geracao, 2)
+  assert.deepEqual(pendentes(), [], 'a geração 2 em voo não herda a atualização da 1')
+  const ev = ex.eventos[indice]
+  assert.equal(ev.anotacao, true, 'vira anotação histórica')
+  assert.ok(['execucao-terminal', 'geracao-encerrada'].includes(ev.motivo), ev.motivo)
+  assert.equal(ev.atualizacao, 'Trama · use o número novo', 'o texto fica no histórico')
+  assert.equal(ev.entregueEm, undefined)
+  // nem pelo vínculo velho, nem com o vínculo novo: o evento não é da geração 2
+  assert.equal(visita('atualizacao-tentada', vinculoG1).status, 409)
+  assert.equal(visita('atualizacao-tentada', { ...vinculoG1, geracao: 2, destino: S2, sessao: 'omni-2' }).status, 409)
+  assert.equal(visita('atualizacao-entregue', { ...vinculoG1, geracao: 2, destino: S2, sessao: 'omni-2' }).status, 409)
+  assert.equal(ler().eventos[indice].entregueEm, undefined)
+})
+
+test('EN1.3 vínculo (3): execução terminal sem reabertura: a atualização pendente nunca é entregue e fica anotada', (t) => {
+  for (const terminal of ['concluida', 'falhou']) {
+    const { id, ler, pendentes, visita, indice, vinculoG1 } = comAtualizacao(t)
+    assert.equal(visita('estado', { estado: terminal, nota: 'fim' }).status, 200)
+    assert.deepEqual(pendentes(), [], `${terminal}: fora da caixa do carteiro`)
+    const ev = ler().eventos[indice]
+    assert.equal(ev.anotacao, true)
+    assert.equal(ev.motivo, 'execucao-terminal')
+    assert.equal(visita('atualizacao-tentada', vinculoG1).status, 409, `${terminal}: reserva recusada`)
+    assert.equal(ler().estado, terminal)
+    assert.equal(ler().eventos[indice].tentadaEm, undefined)
+  }
+})
+
+test('EN1.3 vínculo (4): geração ou destino que mudam entre a leitura e a reserva ou o carimbo dão 409 e nada é marcado', (t) => {
+  // destino trocado na mesma geração, depois da reserva: o carimbo recusa
+  const a = comAtualizacao(t)
+  assert.equal(a.visita('atualizacao-tentada', a.vinculoG1).status, 200)
+  assert.equal(a.visita('estado', { estado: 'enviada', nota: 'entregue a omni-2', destino: S2 }).status, 200)
+  const recusado = a.visita('atualizacao-entregue', a.vinculoG1)
+  assert.equal(recusado.status, 409, JSON.stringify(recusado.corpo))
+  let ev = a.ler().eventos[a.indice]
+  assert.equal(ev.entregueEm, undefined, 'não marca como entregue ao destino errado')
+  assert.equal(ev.motivo, 'destino-mudou')
+  assert.equal(a.visita('atualizacao-entregue', { ...a.vinculoG1, destino: S2, sessao: 'omni-2' }).status, 409, 'nem dizendo o destino novo')
+
+  // geração trocada depois da reserva: o carimbo recusa
+  const b = comAtualizacao(t)
+  assert.equal(b.visita('atualizacao-tentada', b.vinculoG1).status, 200)
+  b.visita('estado', { estado: 'concluida', nota: 'feito' })
+  b.actions.atender('POST', `/v1/actions/execucoes/${b.id}/reenviar`, {}, 'tela')
+  assert.equal(b.visita('atualizacao-entregue', b.vinculoG1).status, 409)
+  assert.equal(b.ler().eventos[b.indice].entregueEm, undefined)
+
+  // destino trocado entre a leitura e a reserva: a reserva recusa, nada sai
+  const c = comAtualizacao(t)
+  c.visita('estado', { estado: 'andando', nota: 'outra sessão', destino: S2 })
+  assert.equal(c.visita('atualizacao-tentada', c.vinculoG1).status, 409)
+  ev = c.ler().eventos[c.indice]
+  assert.equal(ev.tentadaEm, undefined)
+  assert.equal(ev.anotacao, true)
+})
+
+test('EN1.3 vínculo: comentário com a execução na fila não é prometido a ninguém; quem assume e reserva fixa o destino', (t) => {
+  const { actions, id, ler, pendentes } = execucaoDaPonte(t)
+  const visita = (rota, corpo) => actions.atender('POST', `/v1/actions/execucoes/${id}/${rota}`, corpo, 'visita')
+  assert.equal(actions.atender('POST', `/v1/actions/execucoes/${id}/responder`, { texto: 'Trama · mais um detalhe', geracao: 1 }, 'ponte').status, 200)
+  const indice = ler().eventos.findIndex((e) => e.atualizacao)
+  assert.equal(ler().eventos[indice].vinculo, undefined)
+  visita('assumir', { sessao: 'omni-1' })
+  visita('estado', { estado: 'enviada', nota: 'entregue a omni-1', destino: S1 })
+  assert.deepEqual(pendentes(), [id])
+  const lido = { evento: indice, geracao: 1, destino: S1, sessao: 'omni-1' }
+  assert.equal(visita('atualizacao-tentada', { ...lido, destino: S2, sessao: 'omni-2' }).status, 409, 'destino que não é o da execução')
+  assert.equal(visita('atualizacao-tentada', lido).status, 200)
+  assert.deepEqual(ler().eventos[indice].vinculo, S1)
+})
+
+test('EN1.3 vínculo (2, 5): atualização da geração em voo sai uma vez; reserva sem carimbo não volta à caixa; desfazer só a reserva da mesma sessão', (t) => {
+  const { id, ler, pendentes, visita, indice, vinculoG1 } = comAtualizacao(t)
+  assert.deepEqual(pendentes(), [id])
+  assert.equal(visita('atualizacao-tentada', vinculoG1).status, 200)
+  assert.equal(visita('atualizacao-tentada', vinculoG1).status, 409, 'reserva é uma vez só')
+  assert.deepEqual(pendentes(), [], 'carimbo perdido não reentrega: a reserva segura')
+  assert.equal(visita('atualizacao-tentada', { ...vinculoG1, sessao: 'outra', desfazer: true }).status, 409)
+  assert.equal(visita('atualizacao-tentada', { ...vinculoG1, desfazer: true }).status, 200, 'o envio que não saiu devolve à caixa')
+  assert.deepEqual(pendentes(), [id])
+  assert.equal(visita('atualizacao-tentada', vinculoG1).status, 200)
+  // vínculo que não é o lido de verdade (outra geração, outro destino): recusa, e a reserva continua
+  assert.equal(visita('atualizacao-entregue', { ...vinculoG1, geracao: 2 }).status, 409)
+  assert.equal(visita('atualizacao-entregue', { ...vinculoG1, destino: S2, sessao: 'omni-2' }).status, 409)
+  assert.equal(ler().eventos[indice].entregueEm, undefined)
+  assert.equal(visita('atualizacao-entregue', vinculoG1).status, 200)
+  assert.equal(ler().eventos[indice].entregueA, 'omni-1')
+  assert.equal(ler().estado, 'enviada')
+  // nome trocado no meio da entrega: o sessionId é o mesmo, e o carimbo aceita
+  const outra = comAtualizacao(t)
+  assert.equal(outra.visita('atualizacao-tentada', outra.vinculoG1).status, 200)
+  assert.equal(outra.visita('atualizacao-entregue', { ...outra.vinculoG1, destino: { ...S1, nome: 'omni-1b' }, sessao: 'omni-1b' }).status, 200)
 })

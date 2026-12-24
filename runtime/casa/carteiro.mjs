@@ -4,6 +4,7 @@
 // termina num recibo (assumido, recusado ou falhou) que vira a linha do despacho no omni.db.
 import { aceitaPapel, rotaDeclarada } from './chamar-agente.mjs'
 import { donoDaExecucao, escolherDestino, montarPedido } from './pedido-execucao.mjs'
+import { atualizacoesPendentes, geracaoDaExecucao, identidadeDoDestino } from '../actions/vinculo-atualizacao.mjs'
 
 const AMOSTRA_ASSUMIR = '/v1/actions/execucoes/20261109-120000-abcd/assumir'
 const VISITA = { papel: 'visita' }
@@ -47,12 +48,12 @@ function respostaPendente(eventos) {
   return null
 }
 
-// A atualização em voo mais antiga que ainda não chegou à sessão (EN1.3): o evento com `atualizacao` e
-// sem `entregueEm`. Uma por volta, na ordem em que chegaram.
+// A atualização em voo mais antiga que ainda pode chegar à sessão (EN1.3): da geração corrente, numa
+// execução fora do terminal, com o destino prometido e sem reserva. A regra é a mesma do servidor
+// (vinculo-atualizacao.mjs); quem decide é ele, na reserva. Uma por volta, na ordem em que chegaram.
 function atualizacaoPendente(ex) {
-  const eventos = ex?.eventos ?? []
-  const indice = eventos.findIndex((ev) => typeof ev?.atualizacao === 'string' && ev.atualizacao && !ev.entregueEm)
-  return indice < 0 ? null : { ev: eventos[indice], indice }
+  const [primeira] = atualizacoesPendentes(ex)
+  return primeira ?? null
 }
 
 export function criarCarteiro({
@@ -203,23 +204,45 @@ export function criarCarteiro({
   // devolve à fila; ele vai para a MESMA sessão, como resposta de fora, e o estado não se mexe — nem aqui,
   // nem se a entrega falhar. Sem a sessão viva (ou ainda assentando), ela espera em silêncio: o evento
   // continua pendente no banco, e o relato que a sessão gravar depois não o apaga.
+  //
+  // O vínculo (revisão do PR #39): a geração e o destino que o carteiro LEU vão na reserva e no carimbo, e
+  // o servidor os confere contra o documento atual. A reserva é gravada ANTES do envio; troca de geração ou
+  // de destino entre a leitura e a reserva é 409 e nada sai. Entrega feita com carimbo perdido deixa a
+  // reserva no banco, e a volta seguinte não a vê como pendente: a mesma atualização chega no máximo uma
+  // vez. A reserva só é desfeita quando é certo que nada saiu (sessão sumiu, mensageiro disse FALHOU).
   async function entregarAtualizacao(agente, ex, { ev, indice }, mesa, chave) {
+    const rota = (fase) => `/v1/actions/execucoes/${ex.id}/atualizacao-${fase}`
+    const vinculo = { evento: indice, geracao: geracaoDaExecucao(ex), destino: identidadeDoDestino(ex.destino) }
+    let reservada = null
+    const desfazer = async () => {
+      const r = await chamar(agente, 'POST', rota('tentada'), { ...vinculo, sessao: reservada, desfazer: true }, VISITA)
+      if (r.status !== 200) log(`${agente}/${ex.id}: a reserva da atualização não foi desfeita (${erroDe(r)}); ela não sai de novo sozinha`)
+    }
     try {
       const vivas = sessoes() || []
       const mesma = ex.destino ? acharSessao(vivas, ex.destino) : null
       if (!mesma || !assentada(mesma)) { esperar(chave); return null }
+      const reserva = await chamar(agente, 'POST', rota('tentada'), { ...vinculo, sessao: mesma.nome }, VISITA)
+      if (reserva.status === 409) return { estado: 'recusado', detalhe: `atualização: ${erroDe(reserva)}` }
+      if (reserva.status !== 200) return { estado: 'falhou', detalhe: `atualização, reserva: ${erroDe(reserva)}` }
+      reservada = mesma.nome
       const projeto = ex.projeto ? mesa.projetos.find((p) => String(p?.nome).toLowerCase() === ex.projeto.toLowerCase()) ?? null : null
       const texto = montarPedido(ex, { projeto, maos, resposta: ev.atualizacao, eventoResposta: ev })
       const arquivo = await gravarPedido(ex.id, texto, indice + 1)
       log(`${agente}/${ex.id}: atualização em voo para ${mesma.nome}`)
       const r = await entregarPelaIdentidade(mesma, arquivo)
-      if (r.sumiu) { esperar(chave); return null }
-      if (!r.ok) return { estado: 'falhou', detalhe: `atualização para ${r.nome}: ${r.motivo}` }
-      const marcada = await chamar(agente, 'POST', `/v1/actions/execucoes/${ex.id}/atualizacao-entregue`, { evento: indice, sessao: r.nome }, VISITA)
-      if (marcada.status !== 200) log(`${agente}/${ex.id}: a entrega da atualização não foi carimbada (${erroDe(marcada)})`)
+      if (r.sumiu) { await desfazer(); esperar(chave); return null }
+      if (!r.ok) {
+        // FALHOU é certeza de que nada saiu; prazo estourado pode ter saído, e então a reserva fica
+        if (/FALHOU/.test(r.motivo ?? '')) await desfazer()
+        return { estado: 'falhou', detalhe: `atualização para ${r.nome}: ${r.motivo}` }
+      }
+      const marcada = await chamar(agente, 'POST', rota('entregue'), { ...vinculo, sessao: r.nome }, VISITA)
+      if (marcada.status !== 200) log(`${agente}/${ex.id}: a entrega da atualização não foi carimbada (${erroDe(marcada)}); a reserva segura a reentrega`)
       return { estado: 'assumido', detalhe: `atualização entregue a ${r.nome}` }
     } catch (e) {
-      // exceção aqui não vira `falhou` na execução: a atualização é que não saiu, e ela segue pendente
+      // exceção aqui não vira `falhou` na execução. Antes da reserva, a atualização segue pendente; depois,
+      // a reserva fica (não se sabe se saiu) e ela não é reentregue
       return { estado: 'falhou', detalhe: `atualização: ${e.message}` }
     }
   }

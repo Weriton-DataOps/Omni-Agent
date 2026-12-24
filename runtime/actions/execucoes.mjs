@@ -14,6 +14,9 @@ import { TERMINAIS, decidirTransicao, estadoCanonico } from '../fundacao/estados
 import { ESTADOS_EM_VOO_DA_PONTE, autorDaInstrucao, autorDe, marcaDe } from './ponte/rick.mjs'
 import { acrescentarHistorico, contexto, escrever } from './escrita.mjs'
 import { lerPonto, lerProjetos } from './leitura.mjs'
+import {
+  assentarAtualizacoes, atualizacoesPendentes, geracaoDoEvento, identidadeDoDestino, mesmoDestino, situacaoDaAtualizacao
+} from './vinculo-atualizacao.mjs'
 
 export const ID_EXECUCAO = /^\d{8}-\d{6}-[0-9a-f]{4}$/
 export const ESTADOS = ['na fila', 'enviada', 'andando', 'concluida', 'bloqueada', 'falhou', 'sem sessão']
@@ -32,10 +35,9 @@ export const ESTADOS_EM_VOO = ESTADOS_EM_VOO_DA_PONTE
 export const geracaoDe = (ex) => (Number.isSafeInteger(ex?.geracao) && ex.geracao >= 1 ? ex.geracao : 1)
 const noContrato = (ex) => ({ perfil: 'execucao-actions', estado: estadoCanonico('actions', ex.estado), geracao: geracaoDe(ex) })
 const terminalNoContrato = (ex) => TERMINAIS.includes(estadoCanonico('actions', ex.estado))
-// a atualização que ainda não chegou à sessão: evento com `atualizacao` e sem `entregueEm`
-export const atualizacoesPendentes = (ex) => (ex?.eventos ?? [])
-  .map((ev, indice) => ({ ev, indice }))
-  .filter(({ ev }) => typeof ev?.atualizacao === 'string' && ev.atualizacao && !ev.entregueEm)
+// a atualização que ainda pode chegar à sessão: da geração corrente, execução fora do terminal e o destino
+// prometido (vinculo-atualizacao.mjs). A que perdeu o vínculo vira anotação a cada escrita (`mexer`).
+export { atualizacoesPendentes }
 
 // reabertura pela tela: só de estado terminal no contrato, com a geração seguinte (Q22)
 function reabrir(ex, origem, autorizacao) {
@@ -82,6 +84,9 @@ function mexer(db, c, id, mudar) {
     let ex
     try { ex = JSON.parse(ler(doc)) } catch (e) { throw e.message === 'execução não encontrada' ? e : new Error('execução ilegível no banco') }
     mudar(ex)
+    // depois de qualquer mudança: a atualização que perdeu geração, destino ou a execução em voo vira
+    // anotação com motivo, na mesma transação (EN1.3, revisão do PR #39)
+    assentarAtualizacoes(ex, c.agora)
     gravar(doc, serializar(ex))
     return ex
   })
@@ -239,8 +244,11 @@ export function responderExecucao(db, op, id, texto, { geracao } = {}) {
       // `anotar` é o único veredito de aplicar estado que um comentário pode ter; `recusar` (geração
       // futura ou inválida, restauração de backup) também só anota: a ponte não pode travar a volta
       const emVoo = v.decisao === 'anotar' && v.motivo === 'gatilho-so-anota' && ESTADOS_EM_VOO.includes(ex.estado)
+      // o vínculo: a geração e, fora da fila, a sessão que está no trabalho. Na fila ainda não há a quem
+      // prometer; quem assumir e reservar a entrega fixa o destino.
+      const vinculo = ex.estado === 'na fila' ? null : identidadeDoDestino(ex.destino)
       ex.eventos.push(emVoo
-        ? { em: c.agora, estado: ex.estado, geracao: g, ator: 'ponte', nota: `atualização pela ponte (${comentario}): ${t}`, atualizacao: t }
+        ? { em: c.agora, estado: ex.estado, geracao: g, ator: 'ponte', nota: `atualização pela ponte (${comentario}): ${t}`, atualizacao: t, ...(vinculo ? { vinculo } : {}) }
         : { em: c.agora, estado: ex.estado, geracao: g, ator: 'ponte', anotacao: true, motivo: v.motivo,
           nota: `anotação pela ponte (${comentario}), sem mudar o estado: ${t}` })
       return
@@ -253,25 +261,73 @@ export function responderExecucao(db, op, id, texto, { geracao } = {}) {
   })
 }
 
-// O carteiro entregou a atualização em voo à sessão: o evento ganha o carimbo, e o estado não muda.
-// Idempotente: evento já carimbado, ou que não é atualização, não se mexe (409).
-export function atualizacaoEntregue(db, op, id, { evento, sessao } = {}) {
-  const c = contexto(op)
-  if (c.ator !== 'visita') throw new Error('marcar atualização entregue só pelo despachante (escopo visita)')
-  conferirId(id)
+// ── a entrega da atualização em voo, em duas fases (EN1.3, revisão do PR #39) ──────────────────────────
+// O carteiro diz o vínculo que LEU (geração e destino) e o servidor confere contra o documento ATUAL, na
+// mesma transação da escrita. Qualquer troca entre a leitura e a escrita é 409 e nada é marcado.
+//   1. `atualizacaoTentada`: a reserva, gravada ANTES do envio. Evento reservado sai da caixa do carteiro;
+//      se a entrega sair e o carimbo se perder, a volta seguinte não reentrega (no máximo uma vez). Se o
+//      envio não saiu (recusa, sessão sumiu), o carteiro desfaz a reserva (`desfazer`) e ela volta à caixa.
+//   2. `atualizacaoEntregue`: o carimbo, só sobre a reserva e com o mesmo vínculo.
+function conferirSessao(sessao) {
   const s = String(sessao ?? '').trim()
   if (!s || s.length > 200 || /[\r\n]/.test(s)) throw new Error('sessão: uma linha, até 200 caracteres')
-  try {
-    return mexer(db, c, id, (ex) => {
-      const ev = Number.isSafeInteger(evento) ? ex.eventos?.[evento] : null
-      if (!ev || typeof ev.atualizacao !== 'string' || ev.entregueEm) throw erroHttp(409, 'não há atualização pendente nesse evento')
-      ev.entregueEm = c.agora
-      ev.entregueA = s
-    })
-  } catch (e) {
+  return s
+}
+
+function noVinculo(c, id, o, { evento, geracao, destino }, mudar) {
+  if (c.ator !== 'visita') throw new Error(`${o} só pelo despachante (escopo visita)`)
+  conferirId(id)
+  if (!Number.isSafeInteger(evento) || evento < 0) throw new Error('evento: o índice do evento de atualização')
+  if (!Number.isSafeInteger(geracao) || geracao < 1) throw new Error('geracao: a geração que o carteiro leu')
+  const dito = identidadeDoDestino(destino)
+  if (!dito) throw new Error('destino: a sessão que o carteiro leu ({ sessionId?, nome })')
+  return (ex) => {
+    const ev = ex.eventos?.[evento]
+    const situacao = situacaoDaAtualizacao(ex, ev)
+    if (situacao === null) throw erroHttp(409, 'esse evento não é atualização em voo')
+    if (geracao !== geracaoDe(ex) || geracao !== geracaoDoEvento(ev)) throw erroHttp(409, `a geração mudou (lida ${geracao}, corrente ${geracaoDe(ex)}, do evento ${geracaoDoEvento(ev)})`)
+    if (!mesmoDestino(dito, ex.destino)) throw erroHttp(409, 'o destino da execução mudou desde a leitura')
+    if (ev.vinculo && !mesmoDestino(dito, ev.vinculo)) throw erroHttp(409, 'a atualização foi prometida a outra sessão')
+    mudar(ex, ev, situacao)
+  }
+}
+
+function comoHttp(f) {
+  try { return f() } catch (e) {
     if (e.message === 'execução não encontrada') throw erroHttp(404, e.message)
     throw e
   }
+}
+
+export function atualizacaoTentada(db, op, id, { evento, geracao, destino, sessao, desfazer = false } = {}) {
+  const c = contexto(op)
+  const s = conferirSessao(sessao)
+  const conferir = noVinculo(c, id, 'reservar a entrega da atualização', { evento, geracao, destino }, (ex, ev, situacao) => {
+    if (desfazer) {
+      if (situacao !== 'tentada' || ev.tentadaA !== s) throw erroHttp(409, `não há reserva desta sessão nesse evento (${situacao})`)
+      delete ev.tentadaEm
+      delete ev.tentadaA
+      return
+    }
+    if (situacao !== 'pendente') throw erroHttp(409, `a atualização não está pendente (${situacao})`)
+    ev.tentadaEm = c.agora
+    ev.tentadaA = s
+    ev.vinculo = ev.vinculo ?? identidadeDoDestino(ex.destino)
+  })
+  return comoHttp(() => mexer(db, c, id, conferir))
+}
+
+// O carimbo: o estado não muda. Uma vez só, e só sobre a reserva, com o mesmo vínculo (geração e destino;
+// o nome pode ter mudado durante a entrega, o sessionId não).
+export function atualizacaoEntregue(db, op, id, { evento, geracao, destino, sessao } = {}) {
+  const c = contexto(op)
+  const s = conferirSessao(sessao)
+  const conferir = noVinculo(c, id, 'marcar atualização entregue', { evento, geracao, destino }, (_ex, ev, situacao) => {
+    if (situacao !== 'tentada') throw erroHttp(409, `não há entrega reservada nesse evento (${situacao})`)
+    ev.entregueEm = c.agora
+    ev.entregueA = s
+  })
+  return comoHttp(() => mexer(db, c, id, conferir))
 }
 
 // E3, item C: o despachante do Omni tira da fila. Campainha e consulta podem chegar juntas; quem achar

@@ -12,7 +12,7 @@ import { BancoIndisponivelError, comBancoDoActions, maquinaAtual } from './banco
 import { gravarConversas, listarConversas } from './conversas.mjs'
 import { acrescentarHistorico, campoPelaVisita, dispensarPraVoce, lerCota, mexerNoItem, proporItem, proporVeredito, registrarVeredito } from './escrita.mjs'
 import {
-  ESTADOS, ESTADOS_IMPORTADOS, assumirExecucao, atualizacaoEntregue, atualizacoesPendentes, atualizarExecucao, concluirExecucao,
+  ESTADOS, ESTADOS_IMPORTADOS, assumirExecucao, atualizacaoEntregue, atualizacaoTentada, atualizacoesPendentes, atualizarExecucao, concluirExecucao,
   criarExecucao, enfileirarExecucao, execucaoVista, responderExecucao
 } from './execucoes.mjs'
 import { indexarAnexos } from './importar.mjs'
@@ -51,7 +51,8 @@ function tabela() {
       const estado = pedido === 'pendente' ? 'na fila' : pedido
       if (estado && !ESTADOS.includes(estado)) throw new ErroHttp(400, `estado: pendente ou ${ESTADOS.join(', ')}`)
       // `pendente` é a caixa do carteiro: a fila e, depois dela, a execução fora da fila com atualização
-      // em voo ainda não entregue à sessão (EN1.3, caso #15)
+      // em voo ainda não entregue à sessão (EN1.3, caso #15): só a da geração corrente, fora do terminal e
+      // com o destino prometido (vinculo-atualizacao.mjs)
       if (pedido !== 'pendente') return { execucoes: filaDeExecucoes(db, estado) }
       const comAtualizacao = filaDeExecucoes(db).filter((e) => e.estado !== 'na fila' && atualizacoesPendentes(e).length)
       return { execucoes: [...filaDeExecucoes(db, 'na fila'), ...comAtualizacao] }
@@ -132,9 +133,14 @@ function tabela() {
       const ex = assumirExecucao(db, op(ctx, 'visita'), m[1], c.sessao)
       return { id: ex.id, estado: ex.estado, destino: ex.destino }
     }),
-    // o carteiro entregou a atualização em voo à mesma sessão: carimbo no evento, estado intocado (EN1.3)
+    // a atualização em voo em duas fases (EN1.3): o carteiro reserva antes de enviar e carimba depois; o
+    // servidor confere a geração e o destino que o carteiro leu contra o documento atual (409 se mudaram)
+    escrita('POST', `/v1/actions/execucoes/${EXEC}/atualizacao-tentada`, 'visita', (db, m, c, _q, _quem, ctx) => {
+      const ex = atualizacaoTentada(db, op(ctx, 'visita'), m[1], { evento: c.evento, geracao: c.geracao, destino: c.destino, sessao: c.sessao, desfazer: c.desfazer === true })
+      return { id: ex.id, estado: ex.estado }
+    }),
     escrita('POST', `/v1/actions/execucoes/${EXEC}/atualizacao-entregue`, 'visita', (db, m, c, _q, _quem, ctx) => {
-      const ex = atualizacaoEntregue(db, op(ctx, 'visita'), m[1], { evento: c.evento, sessao: c.sessao })
+      const ex = atualizacaoEntregue(db, op(ctx, 'visita'), m[1], { evento: c.evento, geracao: c.geracao, destino: c.destino, sessao: c.sessao })
       return { id: ex.id, estado: ex.estado }
     }),
     escrita('POST', '/v1/actions/itens/propostos', 'visita', (db, _m, c, _q, _quem, ctx) =>
