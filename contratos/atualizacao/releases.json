@@ -631,6 +631,12 @@
       "changes": [
         "Revisão do PR #39 (EN1.3): atualização de comentário presa à geração e ao destino na pendência, na reserva e no carimbo; atualização que perdeu o vínculo vira anotação histórica; entrega no máximo uma vez por reserva persistida antes do envio"
       ]
+    },
+    {
+      "version": "0.44.2",
+      "changes": [
+        "Cerca da raiz antiga no store de melhorias (v1 para v2): raízes até a 0.44.1 deixam de ler e escrever esse estado."
+      ]
     }
   ]
 }
