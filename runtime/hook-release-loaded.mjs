@@ -2,11 +2,13 @@ import { createHash } from 'node:crypto'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { consultarManifesto, lerCompatibilidade } from './compatibilidade-raiz.mjs'
 import { casaDoOmni } from './memoria.mjs'
 import { confirmarReleasesCarregadas } from './release-autonoma.mjs'
 import { observarRuntimeCarregado, contextoRuntimeCarregado } from './release-session.mjs'
 
 const PLUGIN_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
+const CONFIRMAR_RELEASES = 'release-loaded.confirmar-releases'
 
 function hash(value) {
   return createHash('sha256').update(String(value ?? ''), 'utf8').digest('hex')
@@ -18,6 +20,11 @@ export async function tratarHookReleaseLoaded(input, env = process.env, deps = {
   const loaded = await observarRuntimeCarregado(input, casa, deps.pluginRoot ?? PLUGIN_ROOT, deps.observationDeps)
   const identity = loaded ? { loadedPlugin: loaded, hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: contextoRuntimeCarregado(loaded) } } : {}
   if (input.hook_event_name === 'UserPromptSubmit') return { suppressOutput: true, ...identity }
+  // EN1.7: confirmar release é incompatível fora da raiz instalada; recusa com aviso, nunca reinicia.
+  const manifesto = consultarManifesto(deps.compatibilidade ?? await lerCompatibilidade(env, { raizCarregada: deps.pluginRoot ?? PLUGIN_ROOT }), [CONFIRMAR_RELEASES])
+  if (!manifesto.pode(CONFIRMAR_RELEASES)) {
+    return { suppressOutput: true, ...identity, handshake: 'recusado-pela-compatibilidade', confirmed: 0, ...manifesto.saida }
+  }
   const result = await (deps.confirmarReleasesCarregadas ?? confirmarReleasesCarregadas)({
     casa,
     pluginRoot: deps.pluginRoot ?? PLUGIN_ROOT,

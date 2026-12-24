@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url'
 
 import { auditarSaudeSistema } from './auditoria-sistema.mjs'
 import { processarReleasePendenteMelhoria } from './automacao-melhorias.mjs'
+import { comMigracaoRecusada } from './casa/banco.mjs'
+import { OPERACAO_MIGRACAO, consultarManifesto, lerCompatibilidade } from './compatibilidade-raiz.mjs'
 import { processarFilaEvalPersonalidade } from './executor-eval-personalidade.mjs'
 import { casaDoOmni } from './memoria.mjs'
 import { registrarTelemetriaAutocorrecao } from './telemetria-autocorrecao.mjs'
@@ -92,12 +94,18 @@ export async function tratarHookVarredura(input, env = process.env, deps = {}) {
           run: () => (deps.sincronizarAprendizadoOperacional ?? sincronizarAprendizadoOperacional)(casa)
         }
       ]
+      // EN1.7: manifesto consultado dentro da trava, antes de qualquer etapa. Etapa recusada diante da
+      // raiz instalada não roda; migração recusada vale para tudo que abre banco. Nunca reinicia nada.
+      const manifesto = consultarManifesto(deps.compatibilidade ?? await lerCompatibilidade(env),
+        [...stages.map((stage) => `varredura.${stage.id}`), OPERACAO_MIGRACAO])
+      const naRaiz = (run) => manifesto.pode(OPERACAO_MIGRACAO) ? run() : comMigracaoRecusada('raiz-divergente', run)
       for (const stage of stages) {
+        if (!manifesto.pode(`varredura.${stage.id}`)) continue
         try {
           outcomes.push({
             stage: stage.id,
             status: 'fulfilled',
-            resultFingerprint: fingerprintResultado(await stage.run())
+            resultFingerprint: fingerprintResultado(await naRaiz(stage.run))
           })
         } catch (error) {
           outcomes.push({
@@ -108,19 +116,20 @@ export async function tratarHookVarredura(input, env = process.env, deps = {}) {
         }
       }
       try {
-        await (deps.registrarTelemetriaAutocorrecao ?? registrarTelemetriaAutocorrecao)(casa, {
+        await naRaiz(() => (deps.registrarTelemetriaAutocorrecao ?? registrarTelemetriaAutocorrecao)(casa, {
           profile: 'maintenance',
           event: input.hook_event_name,
           stages: outcomes
-        })
-        return { suppressOutput: true, maintenance: 'completed', telemetry: 'persisted', stages: outcomes }
+        }))
+        return { suppressOutput: true, maintenance: 'completed', telemetry: 'persisted', stages: outcomes, ...manifesto.saida }
       } catch (error) {
         return {
           ...maintenanceDegradedOutput(error),
           maintenance: 'completed-degraded',
           telemetry: 'rejected',
           telemetryErrorFingerprint: fingerprintErro(error),
-          stages: outcomes
+          stages: outcomes,
+          ...manifesto.saida
         }
       }
     })
