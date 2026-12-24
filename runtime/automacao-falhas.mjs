@@ -964,6 +964,34 @@ export async function prepararDespachoAutomaticoFalha(casa, input, { at } = {}) 
   }
 }
 
+// O compositor deixou o briefing de fora do turno (EN1.2): ninguém o viu, então ele não
+// conta no teto de briefings da geração. Só a geração e a delegação que o prepararam são
+// tocadas; o vínculo, a expiração e a geração ficam como estão (X18).
+export async function devolverBriefingNaoEntregueFalha(casa, input, { at } = {}) {
+  const sessionId = safeText(input?.sessionId, 'Identificador da sessao', 3, 500)
+  const delegationId = safeText(input?.delegationId, 'Identificador da delegacao', 3, 500)
+  const dispatchGeneration = input?.dispatchGeneration
+  const timestamp = now(at)
+  const sessionFingerprint = hash(sessionId)
+  const release = await lock(casa)
+  try {
+    const store = await load(casa)
+    const job = store.jobs.find((item) =>
+      item.state === 'queued' && item.dispatchState === 'requested' &&
+      item.dispatchSessionFingerprint === sessionFingerprint &&
+      item.delegationId === delegationId &&
+      item.dispatchGeneration === dispatchGeneration
+    )
+    if (!job || job.dispatchBriefings < 1) return { result: 'ignored', job: job ?? null }
+    job.dispatchBriefings -= 1
+    job.updatedAt = timestamp
+    await save(casa, store)
+    return { result: 'returned', job }
+  } finally {
+    await release()
+  }
+}
+
 export async function confirmarInicioAutomacaoFalha(casa, input, { at } = {}) {
   const sessionId = safeText(input?.sessionId, 'Identificador da sessao', 3, 500)
   const delegationId = safeText(input?.delegationId, 'Identificador da delegacao', 3, 500)
