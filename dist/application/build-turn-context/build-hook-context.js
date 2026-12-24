@@ -1,10 +1,36 @@
 import { CRITICAL_COMPACT_ANCHOR, CRITICAL_TURN_CLOSING, CRITICAL_VOICE_RULE, renderCompactPersonalityAnchor, renderCompactPersonalityInstruction, renderFullPersonalityInstruction, renderCompactVoiceExample } from '../../core/personality/personality.js';
 import { assembleContextBlocks, DEFAULT_INLINE_CONTEXT_BUDGET, RequiredContextExceedsBudgetError } from '../../core/context/context-block.js';
 import { projectionToContextBlocks } from '../../core/context/projection-blocks.js';
-const TRUNCATION_NOTICE = [
-    `CONTEXTO AUXILIAR TRUNCADO POR BLOCOS COMPLETOS: o limite inline de ${String(DEFAULT_INLINE_CONTEXT_BUDGET).replace(/\B(?=(\d{3})+$)/g, '.')} caracteres foi aplicado.`,
-    'A personalidade, as regras obrigatórias e o encerramento crítico foram preservados; nenhum bloco foi cortado no meio.'
-].join(' ');
+const TRUNCATION_NOTICE_ID = 'context:compaction-notice';
+// O aviso é gerado da montagem real: lista o que saiu e o que foi compactado, e diz o
+// estado de cada grupo obrigatório presente, sem declarar inteiro o que foi rebaixado
+// (EN1.2; critério 6 do 01: 0 aviso falso). A forma rebaixada é sempre mais longa que a
+// inteira e "nenhum" é mais curto que qualquer id: o aviso só cresce quando a montagem
+// degrada mais, o que garante a convergência de assembleWithNotice.
+const MANDATORY_GROUPS = [
+    ['Personalidade', 'inteira', 'rebaixada', (id) => /(^|:)personality(-anchor)?(:\d+)?$/u.test(id)],
+    ['Regras obrigatórias (RULES)', 'inteiras', 'rebaixadas', (id) => id.startsWith('projection:rules:')],
+    ['Encerramento crítico', 'inteiro', 'rebaixado', (id) => /(^|:)closing$/u.test(id) || id === 'legacy:essential-suffix']
+];
+function listedIds(ids) {
+    return ids.length > 0 ? ids.join(', ') : 'nenhum';
+}
+function truncationNotice(blocks, assembly) {
+    const degraded = new Set([...assembly.compacted, ...assembly.omitted]);
+    const ids = blocks.map((block) => block.id);
+    const groups = MANDATORY_GROUPS.flatMap(([name, intact, lowered, belongs]) => {
+        const members = ids.filter(belongs);
+        if (members.length === 0)
+            return [];
+        return [`${name}: ${members.some((id) => degraded.has(id)) ? lowered : intact}.`];
+    });
+    return [
+        `CONTEXTO AUXILIAR TRUNCADO POR BLOCOS COMPLETOS: o limite inline de ${String(assembly.budgetCharacters).replace(/\B(?=(\d{3})+$)/g, '.')} caracteres foi aplicado e nenhum bloco foi cortado no meio.`,
+        `Saíram: ${listedIds(assembly.omitted)}.`,
+        `Compactados: ${listedIds(assembly.compacted)}.`,
+        ...groups
+    ].join(' ');
+}
 function completeLineCompact(content, maximumLines) {
     return content.replace(/\r\n/gu, '\n').split('\n').slice(0, maximumLines).join('\n').trim();
 }
@@ -22,25 +48,42 @@ function compactableBlock(id, content, priority, maximumLines = 8) {
         priority
     };
 }
-function voiceSampleBlock(id, persona, seed) {
+function voiceSampleBlock(id, persona, seed, optionalPriority) {
     const sample = renderCompactVoiceExample(persona, seed ?? '');
-    return sample ? { kind: 'required', id, content: sample } : null;
+    if (!sample)
+        return null;
+    return optionalPriority === undefined
+        ? { kind: 'required', id, content: sample }
+        : { kind: 'optional', id, content: sample, priority: optionalPriority };
 }
 function noticeWorthyTruncation(assembly) {
     return assembly.compacted.length > 0 || assembly.omitted.length > 0;
 }
+function sameIds(left, right) {
+    return left.length === right.length && left.every((id, index) => id === right[index]);
+}
+// O aviso ocupa orçamento e pode empurrar mais blocos para fora; repete até a lista
+// do aviso bater com a montagem que o contém. Cada volta só degrada mais (o aviso
+// cresce com a lista), então converge em poucas voltas.
 function assembleWithNotice(blocks, budgetCharacters) {
-    const first = assembleContextBlocks(blocks, budgetCharacters);
-    if (!first.truncated || !noticeWorthyTruncation(first))
-        return first;
-    return assembleContextBlocks([
-        ...blocks.slice(0, 1),
-        { kind: 'required', id: 'context:compaction-notice', content: TRUNCATION_NOTICE },
-        ...blocks.slice(1)
-    ], budgetCharacters);
+    let assembly = assembleContextBlocks(blocks, budgetCharacters);
+    if (!assembly.truncated || !noticeWorthyTruncation(assembly))
+        return assembly;
+    for (let round = 0; round <= blocks.length * 2 + 2; round += 1) {
+        const next = assembleContextBlocks([
+            ...blocks.slice(0, 1),
+            { kind: 'required', id: TRUNCATION_NOTICE_ID, content: truncationNotice(blocks, assembly) },
+            ...blocks.slice(1)
+        ], budgetCharacters);
+        if (sameIds(next.omitted, assembly.omitted) && sameIds(next.compacted, assembly.compacted))
+            return next;
+        assembly = next;
+    }
+    throw new Error('O aviso de truncamento não convergiu para a lista real do que saiu.');
 }
 export function buildHookTurnContext(input) {
     const budget = input.budgetCharacters ?? DEFAULT_INLINE_CONTEXT_BUDGET;
+    const dispatchRequired = input.automation?.includes('dispatch-required') === true;
     const blocks = [
         {
             kind: 'required',
@@ -60,7 +103,8 @@ export function buildHookTurnContext(input) {
             : null,
         compactableBlock('turn:degradation', input.degradation, 94, 4),
         { kind: 'required', id: 'turn:voice-anchor', content: CRITICAL_COMPACT_ANCHOR },
-        voiceSampleBlock('turn:voice-sample', input.persona, input.gallerySeed),
+        // Com despacho, a amostra de voz (recuperável) cede lugar antes do briefing.
+        voiceSampleBlock('turn:voice-sample', input.persona, input.gallerySeed, dispatchRequired ? 20 : undefined),
         input.audit?.trim() ? {
             kind: 'required', id: 'turn:audit',
             content: `AUDITORIA E AUTOCORREÇÃO INTERNAS OBRIGATÓRIAS: confira pedido, ações e estado real. Corrija divergências autorizadas; mudança e delegação exigem readback. Nunca devolva comandos ao proprietário nem declare sucesso sem prova. ${input.audit.match(/turno=[^ ]+\s*tipo=[^ ]+\s*vinculo=[^ ]+/u)?.[0] ?? ''} ${input.audit.match(/omni-request-binding:[a-f0-9]{64}/u)?.[0] ? `Sem alvo literal, vincule o comando com ${input.audit.match(/omni-request-binding:[a-f0-9]{64}/u)?.[0]}; o marcador não substitui a prova.` : ''}`
@@ -68,39 +112,65 @@ export function buildHookTurnContext(input) {
         optionalBlock('turn:system-audit', input.systemAudit, 35),
         // An executable briefing must fit whole. Discard this recoverable index
         // before compacting the higher-priority dispatch into an unusable fragment.
-        input.automation?.includes('dispatch-required')
+        dispatchRequired
             ? optionalBlock('turn:external-tasks', input.externalTasks, 98)
             : compactableBlock('turn:external-tasks', input.externalTasks, 98, 3),
         ...projectionToContextBlocks(input.projection),
-        input.automation?.includes('dispatch-required')
-            ? { kind: 'required', id: 'turn:automation', content: input.automation }
+        // Briefing de automação fica fora do orçamento das obrigatórias (EN1.2; P0-3,
+        // critério 3 do 01): entra inteiro no que sobra depois delas ou sai inteiro, listado
+        // no aviso. Nunca rebaixa a RULES nem faz o hook lançar. O job continua
+        // dispatch-required até um início real, então o briefing que saiu volta depois.
+        dispatchRequired
+            ? optionalBlock('turn:automation', input.automation, 99)
             : compactableBlock('turn:automation', input.automation, 99, 16),
         { kind: 'required', id: 'turn:closing', content: CRITICAL_TURN_CLOSING }
     ];
     const ready = blocks.filter((block) => block !== null);
+    const assembly = assembleTurnBlocks(ready, budget);
+    if (!dispatchRequired || !assembly.omitted.includes('turn:automation'))
+        return assembly;
+    // O briefing saiu inteiro: remonta sem ele, para que o espaço que ele não usou volte
+    // ao recuperável (amostra de voz, memória). O bloco vazio mantém o briefing na lista
+    // do aviso sem ocupar orçamento.
+    return assembleTurnBlocks(ready.map((block) => {
+        if (block.id === 'turn:automation')
+            return { kind: 'optional', id: block.id, content: '', priority: 99 };
+        if (block.id === 'turn:voice-sample')
+            return { kind: 'required', id: block.id, content: block.content };
+        return block;
+    }), budget);
+}
+// Hook que lança entrega zero contexto. Quando as obrigatórias sozinhas não cabem,
+// rebaixe primeiro a amostra de voz; só em último recurso a RULES, depois de todo o
+// resto, e o aviso a declara rebaixada.
+function assembleTurnBlocks(ready, budget) {
     try {
         return assembleWithNotice(ready, budget);
     }
     catch (error) {
         if (!(error instanceof RequiredContextExceedsBudgetError))
             throw error;
-        return assembleWithNotice(ready.map(relaxRecoverableBlock), budget);
     }
+    const withoutVoiceSample = ready.map(relaxVoiceSample);
+    try {
+        return assembleWithNotice(withoutVoiceSample, budget);
+    }
+    catch (error) {
+        if (!(error instanceof RequiredContextExceedsBudgetError))
+            throw error;
+    }
+    return assembleWithNotice(withoutVoiceSample.map(relaxRulesAsLastResort), budget);
 }
-// Hook que lança entrega zero contexto — e o despacho de automação já foi
-// registrado como entregue antes da montagem. Quando os obrigatórios não cabem,
-// rebaixe só o que a memória recupera no próximo turno (regras da projeção e
-// amostra de voz); personalidade, briefing executável e encerramento seguem inteiros.
-function relaxRecoverableBlock(block) {
-    if (block.kind !== 'required')
-        return block;
-    if (block.id === 'turn:voice-sample') {
-        return { kind: 'optional', id: block.id, content: block.content, priority: 20 };
-    }
-    if (block.id.startsWith('projection:rules:')) {
-        return { kind: 'compactable', id: block.id, content: block.content, compact: completeLineCompact(block.content, 2), priority: 97 };
-    }
-    return block;
+function relaxVoiceSample(block) {
+    return block.kind === 'required' && block.id === 'turn:voice-sample'
+        ? { kind: 'optional', id: block.id, content: block.content, priority: 20 }
+        : block;
+}
+const LAST_RESORT_PRIORITY = 1_000;
+function relaxRulesAsLastResort(block) {
+    return block.kind === 'required' && block.id.startsWith('projection:rules:')
+        ? { kind: 'compactable', id: block.id, content: block.content, compact: completeLineCompact(block.content, 2), priority: LAST_RESORT_PRIORITY }
+        : block;
 }
 export function buildActivationContext(input) {
     const budget = input.budgetCharacters ?? DEFAULT_INLINE_CONTEXT_BUDGET;
