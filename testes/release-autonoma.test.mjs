@@ -17,7 +17,10 @@ import {
   instalarEConfirmarPadrao,
   prepararReleaseAutonomaPersonalidade
 } from '../runtime/release-autonoma.mjs'
-import { decidirPublicacao, lerContratoPublicacao } from '../runtime/publicacao.mjs'
+import * as publicacaoModulo from '../runtime/publicacao.mjs'
+import * as avaliadorFundacao from '../runtime/fundacao/avaliador.mjs'
+
+const { decidirPublicacao, lerContratoPublicacao } = publicacaoModulo
 import { calcularFingerprintPayload } from '../runtime/integridade-release.mjs'
 import { tratarHookReleaseLoaded } from '../runtime/hook-release-loaded.mjs'
 
@@ -954,6 +957,10 @@ const NEGACOES_PUBLICACAO = [
 ]
 
 test('contrato unico de publicacao: dois caminhos, nenhum push fora da classe C e contratos concordantes', async () => {
+  // Paridade com o avaliador do G0: classes, classes concedíveis e canais do dono são os mesmos.
+  for (const nome of ['CLASSES_EFEITO', 'CLASSES_CONCEDIVEIS', 'CANAIS_DO_DONO']) {
+    assert.deepEqual([...publicacaoModulo[nome]], [...avaliadorFundacao[nome]], nome)
+  }
   const contrato = lerContratoPublicacao()
   assert.equal(contrato.runtimeGitPublication, false)
   assert.deepEqual(contrato.caminhos, ['personalidade', 'operacional'])

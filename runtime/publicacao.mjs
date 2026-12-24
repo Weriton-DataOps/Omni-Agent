@@ -9,13 +9,18 @@
 // - Concessão prévia nunca cobre C (106.2b); o juiz local não é autoridade de publicação (106.3).
 // - Contrato ilegível ou contraditório fecha: nada publica.
 //
-// As classes e os canais do dono vêm do avaliador da fundação (EN0.6), sem conceder nada: este
+// As classes e os canais do dono são os do avaliador da fundação (EN0.6), sem conceder nada: este
 // módulo não cria concessão nem autoridade; só confere a que o chamador trouxe. Nenhum caminho
 // automático do runtime (eval, varredura, automação de melhorias) passa `publicacao`.
+// O G0 proíbe o runtime de importar os módulos da fundação até o EN2.1 ligar o avaliador; por isso
+// as três listas abaixo são cópias, presas ao avaliador por teste de paridade
+// (testes/release-autonoma.test.mjs).
 
 import { readFileSync } from 'node:fs'
 
-import { CANAIS_DO_DONO, CLASSES_CONCEDIVEIS, CLASSES_EFEITO } from './fundacao/avaliador.mjs'
+export const CLASSES_EFEITO = Object.freeze(['leitura', 'A', 'B1', 'B2', 'C', 'D', 'E', 'F'])
+export const CLASSES_CONCEDIVEIS = Object.freeze(['A', 'B1', 'B2', 'publicacao-documental'])
+export const CANAIS_DO_DONO = Object.freeze(['sessao-pc-do-dono', 'canal-autenticado-do-dono', 'tela'])
 
 export const CONTRATO_PUBLICACAO = 'omni-publication-v1'
 export const CAMINHOS_PUBLICACAO = Object.freeze(['personalidade', 'operacional'])
