@@ -13,6 +13,11 @@ O Omni não contém ambiente de desenvolvimento, Harness, DAG, Task Manager, Eve
 Registry ou Agent SDK. Execução externa atravessa uma porta neutra; o adaptador transporta a ordem e
 os eventos, enquanto o Omni preserva somente o ciclo de delegação, a continuidade e a verificação.
 
+Registro de job, registro de demanda, fila canônica com ID e destino, avaliador de autoridade e
+registro de concessões são registro e decisão, permitidos (`recordAndDecisionAllowed` em
+`invariantes.json`; nota de aplicação do ADR-002). O relógio é do host: hooks e Agendador do
+Windows. O Omni não agenda nem encadeia execução, e nenhum desses registros concede autoridade.
+
 ## Comportamentos exigidos
 
 Estas são obrigações de comportamento do Omni. Contrato e FSM podem estar ativos sem provar que o
@@ -38,5 +43,6 @@ validações técnicas permanecem no runtime.
 ## Critério de realidade
 
 Funcionalidade exige contrato, código, teste e evidência repetível. O núcleo pode ser considerado
-construído por código hoje; o comportamento completo depende da rodada humana registrada no
-Definition of Done de 27/08/2026.
+construído por código hoje. A promoção depende de uso real representativo, medido na janela de 96.1
+com a escada de evidência do 08 (EN5.15 e EN6.2). Fixture e CI verdes provam o mecanismo, não o
+funcionamento.

@@ -613,6 +613,12 @@
         "Fundacao do G0 (plano r34, EN0.4 a EN0.8): contratos de envelope e geracao, maquina de estados unica com terminal invariante, interface do avaliador com registro de concessoes vazio, registro por turno e manifesto de compatibilidade das operacoes dos hooks e do servir.",
         "Contratos inertes: nenhum hook, servir ou rotina importa runtime/fundacao; oito testes todo registram, pela assercao, o que cada entrega seguinte tem de ligar."
       ]
+    },
+    {
+      "version": "0.43.1",
+      "changes": [
+        "Delta normativo do G0: especificação mestre, nota do ADR-002 e invariantes de arquitetura alinhadas aos contratos da fundação (r34, NM)"
+      ]
     }
   ]
 }

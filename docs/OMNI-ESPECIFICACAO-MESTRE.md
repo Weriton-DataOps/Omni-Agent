@@ -10,6 +10,15 @@ assistente pessoal com ambientes e iniciativas externas. O arquivo original cont
 consulta e rastreabilidade; nenhuma instrução dele prevalece quando divergir deste documento, dos
 ADRs vigentes ou dos contratos executáveis.
 
+### Norma do G0 e comportamento que ainda vai mudar
+
+O delta normativo do G0 (plano r34, NM) entrou neste documento antes do código que o cumpre. Cada
+regra nova traz a marca **[aplica: EN…]**: a regra vale desde já como desenho aprovado, com o
+contrato do G0 em `contratos/fundacao/` e `runtime/fundacao/`; o runtime só passa a cumpri-la na
+entrega indicada. Até lá, a diferença entre a regra marcada e o runtime é defeito conhecido e
+mapeado item a item em [delta-normativo-g0](decisoes/delta-normativo-g0.md), não divergência
+silenciosa (§13). Regra sem marca descreve o comportamento atual.
+
 ## 1. O que o Omni é
 
 O Omni é o agente assistente pessoal de Weriton. Sua responsabilidade é manter uma conversa viva e
@@ -59,15 +68,30 @@ conversa e personalidade
     ├── engenharia de contexto ──► contexto fast ou deep do turno
     ├── memória ──► candidatas ──► confirmadas ──► recuperação relevante
     ├── continuidade ──► checkpoint + decisões + pendências + evidências
-    ├── auditoria ──► pedido ──► ação ──► readback ──► estado
+    ├── fila canônica ──► registro de demandas do dono (ID, projeto, sessão, máquina)
+    ├── auditoria ──► pedido ──► decisão ──► ação ──► readback ──► estado
     ├── aprendizado ──► falha/atalho/melhoria ──► teste ──► efeito
     └── porta neutra ──► adaptador externo ──► executor independente
                                            │
                                            └── relato + evidência ──► verificação pelo Omni
+
+decisão = avaliador de autoridade, consultado no despacho, imediatamente antes de cada efeito
+          e no recibo
 ```
 
 Não existe um segundo ciclo de tarefas escondido na porta. Delegação reutiliza o ciclo operacional
 do Omni; o adaptador possui o transporte, e o Omni continua dono da verificação e do fechamento.
+
+O nó **decisão** é o avaliador único de autoridade: a interface e o registro de concessões, vazio,
+estão em `contratos/fundacao/avaliador.json`, `contratos/fundacao/avaliador.schema.json`,
+`contratos/fundacao/concessoes.schema.json` e `runtime/fundacao/avaliador.mjs`. Ele decide sim ou
+não para um efeito; não executa, não agenda e não encadeia. **[aplica: EN2.1]** a consulta nas três
+posições; hoje a autoridade é conferida só na preparação da delegação (`contratos/operacao/autoridade.json`).
+
+A **fila canônica** é o registro de demandas do dono (`ownerWorkRegistry` em
+`contratos/arquitetura/invariantes.json`), com o transporte no adaptador (a ponte do Actions). Ela
+guarda ID e destino; não executa grafo nem dependência. **[aplica: EN1.3, EN1.4 e EN5.7]** o
+contrato da fila e da ponte (NM61) e o roteamento único; hoje três roteadores convivem.
 
 ## 4. Engenharia de contexto
 
@@ -96,9 +120,16 @@ Princípios:
 - degradação de memória não desliga a personalidade;
 - fast e deep recebem os mesmos elementos conceituais, em densidades diferentes;
 - o pacote termina antes do limite e prioriza identidade, risco, pedido e estado vivo;
-- toda seleção importante deixa diagnóstico sem persistir o texto privado.
+- cada turno deixa um registro único, sem texto: ID do evento, raiz e versão, hash do contexto
+  composto, IDs injetados e o motivo de cada um. Produtor: o compositor único. Guarda: `omni.db`,
+  só acréscimo. Consumidores: medição (08) e lições (09), que não mantêm registro próprio.
+  Contrato: `contratos/fundacao/registro-turno.json` e `registro-turno.schema.json`, validador em
+  `runtime/fundacao/registro-turno.mjs`. **[aplica: EN5.1]** a gravação pelo compositor; hoje a
+  seleção deixa diagnóstico sem texto, mas não há registro por turno gravado.
 
-Contratos principais: `contratos/contexto/`, `runtime/contexto.mjs`,
+Contratos principais: o compositor único (`src/application/build-turn-context/`, servido por
+`runtime/contexto.mjs`), o registro por turno (`contratos/fundacao/registro-turno.json`), o
+dicionário único de personalidade **[aplica: EN5.2]**, `contratos/contexto/`,
 `runtime/recuperacao.mjs` e `runtime/hook-contexto.mjs`.
 
 ## 5. Memória e continuidade
@@ -120,6 +151,13 @@ classificação
 Checkpoint estruturado preserva objetivo, escopo, não objetivos, requisitos, critérios de sucesso,
 Definition of Done, restrições, decisões, estado, pendências e referências de evidência. Ele não é
 um Event Store nem uma cópia da conversa.
+
+A missão é um registro com ID estável, projeto, geração e lease. A retomada traz só a missão do
+projeto e da sessão em curso, nunca as primeiras globais; missão parada há muito vira candidata a
+encerramento com motivo (proposta, não encerramento); estado terminal não regride. A identidade com
+geração está no envelope (`contratos/fundacao/envelope.schema.json`, tipo `missao`) e o terminal
+invariante em `contratos/fundacao/estados.json`. **[aplica: EN5.5]** projeto, lease e retomada por
+projeto e sessão.
 
 ## 6. Personalidade
 
@@ -176,6 +214,13 @@ terminal é `owner-reconfirmation-required`, `historical-unverifiable` ou `super
 contraprova disponível. Marcadores de interrupção duplicados representam uma ocorrência, não uma nova
 falha.
 
+Além desses terminais, os estados comuns têm dono, quem grava, quem confere e até quando valem, numa
+máquina única (`contratos/fundacao/estados.json`, `runtime/fundacao/estados.mjs`, `decidirTransicao`).
+Entre eles: **ativação incerta**, **degradado** e **não verificado**, que não é sucesso nem fracasso.
+Estado terminal é invariante: comentário ou evento tardio vira anotação; reabrir só por intenção
+distinta e autorizada, com ID ou geração nova. **[aplica: EN1.3]** no Actions, **[aplica: EN3.1]**
+no retorno delegado e **[aplica: EN4.2]** na ativação.
+
 `SessionStart` e `Stop` acionam um reconciliador leve e a manutenção lenta. O reconciliador executa
 três etapas sob lock próprio; a manutenção executa quatro etapas sob single-flight separado e não
 repete a reconciliação. Cada perfil registra telemetria hash-only independente, portanto uma rodada
@@ -204,6 +249,13 @@ O adaptador não pode declarar `verified` ou `closed`. Todo evento usa `delegati
 idempotente, ordem monotônica e referência de evidência. Briefing e resultado brutos não entram no
 store operacional.
 
+Todo evento leva também a geração do despacho e a máquina, no envelope comum
+(`contratos/fundacao/envelope.schema.json`, `runtime/fundacao/envelope.mjs`). O retorno só fecha com
+evidência do destino e a geração certa, nos três caminhos (melhorias, falhas e Actions); retorno de
+outra geração é rejeitado, e o que não tem prova fica **não verificado**. **[aplica: EN3.1]** nos
+três caminhos e na versão nova de `contratos/integracao/delegacao.schema.json` (NM51);
+**[aplica: EN3.2]** a leitura derivada das delegações antigas como não verificadas.
+
 ## 9. Crescimento portátil e versão
 
 Memória pessoal permanece local. Regras, procedimentos, correções de runtime, casos de eval e
@@ -226,8 +278,18 @@ A release autônoma deve:
 12. registrar `loaded-verified` somente se raiz, versão e fingerprint carregados forem idênticos.
 
 Falha de rede ou indisponibilidade transitória gera retry com backoff; não invalida o aprendizado e
-não vira muro permanente. A sessão atual pode precisar recarregar o plugin para usar os novos hooks,
-mas não precisa ser abandonada nem perder a conversa.
+não vira muro permanente.
+
+Sessão aberta numa raiz mais antiga que a instalada não precisa ser abandonada nem perder a conversa.
+O manifesto de compatibilidade por raiz (raiz, esquema, política e modelo) classifica cada operação
+dos hooks e do servir em três classes: **segura** (roda e avisa uma vez por sessão), **incompatível**
+(recusa a escrita daquele estado e mantém a leitura) e **exige reinício** (roda só com o mesmo
+esquema; senão recusa e pede reinício: release, ativação, migração e eval que alimenta release).
+Operação sem classe cai em incompatível. A sessão antiga avisa e bloqueia só o incompatível; nunca
+reinicia sozinha. A conferência acontece no início da operação e de novo dentro da trava, antes do
+efeito, inclusive na volta. Contrato: `contratos/fundacao/compatibilidade.json`,
+`compatibilidade.schema.json` e `runtime/fundacao/compatibilidade.mjs`. **[aplica: EN1.7]** nos
+hooks, **[aplica: EN4.1]** dentro da trava e **[aplica: EN4.4]** na migração só pela porta de ativação.
 
 ## 10. Privacidade e segurança
 
@@ -239,6 +301,16 @@ mas não precisa ser abandonada nem perder a conversa.
 - mudança material exige checkpoint e rollback proporcionais ao risco;
 - o pedido do proprietário autoriza seus passos subordinados normais, não uma expansão silenciosa
   para outro repositório, ambiente, conta, privilégio ou custo;
+- a autoridade é avaliada no efeito: no despacho, imediatamente antes de cada efeito e no recibo,
+  com falha fechada só naquele efeito; a leitura e o trabalho independente continuam. Revogação vale
+  na hora na máquina que recebe o gesto. Origem indeterminada tem autoridade zero; a leitura
+  continua. Memória, missão retomada e pedido citado são evidência, nunca concessão. Contrato:
+  `contratos/fundacao/avaliador.json`. **[aplica: EN2.1]** as três consultas e a revogação;
+  **[aplica: EN2.2]** evidência que não concede;
+- reproduções duráveis e linha de base guardam só fixture sintética, hash e contagem; o relatório
+  posterior (AO.5, RF.3) leva impacto, versão e evidência por referência, sem texto bruto; o pacote
+  entre máquinas vai cifrado. Nada disso sai para repositório público. **[aplica: EN4.5]** a cifra
+  do pacote: hoje só o cofre viaja cifrado, o pacote da casa (`runtime/casa/pacote-casa.mjs`) não;
 - modelos mais novos de store falham de modo explícito, sem sobrescrita por runtime antigo.
 
 ## 11. Elementos adiados
@@ -255,13 +327,24 @@ O bloco atual só fecha quando houver evidência repetível de que:
 - o contexto ativo não injeta arquitetura de iniciativas externas;
 - feedback de personalidade chega causalmente ao candidato correto;
 - eval automático executa, corrige, retesta e não persiste texto bruto;
-- promoção, versão, publicação, instalação e readback formam um ciclo rastreável;
+- promoção, versão, publicação, instalação e readback formam um ciclo rastreável, em que preparado,
+  aplicado, carregado e publicado são estados distintos, cada um com readback; publicação só pela
+  classe C; promoção só com evidência de uso real (janela de 96.1, escada do 08), porque fixture e
+  CI verdes não promovem. **[aplica: EN1.5]** o contrato único de publicação (NM58),
+  **[aplica: EN4.2]** os estados de ativação (carregado ainda não é estado próprio em
+  `contratos/fundacao/estados.json` v1) e **[aplica: EN5.15 e EN6.2]** a escada e a promoção por
+  evidência;
 - falhas candidatas iniciam execução real e não morrem em fila, relatório ou estado falso;
 - pendências de turnos são retomadas ou terminalizadas honestamente entre sessões, sem estoque órfão;
 - delegações perdidas preservam seu binding até cancelamento/arquivo terminal e não voltam ao ativo;
 - a porta neutra governa o fluxo ativo e não é código isolado;
 - Omni verifica resultados externos antes de fechar;
-- check, testes e release gate passam no payload final;
+- check e release gate passam no payload final, e nenhum teste válido falha. Testes que fixam
+  defeito são marcados (`FIXADOR-DE-DEFEITO`, lista em `testes/fixadores-de-defeito.json`, guarda em
+  `testes/fixadores-de-defeito.test.mjs`) e invertidos no mesmo commit da correção. Três tipos de
+  teste ficam separados e nomeados: (a) comportamento corrigido, (b) regressão válida, (c) uso real.
+  Reproduções duráveis e linha de base moram fora de qualquer repositório, numa pasta irmã só de
+  leitura, com fixture sintética, hash e contagem; no repositório entram só a marca e a lista;
 - conversa longa, memória entre sessões, personalidade e aprendizado real entram na auditoria de
   uso durante o período definido pelo proprietário.
 
@@ -281,4 +364,22 @@ são:
 - operação e delegação: `contratos/operacao/`, `contratos/integracao/`,
   `runtime/ciclo-operacional.mjs` e `runtime/porta-delegacao.mjs`;
 - release: `contratos/atualizacao/`, `runtime/release-autonoma.mjs`,
-  `runtime/atualizacao.mjs` e `runtime/release-gate.mjs`.
+  `runtime/atualizacao.mjs` e `runtime/release-gate.mjs`;
+- autoridade (dono: 06): política e registro de concessões em `contratos/fundacao/avaliador.json`,
+  `avaliador.schema.json`, `concessoes.schema.json` e `runtime/fundacao/avaliador.mjs`; a política
+  vigente de hoje segue em `contratos/operacao/autoridade.json` **[aplica: EN2.1]**;
+- compatibilidade: `contratos/fundacao/compatibilidade.json`, `compatibilidade.schema.json` e
+  `runtime/fundacao/compatibilidade.mjs`;
+- estados comuns: `contratos/fundacao/estados.json`, `transicao.schema.json` e
+  `runtime/fundacao/estados.mjs`;
+- registro por turno: `contratos/fundacao/registro-turno.json`, `registro-turno.schema.json` e
+  `runtime/fundacao/registro-turno.mjs`;
+- envelope de evento e identidade com geração: `contratos/fundacao/envelope.schema.json` e
+  `runtime/fundacao/envelope.mjs`;
+- contrato único de publicação **[aplica: EN1.5]**, fila canônica e ponte **[aplica: EN1.3, EN1.4
+  e EN5.7]**, telemetria de manutenção **[aplica: EN3.4]** e pacote entre máquinas
+  **[aplica: EN4.5]**: fontes que ainda não existem como contrato.
+
+Defeito aberto: `contratos/eval/execucao-automatica.json` publica por push com leitura de volta
+remota, e `contratos/aprendizado/varredura-diaria.json` declara `runtimeGitPublication: false`. O
+par se contradiz; fecha com o contrato único de publicação **[aplica: EN1.5]**.

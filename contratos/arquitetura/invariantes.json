@@ -42,6 +42,13 @@
     "embeddedExecutionPlatform": false,
     "forbiddenComponents": ["task-manager", "dag", "graph-engine", "event-store", "artifact-registry", "agent-sdk", "harness"],
     "forbiddenComponentsMeaning": "Proibe o Omni de orquestrar execucao: agendar, encadear, despachar em grafo ou executar tarefas de agentes como plataforma. Nao proibe registrar e observar o trabalho do proprietario.",
+    "recordAndDecisionAllowed": {
+      "source": "plano r34, NM31; nota de aplicacao do ADR-002",
+      "allowed": ["registro-de-job", "registro-de-demanda", "fila-canonica-com-id-e-destino", "avaliador-de-autoridade", "registro-de-concessoes"],
+      "meaning": "Registro e decisao, permitidos: guardam ID, destino e estado, ou decidem sim ou nao para um efeito. Nao executam, nao agendam e nao encadeiam execucao.",
+      "clock": "host: hooks e Agendador do Windows. O Omni nao agenda nem encadeia execucao.",
+      "grantsAuthority": false
+    },
     "ownerWorkRegistry": {
       "allowed": true,
       "role": "delegador-e-observador-macro",
