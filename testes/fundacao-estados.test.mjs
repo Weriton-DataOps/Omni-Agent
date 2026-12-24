@@ -177,9 +177,7 @@ test('registro de transição: válido passa; campo fora, valor fora e transiç�
   assert.deepEqual(validarRegistroTransicao(undefined).erros, ['transicao: ausente'])
 })
 
-test('concluída → na fila por comentário é transição recusada: a ponte não pede resposta em execução terminal', {
-  todo: 'EN1.3 · AC09 — a ponte aplica a guarda terminal do contrato de estados'
-}, () => {
+test('concluída → na fila por comentário é transição recusada: a ponte não pede resposta em execução terminal', () => {
   const AGORA = Date.parse('2026-12-24T12:00:00Z')
   const minutos = (n) => n * 60_000
   const execucao = {

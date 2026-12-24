@@ -30,7 +30,16 @@ function oraculoFalso(execucoes, { mesa = { raiz: 'C:\\U\\Actions', projetos: PR
     chamadas.push({ agente, metodo, rota, corpo, papel: opcoes.papel })
     let m
     if (metodo === 'GET' && rota === '/v1/actions/execucoes?estado=pendente') {
-      return { status: 200, corpo: { execucoes: [...fila.values()].filter((e) => e.estado === 'na fila').map((e) => structuredClone(e)) } }
+      // EN1.3: a caixa do carteiro é a fila e, depois dela, a execução com atualização em voo não entregue
+      const pendente = (e) => (e.eventos ?? []).some((ev) => ev.atualizacao && !ev.entregueEm)
+      const lista = [...fila.values()]
+      return { status: 200, corpo: { execucoes: [...lista.filter((e) => e.estado === 'na fila'), ...lista.filter((e) => e.estado !== 'na fila' && pendente(e))].map((e) => structuredClone(e)) } }
+    }
+    if (metodo === 'POST' && (m = /^\/v1\/actions\/execucoes\/([\w-]+)\/atualizacao-entregue$/.exec(rota))) {
+      const ev = fila.get(m[1])?.eventos?.[corpo.evento]
+      if (!ev?.atualizacao || ev.entregueEm) return { status: 409, corpo: { ok: false, erro: 'não há atualização pendente nesse evento' } }
+      Object.assign(ev, { entregueEm: 2, entregueA: corpo.sessao })
+      return { status: 200, corpo: { ok: true, dados: { id: m[1], estado: fila.get(m[1]).estado } } }
     }
     if (metodo === 'GET' && rota === '/v1/actions/mesa') return mesa === null ? { status: 0, corpo: { ok: false, erro: 'fora do ar' } } : { status: 200, corpo: mesa }
     if (metodo === 'GET' && (m = /^\/v1\/actions\/pontos\/([a-z0-9-]+)$/.exec(rota))) return PONTOS[m[1]] ? { status: 200, corpo: PONTOS[m[1]] } : naoAchou
@@ -230,6 +239,52 @@ test('resposta em execução que nunca foi entregue não vira pedido de resposta
   const pedido = pedidos.get(entregas[0].arquivo)
   assert.doesNotMatch(pedido, /Resposta do Weriton/)
   assert.doesNotMatch(pedido, /perdida/)
+})
+
+// EN1.3 (caso #15): o comentário numa execução em voo não a devolve à fila; vira atualização para a mesma
+// sessão, mesmo depois de a sessão gravar outro estado, e o estado não se mexe por isso.
+const EM_VOO = (estado, extra = {}) => execucao(ID, {
+  instrucao: `[rick] issue #15 — https://exemplo.invalid/Actions/issues/15\nsintético`,
+  estado, destino: { nome: 'omni-24', cwd: 'C:\\U\\Omni' },
+  eventos: [
+    { estado: 'na fila', nota: 'aberta pela ponte (pedido de Trama)' },
+    { estado: 'enviada', nota: 'entregue a omni-24' },
+    { estado: 'enviada', nota: 'atualização pela ponte (comentário de Trama na issue): Trama · isto é do Squad', atualizacao: 'Trama · isto é do Squad', ator: 'ponte', geracao: 1 },
+    { estado: 'bloqueada', nota: 'trabalho de outro projeto' }
+  ].slice(0, estado === 'bloqueada' ? 4 : 3),
+  ...extra
+})
+
+test('EN1.3 #15: atualização em voo vai à MESMA sessão como comentário de fora, sem assumir e sem mexer no estado', async () => {
+  for (const estado of ['enviada', 'bloqueada']) {
+    const o = oraculoFalso([EM_VOO(estado)])
+    const { carteiro, entregas, pedidos, recibos } = montar(o)
+    await carteiro.tocar('oraculo')
+    assert.deepEqual(entregas.map((e) => e.nome), ['omni-24'], `${estado}: a mesma sessão`)
+    const pedido = pedidos.get(entregas[0].arquivo)
+    assert.match(pedido.split('\n')[0], /comentário de fora/)
+    assert.match(pedido, /isto é do Squad/)
+    assert.doesNotMatch(pedido, /Resposta do Weriton/)
+    const rotas = rotasDe(o)
+    assert.ok(!rotas.some((r) => r.endsWith('/assumir') || r.endsWith('/estado')), `${estado}: nem assumir nem estado: ${rotas.join(', ')}`)
+    assert.equal(o.fila.get(ID).estado, estado, 'o estado é o que a sessão gravou')
+    assert.equal(o.fila.get(ID).eventos[2].entregueA, 'omni-24')
+    assert.deepEqual(recibos.map((r) => r.estado), ['assumido'])
+    // segunda volta: nada pendente, nada entregue de novo
+    await carteiro.tocar('oraculo')
+    assert.equal(entregas.length, 1)
+  }
+})
+
+test('EN1.3: sem a sessão da execução viva, a atualização espera em silêncio e continua pendente', async () => {
+  const o = oraculoFalso([EM_VOO('enviada', { destino: { nome: 'fechada-9' } })])
+  const { carteiro, entregas, recibos } = montar(o)
+  await carteiro.tocar('oraculo')
+  assert.deepEqual(entregas, [], 'não vai para outra sessão')
+  assert.deepEqual(recibos, [])
+  assert.ok(!rotasDe(o).some((r) => r.endsWith('/estado')), 'nada de "sem sessão" numa execução em voo')
+  assert.equal(o.fila.get(ID).eventos[2].entregueEm, undefined)
+  await carteiro.parar()
 })
 
 test('assumir que falha sem ser 409: nada é entregue, recibo falhou com o erro', async () => {

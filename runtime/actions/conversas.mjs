@@ -90,9 +90,11 @@ const ESPERA_DO_ESTADO = {
   concluida: null
 }
 
+// anotação e atualização em voo (EN1.3) carregam o estado de agora, mas não são ele: a frase vem do
+// evento que o pôs
 const eventoDoEstado = (ex) => {
   const eventos = ex?.eventos ?? []
-  return [...eventos].reverse().find((e) => e.estado === ex?.estado) ?? eventos.at(-1) ?? null
+  return [...eventos].reverse().find((e) => e.estado === ex?.estado && !e.anotacao && !e.atualizacao) ?? eventos.at(-1) ?? null
 }
 
 // A situação de uma execução solta (a demanda da caixa, que não nasceu de mensagem dirigida).

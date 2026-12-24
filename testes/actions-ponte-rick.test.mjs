@@ -561,6 +561,56 @@ test('comentário anterior ao último evento não volta para a execução', () =
   assert.deepEqual(tipos(plano({ issues: [issue], execucoes: [ex], projetos: PROJETOS, agora: AGORA })), [])
 })
 
+// ── EN1.3: comentário nunca muda estado (r34 P0-2, CF3, Q4, caso #15) ──────────────────────────────
+const issueDe = (ex, comentarios, etiquetas = ['feita']) => ({
+  numero: 7, url: 'u', titulo: 't', corpo: 'Trama · x\nprojeto: Omni', etiquetas, comentarios: [
+    ...(ex.eventos ?? []).map((ev, i) => ({ id: `e${i}`, corpo: corpoComentario(ev.estado, String(ev.nota ?? ''), `evento/${ex.id}/${i}`), em: emMs(ex.atualizadoEm) + 1 })),
+    ...comentarios
+  ]
+})
+
+test('EN1.3 prova-B invertida: "Trama · obrigado, ok" numa concluída é anotação, nunca responder-execucao', () => {
+  const ex = EXEC({ estado: 'concluida', atualizadoEm: '2026-12-09T14:30:00.000Z', eventos: [{ em: '2026-12-09T14:30:00.000Z', estado: 'concluida', nota: 'feito' }] })
+  const acoes = plano({ issues: [issueDe(ex, [{ id: 'c1', corpo: 'Trama · obrigado, ok', em: Date.parse('2026-12-09T14:55:00.000Z') }])], execucoes: [ex], projetos: PROJETOS, agora: AGORA })
+  assert.deepEqual(tipos(acoes), ['anotar-execucao', 'comentar'])
+  assert.equal(acoes[0].geracao, 1)
+  assert.match(acoes[1].corpo, /^Omni · feita: anotei o seu comentário na execução, que continua concluida: comentário aqui não reabre nem destrava/)
+})
+
+test('EN1.3 CF3: bloqueada sem palavra de portão e falhou também só anotam — o texto não destrava', () => {
+  for (const estado of ['bloqueada', 'falhou', 'sem sessão']) {
+    const ex = EXEC({ estado, atualizadoEm: '2026-12-09T14:30:00.000Z', eventos: [{ em: '2026-12-09T14:30:00.000Z', estado, nota: 'trabalho de outro projeto (Squad de Dados)' }] })
+    const acoes = plano({ issues: [issueDe(ex, [{ id: 'c2', corpo: 'Trama · atenção, isto é do Squad', em: Date.parse('2026-12-09T14:55:00.000Z') }], ['esperando-weriton'])], execucoes: [ex], projetos: PROJETOS, agora: AGORA })
+    assert.ok(!tipos(acoes).includes('responder-execucao'), `${estado}: comentário não devolve à fila`)
+    assert.deepEqual(tipos(acoes).filter((t) => t !== 'etiquetar'), ['anotar-execucao', 'comentar'], estado)
+  }
+})
+
+test('EN1.3 #15: em voo, o comentário escrito entre o despacho e o relato da sessão ainda é atualização (0 perdido pelo filtro de tempo)', () => {
+  const ex = EXEC({
+    estado: 'andando', geracao: 2, criadoEm: '2026-12-09T14:00:00.000Z', atualizadoEm: '2026-12-09T14:30:00.000Z',
+    eventos: [{ em: '2026-12-09T14:30:00.000Z', estado: 'andando', nota: 'começando' }]
+  })
+  const acoes = plano({ issues: [issueDe(ex, [{ id: 'c3', corpo: 'Trama · complemento', em: Date.parse('2026-12-09T14:29:00.000Z') }], ['andando'])], execucoes: [ex], projetos: PROJETOS, agora: AGORA })
+  const r = acoes.find((a) => a.tipo === 'responder-execucao')
+  assert.ok(r, JSON.stringify(tipos(acoes)))
+  assert.equal(r.texto, 'Trama · complemento')
+  assert.equal(r.geracao, 2, 'a ponte diz a geração que viu')
+})
+
+test('EN1.3: anotação e atualização em voo ficam no banco, mas não viram comentário de estado na issue', () => {
+  const ex = EXEC({
+    estado: 'andando', atualizadoEm: '2026-12-09T14:30:00.000Z',
+    eventos: [
+      { em: '2026-12-09T14:30:00.000Z', estado: 'andando', nota: 'começando' },
+      { em: '2026-12-09T14:31:00.000Z', estado: 'andando', nota: 'atualização pela ponte (comentário na issue): x', atualizacao: 'x', geracao: 1 },
+      { em: '2026-12-09T14:32:00.000Z', estado: 'andando', nota: 'anotação pela ponte', anotacao: true, geracao: 1 }
+    ]
+  })
+  const acoes = plano({ issues: [{ numero: 7, url: 'u', titulo: 't', corpo: 'projeto: Omni', etiquetas: ['andando'], comentarios: [] }], execucoes: [ex], projetos: PROJETOS, agora: AGORA })
+  assert.deepEqual(acoes.filter((a) => a.tipo === 'comentar').map((a) => a.chave), [`evento/${ex.id}/0`])
+})
+
 test('pergunta de andamento pede o ok dele e não publica nada sozinha', () => {
   const base = {
     numero: 7, url: 'u', titulo: 't', corpo: 'projeto: Omni', etiquetas: ['demanda'],
@@ -977,6 +1027,17 @@ test('lote 9, item 4: só a conclusão é publicada, uma vez, endereçada a quem
     assert.deepEqual(plano({ issues: [PR([DA_TRAMA()])], execucoes: [fim('a resposta é 412', estado)], projetos: PROJETOS, agora: AGORA }), [],
       `${estado} não publica: só a conclusão fala no GitHub`)
   }
+
+  // EN1.3, Q22: reaberta pela tela e concluída de novo, a geração 2 publica a resposta nova uma vez, e a da
+  // geração 1 (já publicada) não se repete
+  const segunda = fim('agora é 415, com o lote novo')
+  segunda.geracao = 2
+  const comA1 = PR([DA_TRAMA(), { id: 777, corpo: c.corpo, em: AGORA - 10_000 }])
+  const g2 = plano({ issues: [comA1], execucoes: [segunda], projetos: PROJETOS, agora: AGORA })
+  assert.deepEqual(g2.map((a) => a.chave), ['conversa/20261216-090000-aaaa/g2/fim'])
+  assert.match(g2[0].corpo, /agora é 415/)
+  const comA2 = PR([DA_TRAMA(), { id: 777, corpo: c.corpo, em: AGORA - 10_000 }, { id: 778, corpo: g2[0].corpo, em: AGORA - 5_000 }])
+  assert.deepEqual(plano({ issues: [comA2], execucoes: [segunda], projetos: PROJETOS, agora: AGORA }), [])
 })
 
 test('lote 9, item 6: a fresta medida no ar — pergunta na conversa não vira pedido de ok', () => {

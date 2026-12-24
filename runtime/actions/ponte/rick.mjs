@@ -115,6 +115,9 @@ const POR_ESTADO = {
   concluida: 'feita'
 }
 export const etiquetaDe = (estado) => POR_ESTADO[estado] ?? 'peguei'
+// Em voo: a execução está com (ou a caminho de) uma sessão. Fora disso ela está parada, e comentário só
+// anota (EN1.3). Espelha ESTADOS_EM_VOO de actions/execucoes.mjs, que importa deste módulo.
+export const ESTADOS_EM_VOO_DA_PONTE = ['na fila', 'enviada', 'andando']
 
 // ── a importação (lote 4, item 1) ───────────────────────────────────────────────────────────
 // Etiqueta → estado em que a execução NASCE, sem despacho. É o caminho contrário do `etiquetaDe`: a issue
@@ -346,7 +349,7 @@ export const COMO_RESPONDER = 'Isto é conversa no Actions, não tarefa de execu
 // Conclusão sem resposta não vira comentário: "ok", "feito" e afins não dizem nada a quem perguntou.
 const SEM_RESPOSTA = /^(ok|feito|pronto|fim|nada|sem nota|conclu[ií]d[ao]s?)\.?$/i
 export function respostaDaConversa(ex) {
-  const ev = [...(ex?.eventos ?? [])].reverse().find((e) => e?.estado === 'concluida')
+  const ev = [...(ex?.eventos ?? [])].reverse().find((e) => e?.estado === 'concluida' && !e?.anotacao)
   const t = String(ev?.nota ?? '').trim()
   return !t || SEM_RESPOSTA.test(t) ? '' : t
 }
@@ -525,26 +528,43 @@ export function plano({ issues = [], execucoes = [], projetos = [], pedidos = []
     // ---- cada evento de estado vira comentário, uma vez ----
     // `desdeEvento` é o começo do acompanhamento: uma importada que foi à fila não tem os eventos do
     // retrato comentados retroativamente, senão a importação silenciosa viraria barulho um dia depois.
+    // Anotação e atualização em voo (EN1.3) não são estado: quem as publica é o "anotei"/"levei" abaixo.
     for (const [i, ev] of (ex.eventos ?? []).entries()) {
       if (i < (ex.desdeEvento ?? 0)) continue
+      if (ev?.anotacao || ev?.atualizacao) continue
       const chave = `evento/${ex.id}/${i}`
       comentar(issue, ev.estado, String(ev.nota ?? '').slice(0, 1000), chave)
     }
     etiquetar(issue, etiquetaDe(ex.estado))
 
-    // ---- comentário novo depois do último evento ----
-    const desde = emMs(ex.atualizadoEm ?? ex.criadoEm)
+    // ---- comentário novo: em voo vira atualização, parada vira anotação (EN1.3) ----
+    // Comentário de agente nunca muda o estado (contrato de estados do G0: o gatilho `comentario` só
+    // anota). Em voo, ele vai à MESMA sessão como atualização da mesma geração, sem voltar à fila — e conta
+    // desde a criação, não desde o último evento: o comentário escrito entre o despacho e o relato da
+    // sessão também é atualização, e o livro-caixa (`resposta/<ex>/<id>`) impede repetir. Parada
+    // (concluída, bloqueada, falhou, sem sessão), ele vira anotação desde o último evento, e reabrir é dele,
+    // pela tela (resposta ou reenvio), com geração nova.
+    const emVoo = ESTADOS_EM_VOO_DA_PONTE.includes(ex.estado)
+    const desde = emMs(emVoo ? ex.criadoEm : ex.atualizadoEm ?? ex.criadoEm)
+    const geracao = Number.isSafeInteger(ex.geracao) && ex.geracao >= 1 ? ex.geracao : 1
     const novos = comigo.filter((c) => emMs(c.em) > desde)
     for (const c of novos) {
       const chave = `resposta/${ex.id}/${c.id}`
       if (jaPublicado(issue, chave)) continue
-      const trava = ['bloqueada', 'sem sessão', 'falhou'].includes(ex.estado) ? portao(ultimaNota(ex)) : null
-      if (trava) {
+      const texto = String(c.corpo ?? '').slice(0, 4000)
+      if (emVoo) {
+        acoes.push({ tipo: 'responder-execucao', issue: issue.numero, execucao: ex.id, texto, geracao, chave })
+        comentar(issue, 'peguei', 'levei o seu comentário para a execução.', chave)
+        continue
+      }
+      acoes.push({ tipo: 'anotar-execucao', issue: issue.numero, execucao: ex.id, texto, geracao, chave })
+      const trava = portao(ultimaNota(ex))
+      if (trava && ex.estado !== 'concluida') {
         comentar(issue, 'esperando-weriton', `anotei, mas isto esbarra em ${trava.nome}: comentário aqui não libera. O ok é dele, no PC ou no WhatsApp dele.`, chave)
         etiquetar(issue, 'esperando-weriton')
       } else {
-        acoes.push({ tipo: 'responder-execucao', issue: issue.numero, execucao: ex.id, texto: String(c.corpo ?? '').slice(0, 4000), chave })
-        comentar(issue, 'peguei', 'levei o seu comentário para a execução.', chave)
+        comentar(issue, etiquetaDe(ex.estado),
+          `anotei o seu comentário na execução, que continua ${ex.estado}: comentário aqui não reabre nem destrava. Reabrir é dele, pela tela do Actions.`, chave)
       }
     }
   }
@@ -599,7 +619,10 @@ export function plano({ issues = [], execucoes = [], projetos = [], pedidos = []
       if (m.numero !== Number(pr.numero) || ex.estado !== 'concluida') continue
       const resposta = respostaDaConversa(ex)
       if (!resposta) continue
-      const chave = `conversa/${ex.id}/fim`
+      // reaberta pela tela, a execução está noutra geração (EN1.3, Q22): a conclusão nova é outro efeito,
+      // com chave própria, e a da geração anterior não se repete. A geração 1 mantém a chave de sempre.
+      const g = Number.isSafeInteger(ex.geracao) && ex.geracao > 1 ? ex.geracao : 1
+      const chave = g > 1 ? `conversa/${ex.id}/g${g}/fim` : `conversa/${ex.id}/fim`
       if (jaPublicado(pr, chave)) continue
       acoes.push({ tipo: 'comentar', issue: pr.numero, estado: 'conversa', nota: resposta, chave, corpo: corpoDaConversa(resposta, m.autor, chave) })
     }

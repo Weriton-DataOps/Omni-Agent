@@ -432,8 +432,11 @@ export async function umaVolta({ gh, api, agora = () => Date.now(), registrar = 
       // retrato e NÃO chama o despachante (lote 4, item 1)
       if (a.estado) corpo.estado = a.estado
       await api('POST', '/actions/execucoes', corpo)
-    } else if (a.tipo === 'responder-execucao') await api('POST', `/actions/execucoes/${a.execucao}/responder`, { texto: a.texto })
-    else if (a.tipo === 'enfileirar-execucao') await api('POST', `/actions/execucoes/${a.execucao}/enfileirar`)
+    } else if (a.tipo === 'responder-execucao' || a.tipo === 'anotar-execucao') {
+      // a mesma rota para as duas (EN1.3): quem decide o que o comentário vira é o servidor, pela geração e
+      // pelo estado de agora; o plano só diz o que viu. Comentário nunca muda estado.
+      await api('POST', `/actions/execucoes/${a.execucao}/responder`, { texto: a.texto, ...(a.geracao ? { geracao: a.geracao } : {}) })
+    } else if (a.tipo === 'enfileirar-execucao') await api('POST', `/actions/execucoes/${a.execucao}/enfileirar`)
     else if (a.tipo === 'concluir-execucao') await api('POST', `/actions/execucoes/${a.execucao}/concluir`)
     else if (a.tipo === 'pedir-ok') {
       await api('POST', '/actions/resumos', { chave: a.chave, issue: a.issue, url: a.url, pergunta: a.pergunta })

@@ -178,6 +178,19 @@ async function arquivosAbaixo(pasta, aceitar) {
   return saida
 }
 
+// Desde o G1, a EN dona liga o consumidor e o declara no contrato (`aplicacao.*.modulo` em
+// contratos/fundacao/*.json; EN1.3 foi o primeiro). Fora desses módulos declarados, nada importa a
+// fundação: consumidor não declarado continua reprovando aqui.
+async function aplicadoresDeclarados() {
+  const pasta = join(RAIZ_REPO, 'contratos', 'fundacao')
+  const declarados = new Set()
+  for (const nome of (await readdir(pasta)).filter((n) => n.endsWith('.json'))) {
+    const doc = JSON.parse(await readFile(join(pasta, nome), 'utf8'))
+    for (const regra of Object.values(doc?.aplicacao ?? {})) if (typeof regra?.modulo === 'string') declarados.add(regra.modulo)
+  }
+  return [...declarados].sort()
+}
+
 test('G0 só contrato: nenhum hook, servir, rotina ou adaptador importa runtime/fundacao', async () => {
   const pastaFundacao = join(RAIZ_REPO, 'runtime', 'fundacao') + sep
   const codigo = (nome) => /\.(?:mjs|cjs|js|ts|ps1|json)$/.test(nome)
@@ -188,9 +201,9 @@ test('G0 só contrato: nenhum hook, servir, rotina ou adaptador importa runtime/
   assert.ok(candidatos.length > 50, 'a varredura precisa enxergar o runtime inteiro')
   const importadores = []
   for (const caminho of candidatos) {
-    if (/fundacao[\\/]/.test(await readFile(caminho, 'utf8'))) importadores.push(relative(RAIZ_REPO, caminho))
+    if (/fundacao[\\/]/.test(await readFile(caminho, 'utf8'))) importadores.push(relative(RAIZ_REPO, caminho).split(sep).join('/'))
   }
-  assert.deepEqual(importadores, [])
+  assert.deepEqual(importadores.sort(), await aplicadoresDeclarados())
 })
 
 test('evento do ciclo atual carrega máquina, produtor com versão e referências e passa no envelope v1', {
