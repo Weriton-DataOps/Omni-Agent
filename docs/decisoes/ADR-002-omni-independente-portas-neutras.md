@@ -46,3 +46,22 @@ As seções 15–18, 31 e 35–38 são referência externa e não normativa para
 menção direta a OverCore, Harness, SDK, Task Manager, DAG, Event Store ou Artifact Registry fica
 subordinada a este ADR.
 
+## Nota de aplicação (plano r34, NM30, 24/12/2026)
+
+Esta nota não muda a decisão acima. Ela só diz onde cabem as peças novas do plano r34, para que
+"registro" e "decisão" não sejam lidos como plataforma. Se o proprietário preferir, a nota vira um
+ADR novo curto; a forma é decisão dele.
+
+| Peça | Onde cabe | Por que não viola |
+|---|---|---|
+| Avaliador de autoridade | núcleo: `src/core/authority/evaluate.ts` (função pura) e a interface única do G0 em `contratos/fundacao/avaliador.json` e `runtime/fundacao/avaliador.mjs` | decide sim ou não para um efeito; não executa, não agenda, não encadeia |
+| Registro de concessões e revogações | tabela tipada no `omni.db`, esquema em `contratos/fundacao/concessoes.schema.json` | registro de um tipo, com esquema próprio; não reconstrói o estado do sistema por eventos, então não é Event Store |
+| Fila canônica | registro de demandas do dono (`ownerWorkRegistry` em `contratos/arquitetura/invariantes.json`), com o transporte no adaptador (a ponte do Actions) | fila por ID e destino, sem grafo nem dependência executada pelo Omni; sessão não repassa trabalho por mensagem |
+| Registro de job do AO | registro e observação dos relógios que já existem (hooks e Agendador do Windows) | o relógio continua no host; o Omni não agenda nem encadeia execução |
+| Registro por turno e registro canônico de entidades | registros do próprio aprendizado no `omni.db` (`contratos/fundacao/registro-turno.json`) | não guardam artefato de plataforma externa, então não são Artifact Registry |
+| Reproduções duráveis e fixadores | testes com fixture sintética: os fixadores no próprio repositório (`testes/fixadores-de-defeito.json`), as reproduções e a linha de base numa pasta irmã fora de qualquer repositório | não são Harness externo |
+
+A execução continua com o Claude Code como único motor, pela porta neutra; nada de SDK de agentes,
+orquestrador ou motor paralelo. Nenhuma linha desta nota concede autoridade: quem concede é o dono,
+pelo registro de concessões.
+
