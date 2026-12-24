@@ -105,6 +105,8 @@ async function iniciarTrabalhoReal(casa, id, { at } = {}) {
   const adapter = await adaptarInicioSubagenteClaude(casa, {
     hook_event_name: 'SubagentStart',
     session_id: sessionId,
+    // FIXADOR-DE-DEFEITO F08: inverter em EN3.1 (AC18; X17, X3, caso C) — hoje o helper manda delegation_id, campo que o host não envia;
+    // a correção manda o payload real do host e correlaciona pela alternativa do X17, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
     delegation_id: dispatch.request.delegationId,
     agent_id: `subagent-${startSequence}`,
     agent_type: 'background-subagent',
@@ -352,6 +354,8 @@ test('binding visible perdido e reatado antes do timeout e terminalizado depois 
       'visible'
     )
 
+    // FIXADOR-DE-DEFEITO F09: inverter em EN1.1 (AC07; X18, P0-3, K20) — hoje afirma a expiração como delegação cancelled, sem redespacho;
+    // a correção grava sem início confirmado e redespacha com geração e delegação novas, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
     const expired = await sincronizarAutomacaoFalhas(casa, { at: '2099-01-01T10:16:00.000Z' })
     assert.equal(expired.jobs[0].dispatchState, 'not-requested')
     assert.equal(expired.jobs[0].delegationId, null)
@@ -444,6 +448,8 @@ test('eval concluido nao rouba do subagente o fechamento com evidencia', async (
     assert.equal(synchronized.jobs[0].state, 'running')
     assert.equal(synchronized.jobs[0].evidenceFingerprint, null)
 
+    // FIXADOR-DE-DEFEITO F10: inverter em EN3.1 (AC18; X1, P1-10) — hoje afirma o job concluído sem ler a delegação;
+    // a correção exige relatada, verificada e encerrada antes do job concluído, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
     const completed = await concluirAutomacaoFalha(
       casa,
       started.job.id,

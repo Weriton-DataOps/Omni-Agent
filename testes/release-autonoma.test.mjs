@@ -589,6 +589,8 @@ test('eval aprovado publica, instala e fecha somente depois do readback exato', 
       installAndReadback: installFixture(installCalls),
       at: '2026-08-29T12:05:00.000Z'
     })
+    // FIXADOR-DE-DEFEITO F01: inverter em EN1.5 (AC10; P0-4, E6, V5) — hoje afirma eval aprovado publicado com commit 1 e push 1 sem o dono;
+    // a correção troca estas asserções por B1 preparado, commit 0, push 0, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
     assert.equal(result.result, 'published-loaded-verified')
     assert.equal(result.version, '0.21.3')
     assert.equal(result.publication, 'remote-commit-verified')
