@@ -582,8 +582,8 @@
   "aplicacao": {
     "terminal-nao-regride-actions": {
       "en": "EN1.3",
-      "modulo": null,
-      "exportacao": null
+      "modulo": "runtime/actions/execucoes.mjs",
+      "exportacao": "responderExecucao"
     },
     "retorno-delegado-por-geracao": {
       "en": "EN3.1",

@@ -15,7 +15,8 @@ import {
   clienteActions, lotesDoRetrato, principal, rotaPermitida, tokenGitHub, umaVolta
 } from '../runtime/actions/ponte/ponte.mjs'
 import { LIMITE_CORPO } from '../runtime/casa/api-omni.mjs'
-import { canaisParaGravar } from '../runtime/actions/ponte/rick.mjs'
+import { canaisParaGravar, corpoDaConversa, dirigidoA, formatoDoPara } from '../runtime/actions/ponte/rick.mjs'
+import { PERTO_DO_TETO, TETO_COMENTARIOS } from '../runtime/actions/ponte/ponte.mjs'
 
 // A ponte do Rick (módulo Actions do Omni; porte do test/ponte-rick.test.mjs do Oracle), inteira, contra um
 // repo FALSO: nenhum teste toca a rede, o Actions real ou o gh real.
@@ -561,6 +562,56 @@ test('comentário anterior ao último evento não volta para a execução', () =
   assert.deepEqual(tipos(plano({ issues: [issue], execucoes: [ex], projetos: PROJETOS, agora: AGORA })), [])
 })
 
+// ── EN1.3: comentário nunca muda estado (r34 P0-2, CF3, Q4, caso #15) ──────────────────────────────
+const issueDe = (ex, comentarios, etiquetas = ['feita']) => ({
+  numero: 7, url: 'u', titulo: 't', corpo: 'Trama · x\nprojeto: Omni', etiquetas, comentarios: [
+    ...(ex.eventos ?? []).map((ev, i) => ({ id: `e${i}`, corpo: corpoComentario(ev.estado, String(ev.nota ?? ''), `evento/${ex.id}/${i}`), em: emMs(ex.atualizadoEm) + 1 })),
+    ...comentarios
+  ]
+})
+
+test('EN1.3 prova-B invertida: "Trama · obrigado, ok" numa concluída é anotação, nunca responder-execucao', () => {
+  const ex = EXEC({ estado: 'concluida', atualizadoEm: '2026-12-09T14:30:00.000Z', eventos: [{ em: '2026-12-09T14:30:00.000Z', estado: 'concluida', nota: 'feito' }] })
+  const acoes = plano({ issues: [issueDe(ex, [{ id: 'c1', corpo: 'Trama · obrigado, ok', em: Date.parse('2026-12-09T14:55:00.000Z') }])], execucoes: [ex], projetos: PROJETOS, agora: AGORA })
+  assert.deepEqual(tipos(acoes), ['anotar-execucao', 'comentar'])
+  assert.equal(acoes[0].geracao, 1)
+  assert.match(acoes[1].corpo, /^Omni · feita: anotei o seu comentário na execução, que continua concluida: comentário aqui não reabre nem destrava/)
+})
+
+test('EN1.3 CF3: bloqueada sem palavra de portão e falhou também só anotam — o texto não destrava', () => {
+  for (const estado of ['bloqueada', 'falhou', 'sem sessão']) {
+    const ex = EXEC({ estado, atualizadoEm: '2026-12-09T14:30:00.000Z', eventos: [{ em: '2026-12-09T14:30:00.000Z', estado, nota: 'trabalho de outro projeto (Squad de Dados)' }] })
+    const acoes = plano({ issues: [issueDe(ex, [{ id: 'c2', corpo: 'Trama · atenção, isto é do Squad', em: Date.parse('2026-12-09T14:55:00.000Z') }], ['esperando-weriton'])], execucoes: [ex], projetos: PROJETOS, agora: AGORA })
+    assert.ok(!tipos(acoes).includes('responder-execucao'), `${estado}: comentário não devolve à fila`)
+    assert.deepEqual(tipos(acoes).filter((t) => t !== 'etiquetar'), ['anotar-execucao', 'comentar'], estado)
+  }
+})
+
+test('EN1.3 #15: em voo, o comentário escrito entre o despacho e o relato da sessão ainda é atualização (0 perdido pelo filtro de tempo)', () => {
+  const ex = EXEC({
+    estado: 'andando', geracao: 2, criadoEm: '2026-12-09T14:00:00.000Z', atualizadoEm: '2026-12-09T14:30:00.000Z',
+    eventos: [{ em: '2026-12-09T14:30:00.000Z', estado: 'andando', nota: 'começando' }]
+  })
+  const acoes = plano({ issues: [issueDe(ex, [{ id: 'c3', corpo: 'Trama · complemento', em: Date.parse('2026-12-09T14:29:00.000Z') }], ['andando'])], execucoes: [ex], projetos: PROJETOS, agora: AGORA })
+  const r = acoes.find((a) => a.tipo === 'responder-execucao')
+  assert.ok(r, JSON.stringify(tipos(acoes)))
+  assert.equal(r.texto, 'Trama · complemento')
+  assert.equal(r.geracao, 2, 'a ponte diz a geração que viu')
+})
+
+test('EN1.3: anotação e atualização em voo ficam no banco, mas não viram comentário de estado na issue', () => {
+  const ex = EXEC({
+    estado: 'andando', atualizadoEm: '2026-12-09T14:30:00.000Z',
+    eventos: [
+      { em: '2026-12-09T14:30:00.000Z', estado: 'andando', nota: 'começando' },
+      { em: '2026-12-09T14:31:00.000Z', estado: 'andando', nota: 'atualização pela ponte (comentário na issue): x', atualizacao: 'x', geracao: 1 },
+      { em: '2026-12-09T14:32:00.000Z', estado: 'andando', nota: 'anotação pela ponte', anotacao: true, geracao: 1 }
+    ]
+  })
+  const acoes = plano({ issues: [{ numero: 7, url: 'u', titulo: 't', corpo: 'projeto: Omni', etiquetas: ['andando'], comentarios: [] }], execucoes: [ex], projetos: PROJETOS, agora: AGORA })
+  assert.deepEqual(acoes.filter((a) => a.tipo === 'comentar').map((a) => a.chave), [`evento/${ex.id}/0`])
+})
+
 test('pergunta de andamento pede o ok dele e não publica nada sozinha', () => {
   const base = {
     numero: 7, url: 'u', titulo: 't', corpo: 'projeto: Omni', etiquetas: ['demanda'],
@@ -977,6 +1028,17 @@ test('lote 9, item 4: só a conclusão é publicada, uma vez, endereçada a quem
     assert.deepEqual(plano({ issues: [PR([DA_TRAMA()])], execucoes: [fim('a resposta é 412', estado)], projetos: PROJETOS, agora: AGORA }), [],
       `${estado} não publica: só a conclusão fala no GitHub`)
   }
+
+  // EN1.3, Q22: reaberta pela tela e concluída de novo, a geração 2 publica a resposta nova uma vez, e a da
+  // geração 1 (já publicada) não se repete
+  const segunda = fim('agora é 415, com o lote novo')
+  segunda.geracao = 2
+  const comA1 = PR([DA_TRAMA(), { id: 777, corpo: c.corpo, em: AGORA - 10_000 }])
+  const g2 = plano({ issues: [comA1], execucoes: [segunda], projetos: PROJETOS, agora: AGORA })
+  assert.deepEqual(g2.map((a) => a.chave), ['conversa/20261216-090000-aaaa/g2/fim'])
+  assert.match(g2[0].corpo, /agora é 415/)
+  const comA2 = PR([DA_TRAMA(), { id: 777, corpo: c.corpo, em: AGORA - 10_000 }, { id: 778, corpo: g2[0].corpo, em: AGORA - 5_000 }])
+  assert.deepEqual(plano({ issues: [comA2], execucoes: [segunda], projetos: PROJETOS, agora: AGORA }), [])
 })
 
 test('lote 9, item 6: a fresta medida no ar — pergunta na conversa não vira pedido de ok', () => {
@@ -1605,8 +1667,13 @@ test('lote 11: no teto de páginas a leitura NÃO se diz completa, e aí o banco
   const { gh } = casca({ repo: r, oraculo: oraculoFalso({ projetos: PROJETOS }) })
 
   const lida = await gh.comentarios(11)
-  assert.equal(lida.paginas, MAX_PAGINAS, 'a leitura para no teto')
+  // EN1.4 (P1-17): a janela é a dos 2.000 MAIS NOVOS — antes eram os mais velhos, e o 2.001º sumia
+  assert.equal(lida.paginas, MAX_PAGINAS + 1, 'a leitura vai até a última página')
   assert.equal(lida.comentarios.length, MAX_PAGINAS * POR_PAGINA)
+  assert.equal(lida.comentarios.at(-1).id, 500 + MAX_PAGINAS * POR_PAGINA + 6, 'o mais novo está na janela')
+  assert.equal(lida.comentarios[0].id, 507, 'os 7 mais velhos ficaram fora')
+  assert.equal(lida.total, MAX_PAGINAS * POR_PAGINA + 7)
+  assert.equal(lida.truncado, true)
   assert.equal(lida.completo, false, 'bateu no teto: a lista NUNCA passa por completa')
   // e o que a volta monta com isso não fecha o canal em pedaco nenhum
   const pedacos = lotesDoRetrato(canaisParaGravar([{
@@ -1647,6 +1714,111 @@ test('lote 11: o retrato vai em lotes que cabem no corpo, e canal dividido só f
   // canal pequeno sozinho continua num envio só, sem lista de ids à toa
   const [so7] = lotesDoRetrato(canaisParaGravar([issues[1]]))
   assert.equal(so7.length, 1)
+})
+
+// ── EN1.4 (r34 CF15, CF16, P1-4, P1-17): `para:` na linha 2, uma vez, escrito pela ponte; teto que avisa ──
+const linhasDe = (corpo) => corpo.split('\n')
+const linhasComPara = (corpo) => linhasDe(corpo).map((l, i) => (/^[ \t]*(?:\S+[ \t]*·[ \t]*)?\**[ \t]*para[ \t]*:/i.test(l) ? i + 1 : 0)).filter(Boolean)
+
+test('EN1.4 CF15: nota de várias linhas, com cabeçalho próprio, dois para: ou para: citado → um cabeçalho, para: só na linha 2', () => {
+  const casos = {
+    'várias linhas': 'resumo em uma linha\ndetalhe A\ndetalhe B',
+    'cabeçalho próprio': 'Omni · resumo\npara: Trama\ndetalhes',
+    'prefixo duplo': 'Omni · Omni · resumo\npara: Trama\ndetalhes',
+    'colado na assinatura': 'Omni · para: Trama\nresumo\ndetalhes',
+    'dois para:': 'resumo\npara: Rick\ncorpo\npara: Omni',
+    'para: citado numa lista': 'o formato combinado é:\n- primeira linha Omni · resumo\npara: Trama\nfim',
+    'para: em negrito na lista': 'resumo\n\n- **para:** Rick\n> para: Omni'
+  }
+  for (const [nome, nota] of Object.entries(casos)) {
+    const corpo = corpoDaConversa(nota, 'Trama', 'conversa/x/fim')
+    const linhas = linhasDe(corpo)
+    assert.match(linhas[0], /^Omni · /, `${nome}: linha 1 é a assinatura`)
+    assert.doesNotMatch(linhas[0], /^Omni · (?:\*\*)?Omni/, `${nome}: 0 prefixo duplicado`)
+    assert.equal(linhas.filter((l) => l.trimStart().startsWith(PREFIXO)).length, 1, `${nome}: um cabeçalho só`)
+    assert.equal(linhas[1], 'para: Trama', `${nome}: para: na linha 2`)
+    assert.deepEqual(linhasComPara(corpo), [2], `${nome}: uma linha para: só`)
+    assert.deepEqual(formatoDoPara(corpo), { linha: 2, invalido: null }, nome)
+    // 0 chamado falso: quem lê só a linha 2 vê a Trama, e ninguém mais
+    assert.deepEqual(paraDe(corpo), ['Trama'], nome)
+    for (const outro of ['Rick', 'Omni']) assert.equal(dirigidoA(corpo, outro), false, `${nome}: ${outro} não é chamado`)
+    assert.match(corpo, /<!-- omni:conversa\/x\/fim -->$/)
+  }
+  // o texto citado continua lá, para quem lê o Markdown, só sem chamar ninguém
+  assert.match(corpoDaConversa(casos['para: citado numa lista'], 'Trama', 'k'), /\npara\\: Trama\nfim/)
+  // linha 1 é o resumo: a primeira linha da nota
+  assert.equal(linhasDe(corpoDaConversa(casos['várias linhas'], 'Trama', 'k')).slice(0, 4).join('|'), 'Omni · resumo em uma linha|para: Trama|detalhe A|detalhe B')
+  // sem quem pediu, não há para: nenhum (aviso, ninguém responde)
+  assert.deepEqual(linhasComPara(corpoDaConversa(casos['cabeçalho próprio'], null, 'k')), [])
+  // status e recibo nunca levam para: (CF.4)
+  assert.deepEqual(linhasComPara(corpoComentario('concluida', 'Omni · feito\npara: Rick\nvê aí', 'evento/x/1')), [])
+  assert.doesNotMatch(corpoComentario('concluida', 'Omni · feito', 'k'), /Omni · concluida: Omni ·/)
+})
+
+test('EN1.4 CF15: a leitura vale só na linha 2 (a 1 segue legível como bilhete curto); da 3 em diante não chama ninguém e deixa rastro', () => {
+  // o que a prova B mediu: para: na linha 5, dois para:, para: citado numa lista
+  assert.equal(paraDe('Trama · algo\nlinha2\nlinha3\nlinha4\npara: Omni'), null)
+  assert.equal(dirigidoA('Trama · algo\nlinha2\nlinha3\nlinha4\npara: Omni', 'Omni'), false)
+  assert.equal(dirigidoA('Trama · formato:\n- primeira linha Omni · resumo\npara: Trama\nfim', 'Trama'), false)
+  assert.deepEqual(paraDe('Trama · x\npara: Rick\ncorpo\npara: Omni'), ['Rick'], 'só a linha 2 vale')
+  assert.deepEqual(paraDe('Trama · x\npara: Rick'), ['Rick'])
+  assert.deepEqual(paraDe('Trama · para: Omni\ntexto'), ['Omni'], 'publicação antiga, colada na assinatura, segue legível')
+  assert.deepEqual(paraDe('Trama · para: Omni\npara: Rick'), ['Rick'], 'com as duas, a linha 2 manda')
+  assert.deepEqual(formatoDoPara('Trama · algo\nlinha2\nlinha3\nlinha4\npara: Omni'), { linha: null, invalido: 'para-fora-da-linha-2' })
+  assert.deepEqual(formatoDoPara('Trama · para: Omni\npara: Rick'), { linha: 2, invalido: 'dois-para' })
+  assert.deepEqual(formatoDoPara('Trama · resumo\npara: Omni\ntexto'), { linha: 2, invalido: null })
+
+  // no PR da conversa: para: Omni fora da linha 2 não abre execução, e vira rastro
+  const pr = (corpo) => ({ numero: 11, url: 'u11', etiquetas: [ETIQUETA_CONVERSA], fechada: false, comentarios: [{ id: 901, corpo, em: AGORA - 1000 }] })
+  const fora = plano({ issues: [pr('Trama · resumo\nlinha 2\nlinha 3\npara: Omni')], projetos: PROJETOS, agora: AGORA })
+  assert.deepEqual(fora.map((a) => [a.tipo, a.motivo]), [['formato-invalido', 'para-fora-da-linha-2']])
+  assert.deepEqual(tipos(plano({ issues: [pr('Trama · resumo\npara: Omni\ntexto')], projetos: PROJETOS, agora: AGORA })), ['criar-execucao'])
+})
+
+test('EN1.4 CF16: canal com 2.001 comentários lê o mais novo, acorda com o chamado novo e avisa; nada fora da janela é republicado', async () => {
+  const velhos = conversaLonga(TETO_COMENTARIOS)
+  // a primeira conversa: um chamado lá no começo, já respondido (a marca também ficou fora da janela)
+  velhos[0] = { ...velhos[0], body: 'Trama · antiga\npara: Omni' }
+  const novo = { id: 9001, body: 'Trama · depois do teto\npara: Omni', created_at: new Date(AGORA - 30_000).toISOString() }
+  const r = repoFalso({
+    etiquetas: [...ETIQUETAS, ETIQUETA_CONVERSA],
+    issues: [{ number: 11, title: 'conversa', body: 'Rick · canal', labels: [ETIQUETA_CONVERSA], pull_request: true,
+      html_url: `https://github.com/${REPO}/pull/11`, comments: [...velhos, novo] }]
+  })
+  const respondida = {
+    id: '20261209-100000-0aaa', projeto: 'Omni', estado: 'concluida',
+    instrucao: `${marcarConversa({ numero: 11, comentario: velhos[0].id, url: 'u' })}\n${marcarAutor('Trama')}\nantiga`,
+    criadoEm: new Date(AGORA - 50 * 3600e3).toISOString(), atualizadoEm: new Date(AGORA - 49 * 3600e3).toISOString(),
+    eventos: [{ em: AGORA - 49 * 3600e3, estado: 'concluida', nota: 'respondi lá atrás' }]
+  }
+  const o = oraculoFalso({ projetos: PROJETOS, execucoes: [respondida] })
+  const { gh, api } = casca({ repo: r, oraculo: o })
+  const registro = []
+  const estado = {}
+  const primeira = await umaVolta({ gh, api, agora: () => AGORA, registrar: (l) => registro.push(l), estado })
+  assert.deepEqual(tipos(primeira.acoes), ['criar-execucao'], 'o chamado 2.001 acorda; a resposta velha não sai de novo')
+  assert.equal(marcaDeConversa(o.execucoes.at(-1).instrucao).comentario, '9001')
+  assert.deepEqual(primeira.avisos, [{ issue: 11, nivel: 'teto', total: TETO_COMENTARIOS + 1, lidos: TETO_COMENTARIOS, teto: TETO_COMENTARIOS }])
+  assert.ok(registro.some((l) => l.etapa === 'teto-de-leitura' && l.issue === 11), 'o aviso fica no registro')
+  assert.deepEqual([...new Set(o.conversas.filter((c) => c.issue === 11).map((c) => c.completo))], [false], 'janela truncada não apaga nada')
+
+  // a volta seguinte com o mesmo estado: o aviso não se repete, e o cursor evita varrer do começo
+  const antes = r.chamadas.length
+  r.versao += 1 // a lista "mudou": a volta relê os comentários com ETag
+  const segunda = await umaVolta({ gh, api, agora: () => AGORA, registrar: (l) => registro.push(l), estado })
+  assert.equal(segunda.avisos, undefined, 'o mesmo nível não avisa duas vezes')
+  const paginas = r.chamadas.slice(antes).filter((c) => c.caminho.includes('/comments')).map((c) => Number(new URL(`http://x${c.caminho}`).searchParams.get('page') ?? 1))
+  assert.ok(Math.min(...paginas) <= 2 && paginas.length <= MAX_PAGINAS + 1, `páginas lidas: ${paginas.join(',')}`)
+})
+
+test('EN1.4: perto do teto (90%) o canal ainda completo avisa uma vez, sem truncar', async () => {
+  const r = repoFalso({
+    etiquetas: [...ETIQUETAS, ETIQUETA_CONVERSA],
+    issues: [{ number: 11, title: 'conversa', body: 'Rick · canal', labels: [ETIQUETA_CONVERSA], pull_request: true, comments: conversaLonga(PERTO_DO_TETO) }]
+  })
+  const { gh, api } = casca({ repo: r, oraculo: oraculoFalso({ projetos: PROJETOS }) })
+  const v = await umaVolta({ gh, api, agora: () => AGORA })
+  assert.deepEqual(v.avisos?.map((a) => [a.nivel, a.total]), [['perto-do-teto', PERTO_DO_TETO]])
 })
 
 test('lote 11: a volta lê TODAS as páginas, e o chamado do comentário 131 acorda', async () => {
