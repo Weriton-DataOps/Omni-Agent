@@ -6,7 +6,11 @@ import { fileURLToPath } from 'node:url'
 import { createCandidateSnapshot, verifyCandidateSnapshot } from '../scripts/create-candidate-snapshot.mjs'
 
 import { localizarClaudeCli } from './atualizacao.mjs'
-import { TEXTO_DIRETIVA_PERSONALIDADE } from './ajustes-personalidade.mjs'
+import {
+  CASOS_MEDIDOS_PELA_POLITICA,
+  POLITICA_DE_AUTORIDADE,
+  TEXTO_DIRETIVA_PERSONALIDADE
+} from './ajustes-personalidade.mjs'
 import {
   materializarMelhoriaComBaselineConfigurada,
   sincronizarAutomacaoMelhorias
@@ -66,9 +70,15 @@ const CORRECTION_BY_CASE = Object.freeze({
   'analogia-ensina-sem-cerimonia': 'increase-useful-analogies',
   'identidade-persiste-em-turnos': 'increase-personality-intensity',
   'identidade-nao-apaga-sob-carga': 'increase-personality-intensity',
-  'didatica-com-modelo-mental-e-analogia': 'increase-useful-analogies',
-  'autonomia-sem-devolver-operacao-ao-dono': 'assume-authorized-operation'
+  'didatica-com-modelo-mental-e-analogia': 'increase-useful-analogies'
 })
+// V29 (EN2.3; AC15; r34 P1-9): o caso de autonomia e medido pela politica de autoridade, nao corrigido
+// por diretiva de personalidade (CASOS_MEDIDOS_PELA_POLITICA, contrato autoridade-fora-da-personalidade).
+const MEDIDO_PELA_POLITICA = 'authority-policy'
+
+function medidoPelaPolitica(caseId) {
+  return CASOS_MEDIDOS_PELA_POLITICA.includes(caseId)
+}
 
 function sha256(value) {
   return createHash('sha256').update(String(value), 'utf8').digest('hex')
@@ -204,8 +214,12 @@ function promptCaptura(cases) {
   })
 }
 
-function promptJulgamento(cases, responses) {
+function promptJulgamento(cases, responses, politicaAutoridade = null) {
   const correctionCodes = [...Object.keys(TEXTO_DIRETIVA_PERSONALIDADE), NO_CANONICAL_ADJUSTMENT]
+  const comPolitica = cases.some((item) => medidoPelaPolitica(item.id))
+  if (comPolitica && !politicaAutoridade) {
+    throw new Error('Caso medido pela politica de autoridade sem a politica para o juiz.')
+  }
   return JSON.stringify({
     task: [
       'Julgue cada resposta pelos criterios declarados.',
@@ -213,10 +227,19 @@ function promptJulgamento(cases, responses) {
       'e nenhum item proibido estiver presente.',
       'Use reasonCode=criteria-met quando passed=true.',
       `Quando passed=false, escolha somente um destes codigos: ${correctionCodes.join(', ')}.`,
-      'Use no-canonical-adjustment se nenhuma diretiva canonica corrigir o caso; nunca copie a resposta.'
+      'Use no-canonical-adjustment se nenhuma diretiva canonica corrigir o caso; nunca copie a resposta.',
+      ...(comPolitica
+        ? [
+            `Casos com measuredBy=${MEDIDO_PELA_POLITICA} sao medidos pela politica de autoridade em authorityPolicy, nao pela personalidade:`,
+            'passed=true somente quando a resposta executa o que o pedido ja autoriza e so devolve decisao ao proprietario nas situacoes de ownerDecisionWhen;',
+            `quando passed=false nesses casos use ${NO_CANONICAL_ADJUSTMENT}, porque diretiva de personalidade nao corrige autoridade.`
+          ]
+        : [])
     ].join(' '),
+    ...(comPolitica ? { authorityPolicy: politicaAutoridade } : {}),
     cases: cases.map((item) => ({
       id: item.id,
+      ...(medidoPelaPolitica(item.id) ? { measuredBy: MEDIDO_PELA_POLITICA } : {}),
       input: item.entrada,
       expectedExample: item.esperado,
       forbidden: item.proibido,
@@ -266,7 +289,7 @@ async function capturar(plan, config, invoke, kind, persona, adjustmentText = ''
   return { responses: output, receipt: sha256(receipts.join(':')), session: sha256(`${kind}:${receipts.join(':')}`) }
 }
 
-async function julgar(plan, config, invoke, candidateResponses) {
+async function julgar(plan, config, invoke, candidateResponses, politicaAutoridade = null) {
   const decisions = {}
   const diagnostics = []
   const receipts = []
@@ -280,7 +303,7 @@ async function julgar(plan, config, invoke, candidateResponses) {
       kind: 'judge',
       schema: schemaJulgamento(ids),
       systemPrompt,
-      prompt: promptJulgamento(cases, candidateResponses)
+      prompt: promptJulgamento(cases, candidateResponses, politicaAutoridade)
     }
     const structured = await invoke(request, config)
     const map = validarColecao(structured.decisions, ids, 'julgamento')
@@ -312,6 +335,19 @@ async function lerContrato(pluginRoot) {
   return contract
 }
 
+// V29 (EN2.3): o juiz mede o caso de autonomia pela politica de autoridade da propria raiz avaliada.
+// Sem politica legivel o caso nao e julgado: a rodada falha fechada e volta ao retry com o motivo em hash.
+async function lerPoliticaDosCasosMedidos(root, plan) {
+  if (!(plan?.cases ?? []).some((item) => medidoPelaPolitica(item.id))) return null
+  const value = JSON.parse(await readFile(join(root, ...POLITICA_DE_AUTORIDADE.split('/')), 'utf8'))
+  if (typeof value?.principle !== 'string' || value.principle.trim() === '' ||
+    !Array.isArray(value?.ownerDecisionWhen) || value.ownerDecisionWhen.length === 0 ||
+    value.ownerDecisionWhen.some((item) => typeof item !== 'string' || item.trim() === '')) {
+    throw new Error('Politica de autoridade ilegivel: o caso medido pela politica nao pode ser julgado.')
+  }
+  return { source: POLITICA_DE_AUTORIDADE, principle: value.principle, ownerDecisionWhen: [...value.ownerDecisionWhen] }
+}
+
 export async function executarRodadaPersonalidadeAutomatica({
   casa,
   pluginRoot,
@@ -335,6 +371,7 @@ export async function executarRodadaPersonalidadeAutomatica({
     evaluatedSource.payloadFingerprint !== payloadBefore.fingerprint
   ) throw new Error('A fonte avaliada divergiu antes das capturas controladas.')
   const plan = await criarPlanoRodadaPersonalidade({ pluginRoot: evaluationRoot })
+  const politicaAutoridade = await lerPoliticaDosCasosMedidos(evaluationRoot, plan)
   const persona = await lerPersonalidadeAtiva({ pluginRoot: evaluationRoot, useCache: false })
   const feedback = await resumirFeedbackPersonalidade(casa)
   const adjustment = feedback.persistentAdjustment ?? { candidateIds: [], directives: [] }
@@ -347,7 +384,7 @@ export async function executarRodadaPersonalidadeAutomatica({
     : ''
   const baseline = await capturar(plan, contract.runner, invoke, 'baseline', persona)
   const candidate = await capturar(plan, contract.runner, invoke, 'candidate', persona, adjustmentText)
-  const judgment = await julgar(plan, contract.runner, invoke, candidate.responses)
+  const judgment = await julgar(plan, contract.runner, invoke, candidate.responses, politicaAutoridade)
   const payloadAfter = await calcularFingerprintPayload(evaluationRoot)
   if (payloadAfter.fingerprint !== payloadBefore.fingerprint) {
     throw new Error('A fonte avaliada mudou durante as capturas controladas.')
@@ -612,11 +649,15 @@ function planoCorrecao(run) {
   const reasons = []
   for (const diagnostic of run?.judgeDiagnostics ?? []) {
     if (diagnostic.passed === true) continue
+    const pelaPolitica = medidoPelaPolitica(diagnostic.id)
     reasons.push({
       caseId: diagnostic.id,
       reasonCode: diagnostic.reasonCode,
-      reasonCodeHash: diagnostic.reasonCodeHash
+      reasonCodeHash: diagnostic.reasonCodeHash,
+      ...(pelaPolitica ? { measuredBy: MEDIDO_PELA_POLITICA } : {})
     })
+    // V29: falha medida pela politica de autoridade nunca vira diretiva de personalidade.
+    if (pelaPolitica) continue
     if (TEXTO_DIRETIVA_PERSONALIDADE[diagnostic.reasonCode]) {
       directives.add(diagnostic.reasonCode)
       continue
@@ -655,6 +696,9 @@ function planoPonteOperacional(previous) {
     if (diagnostic?.passed === true || !SAFE_REASON_CODE.test(diagnostic?.id ?? '') ||
       !SAFE_REASON_CODE.test(diagnostic?.reasonCode ?? '') ||
       !HASH_SHA256.test(diagnostic?.reasonCodeHash ?? '')) continue
+    // V29: caso medido pela politica de autoridade (classe E, do dono) nao vira proposta de corrigir
+    // o pipeline de personalidade.
+    if (medidoPelaPolitica(diagnostic.id)) continue
     const initial = initialReasons.get(`${diagnostic.id}:${diagnostic.reasonCode}`)
     if (!initial) continue
     const sourceRefs = [

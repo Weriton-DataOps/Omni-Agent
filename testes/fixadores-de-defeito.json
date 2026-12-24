@@ -145,20 +145,6 @@
       "observacao": "testes/auditoria-sistema.test.mjs:483 usa observarDelegacao só como preparo do achado unverified-delegations; ao remover a função, trocar esse preparo no mesmo commit (não é fixador). O G8 não nomeia a EN que remove a função; EN3.1 é a leitura mais próxima (ciclo-operacional.mjs:1448-1485)"
     },
     {
-      "id": "F13",
-      "arquivo": "testes/executor-eval-personalidade.test.mjs",
-      "ancora": "autonomia reprovada sem diretiva do juiz ganha correcao canonica em vez de esgotar",
-      "linhas": "207-248 (asserções 233, 241, 244)",
-      "afirmaHoje": "a correção de personalidade aplica a diretiva assume-authorized-operation e o prompt retestado traz o texto dela",
-      "defeito": "texto de autoridade no dicionário de personalidade",
-      "refs": ["V29", "P1-9"],
-      "acDaCorrecao": "AC15",
-      "acao": "inverter",
-      "inverteEm": "EN2.3",
-      "depois": "nenhum ajuste aprendido traz texto de autoridade; o caso de eval mede pela política",
-      "observacao": "não estava na lista da r34; achado ao confirmar o 'nos pontos válidos' do EN2.3 (executor-eval-personalidade.mjs:66, ajustes-personalidade.mjs:27)"
-    },
-    {
       "id": "F14",
       "arquivo": "testes/self-repair-run.typescript.test.ts",
       "ancora": "perfis exatos derivam saude e contagens em ordem canonica",

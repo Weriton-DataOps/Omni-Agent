@@ -475,6 +475,15 @@
       "provenance": null
     },
     {
+      "path": "contratos/personalidade/autoridade-fora-da-personalidade.json",
+      "kind": "policy",
+      "owner": "runtime/ajustes-personalidade.mjs",
+      "validation": { "mode": "manual", "decoder": "runtime/ajustes-personalidade.mjs", "schema": null, "parityTest": "testes/v29-autoridade-fora-da-personalidade.test.mjs" },
+      "privacy": { "classification": "public-contract", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": null
+    },
+    {
       "path": "contratos/personalidade/manifest.json",
       "kind": "policy",
       "owner": "runtime/personalidade.mjs",
