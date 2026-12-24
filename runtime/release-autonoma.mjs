@@ -19,6 +19,11 @@ import {
   registrarReadbackOperacionalInstalado
 } from './evolucao.mjs'
 import { calcularFingerprintPayload, verificarIntegridadeRelease } from './integridade-release.mjs'
+import {
+  RESULTADO_AGUARDANDO_DONO,
+  RESULTADO_PREPARADO,
+  decidirPublicacao
+} from './publicacao.mjs'
 import { criarEvidenciaPromocao } from './rodada-personalidade.mjs'
 
 const STORE_SCHEMA_VERSION = 1
@@ -224,7 +229,13 @@ export function criarAdaptadorRepositorioGit({ execute = resultadoGit } = {}) {
         throw error
       }
     },
-    async push(root, { commitSha, branchFingerprint }) {
+    async push(root, { commitSha, branchFingerprint, caminho, identidade, publicacao } = {}) {
+      // V5/E6: o adaptador não monta `git push` sem a flag explícita e a classe C autorizada
+      // pelo dono para este item; a recusa vem antes de qualquer comando Git.
+      const decisao = decidirPublicacao({ caminho, identidade, publicacao })
+      if (!decisao.permitido) {
+        throw new Error(`Push recusado pelo contrato de publicacao (${decisao.motivo}): so classe C com autorizacao do dono.`)
+      }
       const branch = String(run(root, ['symbolic-ref', '--short', 'HEAD'])).trim()
       if (!branch || sha256(branch) !== branchFingerprint) {
         throw new Error('Branch atual divergiu da branch que produziu a release.')
@@ -1096,6 +1107,45 @@ function resultadoCarregado(transaction, { already = false } = {}) {
   }
 }
 
+// B1 (106.1): preparado e testado, árvore devolvida como estava; nada saiu da máquina nem roda.
+function resultadoPreparado({ identityFingerprint, prepared, gates, decisao }) {
+  return {
+    result: RESULTADO_PREPARADO,
+    classe: 'B1',
+    stage: 'prepared',
+    nextClass: 'C',
+    identityFingerprint,
+    version: prepared.version,
+    releaseFingerprint: prepared.releaseFingerprint,
+    evidenceFingerprint: prepared.evidenceFingerprint,
+    gatesFingerprint: resumoDosGates(gates).fingerprint,
+    publication: 'not-requested',
+    publicationDecision: decisao.motivo,
+    workingTree: 'restored',
+    installedReadback: false,
+    loadedReadback: false,
+    rawResponsesStored: false
+  }
+}
+
+// Transação que já tem commit (legada ou C interrompida) e chega sem autorização: nada avança.
+function resultadoAguardandoDono(transaction, decisao) {
+  return {
+    result: RESULTADO_AGUARDANDO_DONO,
+    classe: 'C',
+    stage: transaction.stage,
+    identityFingerprint: transaction.runFingerprint,
+    version: transaction.version ?? null,
+    releaseFingerprint: transaction.releaseFingerprint ?? null,
+    commitSha: transaction.commitSha ?? null,
+    publication: transaction.stage === 'pushed' ? 'remote-commit-verified' : 'not-confirmed',
+    publicationDecision: decisao.motivo,
+    installedReadback: false,
+    loadedReadback: false,
+    rawResponsesStored: false
+  }
+}
+
 async function publicarInstalarEConfirmar({
   casa,
   root,
@@ -1107,8 +1157,15 @@ async function publicarInstalarEConfirmar({
   confirmLoaded = async () => undefined,
   readLoaded = confirmarRuntimeCarregado,
   persist,
+  caminho,
+  publicacao,
+  decisao,
   at
 }) {
+  // Push e instalação são classe C: sem a decisão permitida, para antes de qualquer efeito.
+  if (['committed', 'pushed'].includes(transaction.stage) && decisao?.permitido !== true) {
+    return resultadoAguardandoDono(transaction, decisao ?? { motivo: 'sem-decisao-de-publicacao' })
+  }
   await verifyPrepared(transaction)
   let installationLoadedReadback = null
   const head = await repository.head(root)
@@ -1121,7 +1178,10 @@ async function publicarInstalarEConfirmar({
     try {
       const pushed = await repository.push(root, {
         commitSha: transaction.commitSha,
-        branchFingerprint: transaction.branchFingerprint
+        branchFingerprint: transaction.branchFingerprint,
+        caminho,
+        identidade: transaction.runFingerprint,
+        publicacao
       })
       if (pushed?.commitSha !== transaction.commitSha) {
         throw new Error('Push nao confirmou exatamente o commit da release.')
@@ -1256,11 +1316,18 @@ export async function prepararReleaseAutonomaPersonalidade({
   installAndReadback = instalarEConfirmarPadrao,
   readLoaded = confirmarRuntimeCarregado,
   confirmLoaded = async () => undefined,
+  publicacao,
   at
 } = {}) {
   if (run?.status !== 'passed' || run?.trust?.promotable !== true) {
     return { result: 'not-promotable', roundFingerprint: run?.id ? sha256(run.id) : null }
   }
+  // V5: o eval aprovado prepara (B1); commit, push e instalação só com a classe C autorizada.
+  const decisao = decidirPublicacao({
+    caminho: 'personalidade',
+    identidade: fingerprintDaRodada(run),
+    publicacao
+  })
   let root = sourceRepository
   if (!root) {
     const configured = await lerRepositorioCanonico(casa)
@@ -1359,6 +1426,11 @@ export async function prepararReleaseAutonomaPersonalidade({
           gates = finalized.gates
           const changedPaths = validarMudancasControladas(await repository.status(root), paths.controlled)
           const gateSummary = resumoDosGates(gates)
+          if (!decisao.permitido) {
+            await restaurar(before)
+            before = null
+            return resultadoPreparado({ identityFingerprint: runFingerprint, prepared, gates, decisao })
+          }
           const commit = await repository.commit(root, {
             paths: changedPaths,
             message: `release(omni): v${prepared.version} [${runFingerprint.slice(0, 12)}]`
@@ -1440,6 +1512,9 @@ export async function prepararReleaseAutonomaPersonalidade({
         transaction = next
         return save()
       },
+      caminho: 'personalidade',
+      publicacao,
+      decisao,
       at
     })
   } catch (error) {
@@ -1743,6 +1818,7 @@ export async function prepararReleaseAutonomaOperacional({
   confirmOperationalReadback = confirmarCandidataOperacionalInstalada,
   confirmOperationalLoadedReadback = confirmarCandidataOperacionalCarregada,
   readLoaded = confirmarRuntimeCarregado,
+  publicacao,
   at
 } = {}) {
   const root = await raizOperacionalConfigurada(casa, sourceRepository)
@@ -1767,6 +1843,8 @@ export async function prepararReleaseAutonomaOperacional({
 
   const paths = caminhosDaReleaseOperacional(root, releaseArtifacts)
   const identityFingerprint = fingerprintMelhoriaOperacional(candidate, baseline)
+  // V5: o mesmo contrato do caminho da personalidade; sem classe C autorizada, termina em B1.
+  const decisao = decidirPublicacao({ caminho: 'operacional', identidade: identityFingerprint, publicacao })
   const repositoryFingerprint = fingerprintDaRaiz(root)
   const release = await adquirirLock(root)
   if (!release) return { result: 'release-in-progress' }
@@ -1862,6 +1940,11 @@ export async function prepararReleaseAutonomaOperacional({
           paths.controlled,
           releaseArtifacts
         )
+        if (!decisao.permitido) {
+          await restaurar(before)
+          before = null
+          return resultadoPreparado({ identityFingerprint, prepared, gates, decisao })
+        }
         const commit = await repository.commit(root, {
           paths: changedPaths,
           message: `release(omni): v${prepared.version} operational [${identityFingerprint.slice(0, 12)}]`
@@ -1967,6 +2050,9 @@ export async function prepararReleaseAutonomaOperacional({
         transaction = next
         return save()
       },
+      caminho: 'operacional',
+      publicacao,
+      decisao,
       at
     })
   } catch (error) {
@@ -1994,4 +2080,14 @@ export async function prepararReleaseAutonomaOperacional({
   } finally {
     await release()
   }
+}
+
+/** Identidade do item a que a autorização vinculada da classe C se prende (personalidade). */
+export function identidadePublicacaoPersonalidade(run) {
+  return fingerprintDaRodada(run)
+}
+
+/** Identidade do item a que a autorização vinculada da classe C se prende (operacional). */
+export function identidadePublicacaoOperacional(candidate, baseline) {
+  return fingerprintMelhoriaOperacional(candidate, baseline)
 }

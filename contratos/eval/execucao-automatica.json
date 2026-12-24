@@ -33,11 +33,14 @@
   },
   "promotion": {
     "automaticWhenAllGatesPass": true,
+    "automaticStopsAt": "B1-prepared",
     "localAuthority": "omni-controlled-local-judge-v1",
+    "publicationAuthority": "owner-bound-authorization-class-C",
     "externalIdentityRequired": false,
     "threatModel": "single-owner-local-machine",
     "releaseFlow": {
       "enabled": true,
+      "publicationContract": "contratos/atualizacao/publicacao.json",
       "source": "configured-canonical-repository",
       "versionBump": "patch",
       "initialRepositoryState": "clean",
@@ -47,9 +50,9 @@
         "npm-test",
         "release-gate"
       ],
-      "commit": "automatic-versioned",
-      "push": "origin-current-branch-with-remote-readback",
-      "pluginUpdate": "automatic-after-verified-push",
+      "commit": "class-C-only-versioned",
+      "push": "class-C-only-origin-current-branch-with-remote-readback",
+      "pluginUpdate": "class-C-only-after-verified-push",
       "completionRequires": [
         "installed-version-equals-published-version",
         "installed-fingerprint-equals-published-fingerprint"

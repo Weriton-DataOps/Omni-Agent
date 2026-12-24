@@ -17,8 +17,34 @@ import {
 import {
   caminhoDoEstadoReleaseAutonoma,
   capturarBaselineReleaseOperacional,
+  identidadePublicacaoOperacional,
   prepararReleaseAutonomaOperacional
 } from '../runtime/release-autonoma.mjs'
+
+// Classe C (106.1): flag explícita, classe C e autorização vinculada do dono a esta candidata.
+function autorizacaoC(identidade, overrides = {}) {
+  return {
+    publicar: true,
+    classe: 'C',
+    ...overrides,
+    autorizacao: {
+      tipo: 'autorizacao-vinculada',
+      canal: 'sessao-pc-do-dono',
+      identidade,
+      concedidaEm: '2026-08-29T10:09:00.000Z',
+      ...(overrides.autorizacao ?? {})
+    }
+  }
+}
+
+async function identidadeDaCandidata(casa, candidateId, baseline) {
+  const candidate = (await lerCicloOperacional(casa)).improvementCandidates.find((item) => item.id === candidateId)
+  return identidadePublicacaoOperacional(candidate, baseline)
+}
+
+async function classeC(casa, candidateId, baseline, overrides) {
+  return autorizacaoC(await identidadeDaCandidata(casa, candidateId, baseline), overrides)
+}
 
 const BASE_COMMIT = 'a'.repeat(40)
 const RELEASE_COMMIT = 'b'.repeat(40)
@@ -203,7 +229,7 @@ test('baseline operacional nasce somente de repositorio canonico limpo e guarda 
   }
 })
 
-test('melhoria operacional publica apenas artefato auditado e metadados, instala e confirma a candidata', async () => {
+test('classe C autorizada: melhoria operacional publica apenas artefato auditado e metadados, instala e confirma a candidata', async () => {
   const { root, casa, candidateId } = await fixture()
   const git = repositoryFixture()
   try {
@@ -219,6 +245,7 @@ test('melhoria operacional publica apenas artefato auditado e metadados, instala
       repository: git.adapter,
       runGates: gates(),
       installAndReadback: instalarComRaizInstalada(root, installCalls),
+      publicacao: await classeC(casa, candidateId, captured.baseline),
       at: '2026-08-29T10:10:00.000Z'
     })
     assert.equal(result.result, 'published-loaded-verified')
@@ -247,6 +274,63 @@ test('melhoria operacional publica apenas artefato auditado e metadados, instala
     assert.equal(git.calls.commit, 1)
   } finally {
     await cleanup(root, casa)
+  }
+})
+
+test('caminho operacional: sem classe C autorizada termina em B1, sem commit, push nem instalacao', async () => {
+  const negacoes = [
+    ['sem-pedido-de-publicacao', () => undefined],
+    ['sem-flag-explicita', (id) => ({ ...autorizacaoC(id), publicar: 'sim' })],
+    ['classe-nao-e-c', (id) => autorizacaoC(id, { classe: 'B2' })],
+    ['concessao-previa-nao-cobre-c', (id) => autorizacaoC(id, { autorizacao: { tipo: 'concessao' } })],
+    ['canal-nao-e-do-dono', (id) => autorizacaoC(id, { autorizacao: { canal: 'agendador' } })],
+    ['autorizacao-de-outro-item', () => autorizacaoC('0'.repeat(64))]
+  ]
+  for (const [motivo, montar] of negacoes) {
+    const { root, casa, candidateId } = await fixture()
+    const git = repositoryFixture()
+    try {
+      const captured = await capturarBaselineReleaseOperacional({ casa, repository: git.adapter })
+      await prepararCandidata(casa, candidateId)
+      const metadataBefore = await Promise.all(METADATA.map((path) => readFile(join(root, ...path.split('/')), 'utf8')))
+      const artifactBefore = await readFile(join(root, ...ARTIFACT.split('/')), 'utf8')
+      const identidade = await identidadeDaCandidata(casa, candidateId, captured.baseline)
+      const installCalls = { count: 0 }
+      let gateCalls = 0
+      const result = await prepararReleaseAutonomaOperacional({
+        casa,
+        candidateId,
+        baseline: captured.baseline,
+        repository: git.adapter,
+        runGates: async () => { gateCalls += 1; return { ok: true, checks: [] } },
+        installAndReadback: instalarComRaizInstalada(root, installCalls),
+        publicacao: montar(identidade),
+        at: '2026-08-29T10:10:00.000Z'
+      })
+      assert.equal(result.result, 'prepared-awaiting-owner', motivo)
+      assert.equal(result.classe, 'B1', motivo)
+      assert.equal(result.nextClass, 'C', motivo)
+      assert.equal(result.publicationDecision, motivo)
+      assert.equal(result.identityFingerprint, identidade, motivo)
+      assert.equal(result.version, '0.21.3', motivo)
+      assert.equal(result.publication, 'not-requested', motivo)
+      assert.equal(git.calls.commit, 0, motivo)
+      assert.equal(git.calls.push, 0, motivo)
+      assert.equal(installCalls.count, 0, motivo)
+      assert.equal(gateCalls, 1, motivo)
+      // Metadados voltam como estavam; o artefato materializado (já fora do git) segue lá.
+      assert.deepEqual(
+        await Promise.all(METADATA.map((path) => readFile(join(root, ...path.split('/')), 'utf8'))),
+        metadataBefore,
+        motivo
+      )
+      assert.equal(await readFile(join(root, ...ARTIFACT.split('/')), 'utf8'), artifactBefore, motivo)
+      const candidate = (await lerCicloOperacional(casa)).improvementCandidates.find((item) => item.id === candidateId)
+      assert.equal(candidate.status, 'materialized-pending-release', motivo)
+      await assert.rejects(readFile(caminhoDoEstadoReleaseAutonoma(casa)), (error) => error.code === 'ENOENT')
+    } finally {
+      await cleanup(root, casa)
+    }
   }
 })
 
@@ -297,6 +381,7 @@ test('release TypeScript controla exatamente fonte auditada e emit deterministic
       repository: git.adapter,
       runGates: gates(),
       installAndReadback: instalarComRaizInstalada(root),
+      publicacao: await classeC(casa, candidateId, captured.baseline),
       at: '2026-08-29T10:10:00.000Z'
     })
     assert.equal(result.result, 'published-loaded-verified')
@@ -380,14 +465,15 @@ test('push transitorio retoma o mesmo commit sem novo bump ou novo gate', async 
       gateCalls += 1
       return { ok: true, checks: [] }
     }
+    const publicacao = await classeC(casa, candidateId, captured.baseline)
     const first = await prepararReleaseAutonomaOperacional({
-      casa, candidateId, baseline: captured.baseline, repository: git.adapter, runGates,
+      casa, candidateId, baseline: captured.baseline, repository: git.adapter, runGates, publicacao,
       installAndReadback: async () => { throw new Error('nao instala antes do push') }
     })
     assert.equal(first.result, 'release-retryable')
     assert.equal(first.stage, 'committed')
     const second = await prepararReleaseAutonomaOperacional({
-      casa, candidateId, baseline: captured.baseline, repository: git.adapter, runGates,
+      casa, candidateId, baseline: captured.baseline, repository: git.adapter, runGates, publicacao,
       installAndReadback: instalarComRaizInstalada(root)
     })
     assert.equal(second.result, 'published-loaded-verified')

@@ -137,6 +137,42 @@ test('fila executa bootstrap uma vez e usa historico como idempotencia', async (
   }
 })
 
+test('eval aprovado que termina em B1 preparado encerra a rodada sem retry nem recibo de publicacao', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-auto-personality-prepared-'))
+  let calls = 0
+  const invoke = async (request) => {
+    calls += 1
+    return respostaControlada(request)
+  }
+  const releaseCalls = []
+  const prepareRelease = async (input) => {
+    releaseCalls.push(input)
+    assert.equal(input.publicacao, undefined, 'a fila do eval nunca pede publicacao')
+    return { result: 'prepared-awaiting-owner', classe: 'B1', stage: 'prepared' }
+  }
+  try {
+    const first = await processarFilaEvalPersonalidade({ casa, pluginRoot: rootPath, invoke, prepareRelease })
+    assert.equal(first.result, 'prepared-awaiting-owner')
+    assert.equal(first.promotion.classe, 'B1')
+    const state = JSON.parse(await readFile(join(casa, 'evals', 'personality-automation.json'), 'utf8'))
+    assert.equal(state.status, 'prepared-awaiting-owner')
+    assert.equal(state.last.phase, 'prepared-awaiting-owner')
+    assert.equal(state.last.retryAt, null)
+    assert.equal(state.last.promotedReleaseFingerprint, null)
+    const afterFirst = calls
+    const second = await processarFilaEvalPersonalidade({ casa, pluginRoot: rootPath, invoke, prepareRelease })
+    assert.equal(second.result, 'idle')
+    assert.equal(calls, afterFirst)
+    assert.equal(releaseCalls.length, 1)
+    await assert.rejects(
+      readFile(join(casa, 'learning', 'evolution-receipts.json')),
+      (error) => error.code === 'ENOENT'
+    )
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
 test('falha gera correcao canonica, respeita backoff e promove somente o ajuste retestado', async () => {
   const casa = await mkdtemp(join(tmpdir(), 'omni-auto-personality-correction-'))
   const t0 = Date.parse('2026-08-29T12:00:00.000Z')
