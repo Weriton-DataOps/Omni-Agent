@@ -9,12 +9,15 @@
     "reported-unverified",
     "awaiting-release",
     "completed",
-    "learned"
+    "learned",
+    "exhausted"
   ],
   "retry": {
     "baseSeconds": 600,
     "maximumSeconds": 3600,
-    "neverTerminalForTransientFailure": true,
+    "neverTerminalForTransientFailure": false,
+    "maximumAttempts": 5,
+    "terminalState": "exhausted",
     "requiresDifferentDelegationGeneration": true
   },
   "execution": {
