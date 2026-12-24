@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/transicao.schema.json",
+  "title": "Omni Fundacao Transicao V1",
+  "description": "EN0.5 (r34 55, 83, Q22). Registro de uma transicao de estado: responsavel, versao-base, motivo, origem, destino e chave de idempotencia. entidade.geracao e a geracao corrente em que a transicao acontece; a reabertura sai de um terminal dessa geracao e abre a seguinte. Alem da forma, a transicao precisa ser permitida pela tabela de contratos/fundacao/estados.json (o validador puro confere as duas coisas).",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "contract",
+    "entidade",
+    "de",
+    "para",
+    "gatilho",
+    "origem",
+    "gravadoPor",
+    "versaoBase",
+    "motivo",
+    "evidencia",
+    "autorizacao",
+    "efeitos",
+    "chaveIdempotencia",
+    "em"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "contract": { "const": "omni-fundacao-transicao-v1" },
+    "entidade": {
+      "type": "object",
+      "required": ["perfil", "id", "geracao"],
+      "properties": {
+        "perfil": { "enum": ["missao", "execucao-actions", "delegacao", "job", "item-evolucao"] },
+        "id": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "^\\S+$" },
+        "geracao": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "de": { "$ref": "#/$defs/estado" },
+    "para": { "$ref": "#/$defs/estado" },
+    "gatilho": {
+      "enum": [
+        "despacho", "assumir", "relato", "verificacao", "falta-de-prova", "contradicao", "bloqueio",
+        "resolucao", "resposta", "pausa", "retomada", "encerramento", "cancelamento", "revogacao",
+        "fonte-indisponivel", "readback", "readback-sem-efeito", "ativacao", "falha-sem-efeito",
+        "falha-parcial", "volta", "volta-falhou", "publicacao", "desfazer", "reabertura", "comentario",
+        "evento-tardio"
+      ]
+    },
+    "origem": {
+      "enum": [
+        "dono-tela", "dono-sessao", "dono-canal-autenticado", "reenvio-tela", "portao", "omni",
+        "executor", "ponte", "comentario-de-agente", "rotina", "indeterminada"
+      ]
+    },
+    "gravadoPor": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "^\\S+$" },
+    "versaoBase": { "type": "integer", "minimum": 0 },
+    "motivo": { "$ref": "#/$defs/textoOuNulo" },
+    "evidencia": { "$ref": "#/$defs/textoOuNulo" },
+    "autorizacao": { "$ref": "#/$defs/textoOuNulo" },
+    "efeitos": {
+      "type": "array",
+      "maxItems": 20,
+      "items": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^\\S+$" }
+    },
+    "chaveIdempotencia": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "^\\S+$" },
+    "em": { "type": "string", "format": "date-time" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "estado": {
+      "enum": [
+        "preparado", "na-fila", "em-execucao", "aguardando", "pausada", "relatado", "nao-verificado",
+        "verificado", "incerta", "aplicado", "ativacao-incerta", "degradado", "publicado", "concluida",
+        "cancelada", "falhou"
+      ]
+    },
+    "textoOuNulo": {
+      "oneOf": [
+        { "type": "string", "minLength": 1, "maxLength": 300 },
+        { "type": "null" }
+      ]
+    }
+  }
+}

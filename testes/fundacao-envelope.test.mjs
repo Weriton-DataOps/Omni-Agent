@@ -29,7 +29,7 @@ const RAIZ_REPO = fileURLToPath(new URL('..', import.meta.url))
 const RAIZ = 'a'.repeat(64)
 
 // Mensagem exata registrada em contratos/fundacao/g0-todos-falhando.json.
-const MSG_EN04_CICLO = 'EN5.3/AC02: o evento que o ciclo operacional grava hoje (observarEvento) não passa no envelope v1: faltam esquema e contrato, máquina, produtor com versão e raiz, canal, tipo, sessão, projeto, referências e registradoEm'
+const MSG_EN04_CICLO = 'EN5.3/AC30: o evento que o ciclo operacional grava hoje (observarEvento) não passa no envelope v1: faltam esquema e contrato, máquina, produtor com versão e raiz, canal, tipo, sessão, projeto, referências e registradoEm'
 
 function envelopeValido(extra = {}) {
   return {
@@ -194,7 +194,7 @@ test('G0 só contrato: nenhum hook, servir, rotina ou adaptador importa runtime/
 })
 
 test('evento do ciclo atual carrega máquina, produtor com versão e referências e passa no envelope v1', {
-  todo: 'EN5.3 · AC02 — o produtor do evento (02/03) passa a emitir o envelope v1'
+  todo: 'EN5.3 · AC30 — o produtor do evento (02/03) passa a emitir o envelope v1'
 }, async () => {
   const casa = await mkdtemp(join(tmpdir(), 'omni-g0-envelope-'))
   try {

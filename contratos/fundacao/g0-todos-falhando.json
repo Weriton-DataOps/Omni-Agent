@@ -8,9 +8,27 @@
       "teste": "evento do ciclo atual carrega máquina, produtor com versão e referências e passa no envelope v1",
       "contrato": "EN0.4",
       "en": "EN5.3",
-      "ac": "AC02",
+      "ac": "AC30",
       "erro": "AssertionError",
-      "mensagem": "EN5.3/AC02: o evento que o ciclo operacional grava hoje (observarEvento) não passa no envelope v1: faltam esquema e contrato, máquina, produtor com versão e raiz, canal, tipo, sessão, projeto, referências e registradoEm"
+      "mensagem": "EN5.3/AC30: o evento que o ciclo operacional grava hoje (observarEvento) não passa no envelope v1: faltam esquema e contrato, máquina, produtor com versão e raiz, canal, tipo, sessão, projeto, referências e registradoEm"
+    },
+    {
+      "arquivo": "testes/fundacao-estados.test.mjs",
+      "teste": "concluída → na fila por comentário é transição recusada: a ponte não pede resposta em execução terminal",
+      "contrato": "EN0.5",
+      "en": "EN1.3",
+      "ac": "AC09",
+      "erro": "AssertionError",
+      "mensagem": "EN1.3/AC09: a ponte ainda pede responder-execucao para um comentário de agente numa execução concluída; o contrato manda anotar (terminal não regride)"
+    },
+    {
+      "arquivo": "testes/fundacao-estados.test.mjs",
+      "teste": "falha parcial com ponteiro mudado grava ativação incerta, nunca preparado",
+      "contrato": "EN0.5",
+      "en": "EN4.2",
+      "ac": "AC25",
+      "erro": "AssertionError",
+      "mensagem": "EN4.2/AC25: nenhum consumidor aplica a regra ativacao-falha-parcial; falha parcial com ponteiro mudado não tem quem grave ativação incerta em vez de preparado"
     }
   ]
 }
