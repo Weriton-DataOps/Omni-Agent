@@ -36,8 +36,17 @@ const STATES = new Set([
   'reported-unverified',
   'awaiting-release',
   'completed',
-  'learned'
+  'learned',
+  'exhausted',
+  'prepared-awaiting-owner'
 ])
+// Estado terminal do teto global (V30, EN1.6): não reabre com a mesma entrada.
+const TERMINAL_STATE = 'exhausted'
+const TERMINAL_REASON = 'attempts-exhausted'
+// Release preparada em B1 (EN1.5, 106.1) espera o dono: o laço automático não prepara de novo
+// (gates e suíte) com o mesmo gatilho; só conclui quando o carregado confirma a publicação.
+const PREPARED_STATE = 'prepared-awaiting-owner'
+const SEM_REABERTURA = new Set([TERMINAL_STATE, PREPARED_STATE])
 const HASH = /^[a-f0-9]{64}$/
 const PORTABLE_ARTIFACT = /^(?:adaptadores|contratos|dist|hooks|runtime|scripts|skills)\/[A-Za-z0-9._/-]+$/
 const GIT_SHA = /^[a-f0-9]{40,64}$/
@@ -80,7 +89,9 @@ async function contrato() {
     value.states.some((item) => !STATES.has(item)) ||
     value.retry?.baseSeconds !== 600 ||
     value.retry?.maximumSeconds !== 3600 ||
-    value.retry?.neverTerminalForTransientFailure !== true ||
+    value.retry?.neverTerminalForTransientFailure !== false ||
+    !Number.isInteger(value.retry?.maximumAttempts) || value.retry.maximumAttempts < 1 ||
+    value.retry?.terminalState !== TERMINAL_STATE ||
     value.retry?.requiresDifferentDelegationGeneration !== true ||
     value.execution?.authorityMode !== 'standing-self-correction' ||
     value.execution?.destinationCapability !== 'omni-self-correction' ||
@@ -123,6 +134,8 @@ function jobValido(job) {
     STATES.has(job.state) &&
     (job.state !== 'learned' || (typeof job.learningReceipt?.memoryId === 'string' &&
       HASH.test(job.learningReceipt?.candidateFingerprint ?? '') && dataValida(job.learningReceipt?.recordedAt))) &&
+    (job.state !== TERMINAL_STATE || (job.terminalReason === TERMINAL_REASON && HASH.test(job.reasonFingerprint ?? ''))) &&
+    (job.state !== PREPARED_STATE || HASH.test(job.reasonFingerprint ?? '')) &&
     Number.isInteger(job.generation) && job.generation >= 1 &&
     Number.isInteger(job.attempts) && job.attempts >= 0 &&
     (job.delegationId === null || /^delegation-/.test(job.delegationId)) &&
@@ -159,7 +172,7 @@ function validarStore(store, path) {
 // nova geração. Contá-la como ativa segurou uma delegação em visible de 24/09 a 29/09/2026.
 export function delegacoesAtivasDasMelhorias(store) {
   return (store?.jobs ?? [])
-    .filter((job) => !['completed', 'dispatch-required'].includes(job.state))
+    .filter((job) => !['completed', 'dispatch-required', ...SEM_REABERTURA].includes(job.state))
     .map((job) => job.delegationId)
     .filter(Boolean)
 }
@@ -218,7 +231,10 @@ async function alterar(casa, mutate) {
   const release = await adquirirTrava(casa)
   try {
     const store = await ler(casa)
+    const antes = JSON.stringify(store)
     const result = await mutate(store, policy)
+    // Ler não grava (V30, EN1.6): sem mudança de conteúdo, nada é regravado nem carimbado.
+    if (JSON.stringify(store) === antes) return result
     store.store.updatedAt = agora()
     validarStore(store, caminhoDaAutomacaoMelhorias(casa))
     const path = caminhoDaAutomacaoMelhorias(casa)
@@ -231,8 +247,21 @@ async function alterar(casa, mutate) {
   }
 }
 
+// Leitura pura: a escrita atômica (rename) garante arquivo inteiro sem trava (V30, EN1.6).
 export async function lerAutomacaoMelhorias(casa) {
-  return alterar(casa, (store) => store)
+  return ler(casa)
+}
+
+function tetoAtingido(job, policy) {
+  return job.attempts + job.releaseAttempts >= policy.retry.maximumAttempts
+}
+
+function esgotar(job, fase) {
+  job.state = TERMINAL_STATE
+  job.terminalReason = TERMINAL_REASON
+  job.reasonFingerprint = hash(`${TERMINAL_REASON}:${fase}`)
+  job.retryAt = null
+  job.releaseRetryAt = null
 }
 
 function proximoRetry(job, policy, timestamp) {
@@ -285,6 +314,9 @@ export async function sincronizarAutomacaoMelhorias(casa, { at } = {}) {
       if (!candidate) continue
       // Knowledge activation is independent of publishing executable artifacts.
       if (job.state === 'learned' && job.learningReceipt?.candidateFingerprint === candidate.fingerprint) continue
+      // Terminal e B1 preparado não reabrem com a mesma entrada; só registram a conclusão observada.
+      if (SEM_REABERTURA.has(job.state) && !['loaded-verified', 'superseded'].includes(candidate.status)) continue
+      const antes = JSON.stringify(job)
       if (candidate.status === 'loaded-verified' || candidate.status === 'superseded') {
         job.state = 'completed'
         job.retryAt = null
@@ -319,15 +351,20 @@ export async function sincronizarAutomacaoMelhorias(casa, { at } = {}) {
             delegation?.state === 'reported' ? job.state : delegation?.state
           )
         ) {
-          job.state = 'queued'
-          job.generation += 1
-          job.delegationId = null
-          job.dispatchSessionFingerprint = null
-          job.executorFingerprint = null
-          job.retryAt = null
+          // Teto global (V30, EN1.6): acima dele o job vai a terminal com motivo, sem nova geração.
+          if (tetoAtingido(job, policy)) {
+            esgotar(job, 'dispatch')
+          } else {
+            job.state = 'queued'
+            job.generation += 1
+            job.delegationId = null
+            job.dispatchSessionFingerprint = null
+            job.executorFingerprint = null
+            job.retryAt = null
+          }
         }
       }
-      job.updatedAt = timestamp
+      if (JSON.stringify(job) !== antes) job.updatedAt = timestamp
     }
     return store
   })
@@ -425,9 +462,20 @@ export async function ativarAprendizadosOperacionais(casa, { candidateId, at } =
     if (receipt) receipts.push({ candidate, receipt })
   }
   if (!receipts.length) return { result: 'idle', memoryIds: [] }
-  await alterar(casa, store => {
-    for (const { candidate, receipt } of receipts) {
+  // Learned só é gravado na transição (V30, EN1.6): job já aprendido com o mesmo recibo não é
+  // regravado a cada prompt. A leitura da lição vem da memória e nunca depende desta regravação.
+  const jaAprendido = (job, receipt) => job?.state === 'learned' &&
+    job.learningReceipt?.memoryId === receipt.memoryId &&
+    job.learningReceipt?.candidateFingerprint === receipt.candidateFingerprint
+  const atual = await ler(casa)
+  const transicoes = receipts.filter(({ candidate, receipt }) => !jaAprendido(
+    atual.jobs.find(item => item.candidateId === candidate.id && item.state !== 'completed'),
+    receipt
+  ))
+  if (transicoes.length) await alterar(casa, store => {
+    for (const { candidate, receipt } of transicoes) {
       let job = store.jobs.find(item => item.candidateId === candidate.id && item.state !== 'completed')
+      if (jaAprendido(job, receipt)) continue
       if (!job) {
         job = { id: `improvement-job-${randomUUID()}`, candidateId: candidate.id,
           candidateFingerprint: candidate.fingerprint, targetFingerprint: hash(candidate.destination),
@@ -844,6 +892,18 @@ export async function processarReleasePendenteMelhoria(casa, {
     })
   const job = jobs[0]
   if (!job) return { result: 'idle', job: null }
+  // Teto global (V30, EN1.6): job que já gastou as tentativas, inclusive o legado sem teto
+  // (100 tentativas na linha de base), vai a terminal com motivo sem nova rodada de release.
+  if (tetoAtingido(job, await contrato())) {
+    const exhausted = await alterar(casa, (latest) => {
+      const current = latest.jobs.find((item) => item.id === job.id)
+      if (!current || current.state !== 'awaiting-release') return current ?? null
+      esgotar(current, 'release')
+      current.updatedAt = timestamp
+      return current
+    })
+    return { result: TERMINAL_REASON, job: exhausted }
+  }
   let baseline = baselineDoJob(job)
   if (!baseline) {
     // `recoverInstalled` permanece como nome de injecao legado, mas a prova
@@ -952,6 +1012,13 @@ export async function processarReleasePendenteMelhoria(casa, {
       current.state = 'completed'
       current.releaseRetryAt = null
       current.reasonFingerprint = null
+    } else if (release.result === PREPARED_STATE) {
+      current.state = PREPARED_STATE
+      current.reasonFingerprint = hash(`${PREPARED_STATE}:${release.releaseFingerprint ?? 'sem-impressao'}`)
+      current.retryAt = null
+      current.releaseRetryAt = null
+    } else if (tetoAtingido(current, policy)) {
+      esgotar(current, 'release')
     } else {
       current.state = 'awaiting-release'
       current.reasonFingerprint = HASH.test(release.errorFingerprint ?? '')
