@@ -55,6 +55,8 @@ test('executor despachado pelo job de falha grava suas ferramentas no ledger pel
     // SubagentStart como o Claude Code manda: sem delegation_id.
     const inicio = await tratarHook({ hook_event_name: 'SubagentStart', session_id, agent_id: 'agente-real-1', agent_type: 'general-purpose', cwd: raiz }, env)
     assert.match(JSON.stringify(inicio), /Escreva em português/)
+    // FIXADOR-DE-DEFEITO F11: inverter em EN3.1 (AC18; X3, caso C) — hoje afirma que o SubagentStart sem ID toma o job pendente da sessão;
+    // a correção deixa o início sem vínculo sem correlação explícita, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
     const job = (await lerAutomacaoFalhas(casa)).jobs.at(-1)
     assert.equal(job.state, 'running')
 

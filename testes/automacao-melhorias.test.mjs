@@ -341,6 +341,8 @@ test('pipeline serializa duas regras prontas ate a primeira release ficar instal
 
     const first = await materializarMelhoriaComBaselineConfigurada(casa, ready[0].id)
     assert.equal(first.result, 'materialized-pending-release')
+    // FIXADOR-DE-DEFEITO F04: inverter em EN5.6 (AC33; E2, X5, 66.1) — hoje afirma pipeline-busy já no preparo da candidata independente;
+    // a correção deixa o preparo seguir no mesmo commit; a serialização da release, abaixo, é válida. Registro: testes/fixadores-de-defeito.json.
     const secondBlocked = await materializarMelhoriaComBaselineConfigurada(casa, ready[1].id)
     assert.equal(secondBlocked.result, 'pipeline-busy')
     assert.match(secondBlocked.ownerJobFingerprint, /^[a-f0-9]{64}$/)
@@ -458,6 +460,8 @@ test('job legado sem prova de prebaseline fica classificado sem retry cego', asy
     }
     const first = await processarReleasePendenteMelhoria(casa, inputProcess)
     const second = await processarReleasePendenteMelhoria(casa, inputProcess)
+    // FIXADOR-DE-DEFEITO F03: inverter em EN3.8 (AC18, AC19, AC21; E2, V4) — hoje afirma legacy-unrecoverable com 0 tentativas e sem terminal;
+    // a correção leva o item a terminal com motivo e libera a fila, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
     assert.equal(first.result, 'legacy-unrecoverable')
     assert.equal(first.baselineRecoveryResult, 'legacy-baseline-unprovable')
     assert.equal(second.result, 'legacy-unrecoverable')
