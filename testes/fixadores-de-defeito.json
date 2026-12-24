@@ -118,19 +118,6 @@
       "observacao": "nenhuma EN do G8 põe o X17 no campo corrigido; o EN3.1 diz que o X17 vira portão do G4"
     },
     {
-      "id": "F09",
-      "arquivo": "testes/automacao-falhas.test.mjs",
-      "ancora": "binding visible perdido e reatado antes do timeout e terminalizado depois de expirar",
-      "linhas": "321-366 (asserções 356-362)",
-      "afirmaHoje": "despacho sem início em 15 min vira delegação cancelled e o teste para aí, sem redespacho",
-      "defeito": "laço do despacho de falha: a expiração não avança a geração e a delegação terminal é reaproveitada",
-      "refs": ["X18", "P0-3", "K20"],
-      "acDaCorrecao": "AC07",
-      "acao": "inverter",
-      "inverteEm": "EN1.1",
-      "depois": "sem início confirmado; leitura de volta antes de novo disparo; redespacho na mesma sessão gera delegação nova e o início correlaciona, 0 ignored-stale"
-    },
-    {
       "id": "F10",
       "arquivo": "testes/automacao-falhas.test.mjs",
       "ancora": "eval concluido nao rouba do subagente o fechamento com evidencia",

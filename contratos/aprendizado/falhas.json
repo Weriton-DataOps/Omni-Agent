@@ -61,6 +61,10 @@
     "terminalBlockedState": false,
     "ownerDecisionOnlyForConcreteAuthorityExpansion": true,
     "dispatchTimeoutMinutes": 15,
+    "dispatchIdempotencyKey": "dispatch-generation",
+    "maximumBriefingsPerDispatchGeneration": 1,
+    "maximumUnstartedDispatchGenerations": 3,
+    "dispatchCeilingState": "start-unconfirmed",
     "leaseMinutes": 60,
     "maximumConcurrentJobs": 1,
     "excludedActions": [

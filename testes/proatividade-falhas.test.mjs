@@ -47,7 +47,11 @@ test('despacho ignorado continua obrigatorio e nao cria outro job', async () => 
     })
 
     assert.equal(first.result, 'dispatch-required')
-    assert.equal(second.result, 'dispatch-required')
+    // O despacho segue obrigatório (vínculo vivo até expirar), mas o mesmo briefing não volta
+    // sem mudança de estado: teto de reinjeção por geração (X18, Q18; EN1.1).
+    assert.equal(second.result, 'briefing-ceiling')
+    assert.equal(second.prompt, null)
+    assert.equal(second.job.dispatchState, 'requested')
     assert.equal(second.job.id, first.job.id)
     assert.equal(second.job.delegationId, first.delegation.id)
     assert.equal(second.job.attempts, 0)
@@ -214,7 +218,7 @@ test('store v3 reabre bloqueio sem prova e preserva backup', async () => {
     await writeFile(path, raw, 'utf8')
 
     const migrated = await sincronizarAutomacaoFalhas(casa)
-    assert.equal(migrated.schemaVersion, 5)
+    assert.equal(migrated.schemaVersion, 6)
     assert.equal(migrated.jobs[0].state, 'queued')
     assert.equal(migrated.jobs[0].attempts, 0)
     assert.equal(migrated.jobs[0].legacyAttempts, 1)

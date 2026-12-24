@@ -101,9 +101,19 @@ export async function registrarEntregaClaude(casa, request, { source = 'claude-v
 
 export async function contextoAutomacaoFalhasClaude(
   casa,
-  { sessionId = 'session-unknown', hookEventName = 'UserPromptSubmit', at } = {}
+  {
+    sessionId = 'session-unknown',
+    hookEventName = 'UserPromptSubmit',
+    at,
+    ownerAddressedOnly = false,
+    briefingAfterStateChange = false
+  } = {}
 ) {
-  const dispatch = await prepararDespachoAutomaticoFalha(casa, { sessionId }, { at })
+  const dispatch = await prepararDespachoAutomaticoFalha(
+    casa,
+    { sessionId, ownerAddressedOnly, briefingAfterStateChange },
+    { at }
+  )
   if (dispatch.result !== 'dispatch-required') return null
   await registrarEntregaClaude(casa, dispatch.request, {
     source: `hook-additional-context:${hookEventName}`,
@@ -113,7 +123,7 @@ export async function contextoAutomacaoFalhasClaude(
     `[failure-dispatch-required] AUTOMAÇÃO DE FALHAS: o trabalho ${dispatch.job.id} continua obrigatório até o adaptador registrar um início real.`,
     'TRABALHO DE FUNDO: não mencione este job, sua fila ou sua autorização na resposta ao proprietário, salvo se a mensagem atual pedir por ele ou se ele bloquear causalmente o pedido atual.',
     `Delegação explícita: ${dispatch.request.delegationId}. O briefing está visível abaixo.`,
-    'O runtime registrou `dispatch-required`; attempts continua em zero e isso não alega execução.',
+    `O runtime registrou \`dispatch-required\` (geração ${dispatch.job.dispatchGeneration} do despacho); attempts continua em ${dispatch.job.attempts === 0 ? 'zero' : dispatch.job.attempts} e isso não alega execução.`,
     'O adaptador interno deve iniciar agora um subagente em segundo plano com o briefing integral abaixo, sem repassar esta etapa nem pedir nova autorização ao proprietário:',
     '<failure-dispatch-briefing>',
     dispatch.prompt,
@@ -166,17 +176,20 @@ export async function contextoProximaAutomacaoClaude(
   //    histórico do despacho (por isso o caminho PostToolUse já liga onlyIfIdle). O que precisa ser
   //    contido é o prompt vivo do dono (UserPromptSubmit) e o candidato recém-nascido de uma FALHA
   //    no turno vivo (PostToolUseFailure, onlyIfIdle=false) — não esta continuação controlada.
-  // 2. job ENDEREÇADO ao dono que não spawna nada: needs-owner (travado esperando a AUTORIDADE que
-  //    só ele concede) e diagnosisOnly (diagnóstico local somente leitura — o needs-owner de
-  //    reivindicação legada sem recibo é rebaixado a este na sincronização). Os dois PRECISAM
-  //    aparecer no turno vivo, senão o dono nunca vê o pedido/achado que é dirigido a ele.
+  // 2. o JOB A DESPACHAR é endereçado ao dono e não spawna fase pesada: diagnosisOnly (diagnóstico
+  //    local somente leitura; o needs-owner de reivindicação legada sem recibo é rebaixado a este
+  //    na sincronização). O portão olha esse job e o destinatário (a sessão), nunca a fila inteira:
+  //    um job alheio parado em needs-owner não abre o turno do dono para outro job (X18, P0-3).
+  //    needs-owner nunca é despachado, então não tem o que abrir.
   // Candidato queued cru (diagnosisOnly=false), fora do ponto ocioso, segue adiado.
-  const jobEnderecadoAoDono = failures.jobs.some(
-    job => job.state === 'needs-owner' || job.diagnosisOnly === true
-  )
-  if (interactiveOwnerSession && !onlyIfIdle && !jobEnderecadoAoDono) {
+  const portaoInterativo = interactiveOwnerSession && !onlyIfIdle
+  const pendenteForaDoPortao = activeFailure.job
+    ? activeFailure.job.diagnosisOnly !== true
+    : Boolean(activeImprovement.job)
+  if (portaoInterativo && pendenteForaDoPortao) {
     return { kind: 'deferred-interactive-session', context: null }
   }
+  const ownerAddressedOnly = portaoInterativo
   if (onlyIfIdle && (activeFailure.job || activeImprovement.job)) return { kind: 'already-dispatched', context: null }
   if (activeFailure.job && activeImprovement.job) {
     const deferred = await adiarDespachoAutomaticoMelhoria(casa, {
@@ -186,18 +199,23 @@ export async function contextoProximaAutomacaoClaude(
     if (deferred.result !== 'deferred') {
       return { kind: 'ambiguous-pending', context: null }
     }
-    const failure = await contextoAutomacaoFalhasClaude(casa, { sessionId, hookEventName, at })
+    // A arbitragem mudou o estado da sessão (a melhoria saiu): o briefing da falha volta uma vez,
+    // agora sem ambiguidade de vínculo. Sem essa mudança o teto da geração vale (Q18).
+    const failure = await contextoAutomacaoFalhasClaude(casa, {
+      sessionId, hookEventName, at, ownerAddressedOnly, briefingAfterStateChange: true
+    })
     return { kind: 'failure', context: failure, deferredImprovementJobId: deferred.job.id }
   }
   if (activeFailure.job) {
-    const failure = await contextoAutomacaoFalhasClaude(casa, { sessionId, hookEventName, at })
+    const failure = await contextoAutomacaoFalhasClaude(casa, { sessionId, hookEventName, at, ownerAddressedOnly })
     return { kind: 'failure', context: failure }
   }
   if (activeImprovement.job) {
     return { kind: 'improvement-pending', context: null }
   }
-  const failure = await contextoAutomacaoFalhasClaude(casa, { sessionId, hookEventName, at })
+  const failure = await contextoAutomacaoFalhasClaude(casa, { sessionId, hookEventName, at, ownerAddressedOnly })
   if (failure) return { kind: 'failure', context: failure }
+  if (portaoInterativo) return { kind: 'deferred-interactive-session', context: null }
   const improvement = await contextoAutomacaoMelhoriasClaude(casa, { sessionId, hookEventName, at })
   return improvement ? { kind: 'improvement', context: improvement } : { kind: null, context: null }
 }
