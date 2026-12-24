@@ -23,7 +23,12 @@ import {
   processarReleasePendenteMelhoria,
   sincronizarAutomacaoMelhorias
 } from '../runtime/automacao-melhorias.mjs'
-import { caminhoDoCiclo, lerCicloOperacional, proporMelhoriaOperacional } from '../runtime/ciclo-operacional.mjs'
+import {
+  caminhoDoCiclo,
+  lerCicloOperacional,
+  marcarMelhoriaOperacional,
+  proporMelhoriaOperacional
+} from '../runtime/ciclo-operacional.mjs'
 import { configurarRepositorioCanonico, materializarMelhoriaConfigurada } from '../runtime/evolucao.mjs'
 import { tratarHook } from '../runtime/hook-contexto.mjs'
 import { lerMemoria } from '../runtime/memoria.mjs'
@@ -231,6 +236,55 @@ test('despacho acima do teto global vai a terminal com motivo, sem nova geraçã
     const bruto = await lerBruto(path)
     await sincronizarAutomacaoMelhorias(casa, { at: '2030-05-03T03:00:00.000Z' })
     assert.equal(await lerBruto(path), bruto, 'terminal não reabre com a mesma entrada')
+  } finally {
+    await rm(casa)
+    await rm(repo)
+  }
+})
+
+test('release que chega a B1 preparado espera o dono e não volta a preparar sozinha', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-por-prompt-b1-'))
+  const repo = await repositorioComRegras()
+  try {
+    await configurarRepositorioCanonico(casa, repo)
+    const candidata = await propor(casa, 'Preparar a correção e esperar o dono antes de publicar qualquer coisa.', 'operational-rule')
+    const t0 = Date.parse('2031-06-01T00:00:00.000Z')
+    const em = (horas) => new Date(t0 + horas * 3_600_000).toISOString()
+    assert.equal((await materializarMelhoriaComBaselineConfigurada(casa, candidata.id, { at: em(0) })).result, 'materialized-pending-release')
+
+    let preparos = 0
+    const releaseOperational = async () => {
+      preparos += 1
+      return { result: 'prepared-awaiting-owner', classe: 'B1', stage: 'prepared', releaseFingerprint: 'a'.repeat(64) }
+    }
+    assert.equal((await processarReleasePendenteMelhoria(casa, { at: em(1), releaseOperational })).result, 'prepared-awaiting-owner')
+    const preparado = (await lerAutomacaoMelhorias(casa)).jobs[0]
+    assert.equal(preparado.state, 'prepared-awaiting-owner')
+    assert.equal(preparado.releaseRetryAt, null)
+    assert.match(preparado.reasonFingerprint, /^[a-f0-9]{64}$/)
+
+    // Mesmo gatilho: nenhuma nova preparação (gates, npm test) nem regravação, por mais que a varredura rode.
+    const bruto = await lerBruto(caminhoDaAutomacaoMelhorias(casa))
+    for (const hora of [2, 5, 50, 500]) {
+      assert.equal((await processarReleasePendenteMelhoria(casa, { at: em(hora), releaseOperational })).result, 'idle')
+      await sincronizarAutomacaoMelhorias(casa, { at: em(hora) })
+    }
+    assert.equal(preparos, 1, 'B1 preparado não volta a preparar sozinho')
+    assert.equal(await lerBruto(caminhoDaAutomacaoMelhorias(casa)), bruto)
+    assert.deepEqual(delegacoesAtivasDasMelhorias({ jobs: [{ ...preparado, delegationId: 'delegation-antiga' }] }), [])
+
+    // Quando o dono publica (C) e o carregado confirma, o job conclui sem rodar release.
+    await marcarMelhoriaOperacional(casa, candidata.id, {
+      status: 'installed-verified',
+      installedReadback: { verified: true, version: '1.0.1', payloadFingerprint: 'b'.repeat(64), artifactFingerprint: 'c'.repeat(64), verifiedAt: em(600) }
+    }, { at: em(600) })
+    await marcarMelhoriaOperacional(casa, candidata.id, {
+      status: 'loaded-verified',
+      loadedReadback: { verified: true, root: repo, version: '1.0.1', payloadFingerprint: 'b'.repeat(64), artifactFingerprint: 'c'.repeat(64), verificationFingerprint: 'f'.repeat(64), verifiedAt: em(600) }
+    }, { at: em(600) })
+    await sincronizarAutomacaoMelhorias(casa, { at: em(601) })
+    assert.equal((await lerAutomacaoMelhorias(casa)).jobs[0].state, 'completed')
+    assert.equal(preparos, 1)
   } finally {
     await rm(casa)
     await rm(repo)

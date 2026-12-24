@@ -37,11 +37,16 @@ const STATES = new Set([
   'awaiting-release',
   'completed',
   'learned',
-  'exhausted'
+  'exhausted',
+  'prepared-awaiting-owner'
 ])
 // Estado terminal do teto global (V30, EN1.6): não reabre com a mesma entrada.
 const TERMINAL_STATE = 'exhausted'
 const TERMINAL_REASON = 'attempts-exhausted'
+// Release preparada em B1 (EN1.5, 106.1) espera o dono: o laço automático não prepara de novo
+// (gates e suíte) com o mesmo gatilho; só conclui quando o carregado confirma a publicação.
+const PREPARED_STATE = 'prepared-awaiting-owner'
+const SEM_REABERTURA = new Set([TERMINAL_STATE, PREPARED_STATE])
 const HASH = /^[a-f0-9]{64}$/
 const PORTABLE_ARTIFACT = /^(?:adaptadores|contratos|dist|hooks|runtime|scripts|skills)\/[A-Za-z0-9._/-]+$/
 const GIT_SHA = /^[a-f0-9]{40,64}$/
@@ -130,6 +135,7 @@ function jobValido(job) {
     (job.state !== 'learned' || (typeof job.learningReceipt?.memoryId === 'string' &&
       HASH.test(job.learningReceipt?.candidateFingerprint ?? '') && dataValida(job.learningReceipt?.recordedAt))) &&
     (job.state !== TERMINAL_STATE || (job.terminalReason === TERMINAL_REASON && HASH.test(job.reasonFingerprint ?? ''))) &&
+    (job.state !== PREPARED_STATE || HASH.test(job.reasonFingerprint ?? '')) &&
     Number.isInteger(job.generation) && job.generation >= 1 &&
     Number.isInteger(job.attempts) && job.attempts >= 0 &&
     (job.delegationId === null || /^delegation-/.test(job.delegationId)) &&
@@ -166,7 +172,7 @@ function validarStore(store, path) {
 // nova geração. Contá-la como ativa segurou uma delegação em visible de 24/09 a 29/09/2026.
 export function delegacoesAtivasDasMelhorias(store) {
   return (store?.jobs ?? [])
-    .filter((job) => !['completed', 'dispatch-required', TERMINAL_STATE].includes(job.state))
+    .filter((job) => !['completed', 'dispatch-required', ...SEM_REABERTURA].includes(job.state))
     .map((job) => job.delegationId)
     .filter(Boolean)
 }
@@ -308,8 +314,8 @@ export async function sincronizarAutomacaoMelhorias(casa, { at } = {}) {
       if (!candidate) continue
       // Knowledge activation is independent of publishing executable artifacts.
       if (job.state === 'learned' && job.learningReceipt?.candidateFingerprint === candidate.fingerprint) continue
-      // Terminal não reabre com a mesma entrada; só registra a conclusão observada.
-      if (job.state === TERMINAL_STATE && !['loaded-verified', 'superseded'].includes(candidate.status)) continue
+      // Terminal e B1 preparado não reabrem com a mesma entrada; só registram a conclusão observada.
+      if (SEM_REABERTURA.has(job.state) && !['loaded-verified', 'superseded'].includes(candidate.status)) continue
       const antes = JSON.stringify(job)
       if (candidate.status === 'loaded-verified' || candidate.status === 'superseded') {
         job.state = 'completed'
@@ -1006,6 +1012,11 @@ export async function processarReleasePendenteMelhoria(casa, {
       current.state = 'completed'
       current.releaseRetryAt = null
       current.reasonFingerprint = null
+    } else if (release.result === PREPARED_STATE) {
+      current.state = PREPARED_STATE
+      current.reasonFingerprint = hash(`${PREPARED_STATE}:${release.releaseFingerprint ?? 'sem-impressao'}`)
+      current.retryAt = null
+      current.releaseRetryAt = null
     } else if (tetoAtingido(current, policy)) {
       esgotar(current, 'release')
     } else {

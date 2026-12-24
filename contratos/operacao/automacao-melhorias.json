@@ -10,7 +10,8 @@
     "awaiting-release",
     "completed",
     "learned",
-    "exhausted"
+    "exhausted",
+    "prepared-awaiting-owner"
   ],
   "retry": {
     "baseSeconds": 600,
