@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/registro-turno.schema.json",
+  "title": "Omni Fundacao Registro por Turno V1",
+  "description": "EN0.7 (r34 RI.1 P1-11, C30, 46, A8, V12). Um registro so por turno: ID do evento, raiz e versao carregadas, hash do contexto composto, IDs injetados com versao, natureza e motivo. Produtor: o compositor. Guarda: o omni.db. So por acrescimo. Sem conteudo de memoria, prompt ou resposta.",
+  "type": "object",
+  "required": ["schemaVersion", "contract", "eventoId", "sessao", "maquina", "raiz", "contexto", "injetados", "produtor", "gravadoEm"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "contract": { "const": "omni-fundacao-registro-turno-v1" },
+    "eventoId": { "$ref": "#/$defs/id" },
+    "sessao": {
+      "oneOf": [
+        { "$ref": "#/$defs/id" },
+        { "type": "null" }
+      ]
+    },
+    "maquina": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,252}$" },
+    "raiz": {
+      "type": "object",
+      "required": ["versao", "fingerprint"],
+      "properties": {
+        "versao": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+        },
+        "fingerprint": { "$ref": "#/$defs/sha256" }
+      },
+      "additionalProperties": false
+    },
+    "contexto": {
+      "type": "object",
+      "required": ["hash", "caracteres", "incluidos", "compactados", "omitidos", "truncado"],
+      "properties": {
+        "hash": { "$ref": "#/$defs/sha256" },
+        "caracteres": { "type": "integer", "minimum": 0 },
+        "incluidos": { "$ref": "#/$defs/ids" },
+        "compactados": { "$ref": "#/$defs/ids" },
+        "omitidos": { "$ref": "#/$defs/ids" },
+        "truncado": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "injetados": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "required": ["id", "tipo", "versao", "natureza", "motivo"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "tipo": { "enum": ["memoria", "licao", "missao", "decisao", "regra", "documento", "bloco"] },
+          "versao": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^\\S+$" },
+          "natureza": { "enum": ["contexto-entregue", "evidencia-recuperavel"] },
+          "motivo": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-z0-9]+(?:[:-][a-z0-9]+)*$" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "produtor": { "const": "compositor" },
+    "gravadoEm": { "type": "string", "format": "date-time" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "^\\S+$" },
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "ids": {
+      "type": "array",
+      "maxItems": 200,
+      "items": { "$ref": "#/$defs/id" }
+    }
+  }
+}

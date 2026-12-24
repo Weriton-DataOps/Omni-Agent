@@ -47,6 +47,15 @@
       "ac": "AC13",
       "erro": "AssertionError",
       "mensagem": "EN2.1/AC13: o avaliador de hoje permite mutação de origem indeterminada; origem indeterminada tem autoridade zero (só leitura)"
+    },
+    {
+      "arquivo": "testes/fundacao-registro-turno.test.mjs",
+      "teste": "o compositor entrega o registro do turno com o hash do contexto composto",
+      "contrato": "EN0.7",
+      "en": "EN5.1",
+      "ac": "AC29",
+      "erro": "AssertionError",
+      "mensagem": "EN5.1/AC29: o compositor (buildHookTurnContext) não entrega registro por turno; sem hash do contexto composto o turno reprova no validador"
     }
   ]
 }

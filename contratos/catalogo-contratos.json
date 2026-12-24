@@ -304,6 +304,24 @@
       "provenance": null
     },
     {
+      "path": "contratos/fundacao/registro-turno.json",
+      "kind": "policy",
+      "owner": "runtime/fundacao/registro-turno.mjs",
+      "validation": { "mode": "manual", "decoder": "runtime/fundacao/registro-turno.mjs", "schema": null, "parityTest": "testes/fundacao-registro-turno.test.mjs" },
+      "privacy": { "classification": "public-contract", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": null
+    },
+    {
+      "path": "contratos/fundacao/registro-turno.schema.json",
+      "kind": "schema",
+      "owner": "runtime/fundacao/registro-turno.mjs",
+      "validation": { "mode": "json-schema", "decoder": "runtime/fundacao/registro-turno.mjs", "schema": "contratos/fundacao/registro-turno.schema.json", "parityTest": "testes/fundacao-registro-turno.test.mjs" },
+      "privacy": { "classification": "public-contract", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/registro-turno.schema.json", "canonicalSha256": "0e0b79a31bd3829d9ae7dc0b3be5974c77c41327328fb4592d19af9ba0990665", "typeMode": "runtime-structural", "typeSource": "runtime/fundacao/registro-turno.mjs", "bindingSource": null, "parityTest": "testes/fundacao-registro-turno.test.mjs" }
+    },
+    {
       "path": "contratos/fundacao/transicao.schema.json",
       "kind": "schema",
       "owner": "runtime/fundacao/estados.mjs",
