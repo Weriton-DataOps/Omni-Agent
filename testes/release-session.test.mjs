@@ -7,6 +7,8 @@ import { observarRuntimeCarregado } from '../runtime/release-session.mjs'
 import { tratarHookReleaseLoaded } from '../runtime/hook-release-loaded.mjs'
 
 test('readback por sessão identifica o hook executado, inclusive retomada sem transação de release', async () => {
+  // COBERTURA-FALTANTE C01: ganhar-caso em EN4.1 (AC24; Q17, P1-1) — não afirma defeito; falta comparar a versão carregada com a instalada.
+  // A correção acrescenta o caso do Q17 (aviso único por sessão, sem bloquear operação segura). Registro: testes/fixadores-de-defeito.json.
   const home=await mkdtemp(join(tmpdir(),'omni-loaded-session-'))
   const root=join(home,'plugin-old')
   const input={hook_event_name:'UserPromptSubmit',session_id:'owner-session-one'}

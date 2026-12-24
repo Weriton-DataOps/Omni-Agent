@@ -62,6 +62,8 @@ test('cinco lições ativadas não exigem Git limpo, release ou nova autorizaç�
   await sincronizarAutomacaoMelhorias(casa)
   const jobs = (await lerAutomacaoMelhorias(casa)).jobs
   assert.equal(jobs.length, 5)
+  // FIXADOR-DE-DEFEITO F02: inverter em EN3.8 (AC18, AC19, AC21; E1, V3) — hoje afirma que o aprendido engole o job (state learned);
+  // a correção separa lição e artefato no mesmo commit; o resto deste teste é válido. Registro: testes/fixadores-de-defeito.json.
   assert.ok(jobs.every(job => job.state === 'learned' && job.learningReceipt.memoryId))
   assert.equal((await lerMemoria(casa)).confirmed.length, 5)
   assert.ok((await lerCicloOperacional(casa)).improvementCandidates.every(c => c.status === 'ready'))

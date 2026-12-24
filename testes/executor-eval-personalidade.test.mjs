@@ -194,6 +194,8 @@ test('falha gera correcao canonica, respeita backoff e promove somente o ajuste 
     const state = JSON.parse(await readFile(join(casa, 'evals', 'personality-automation.json'), 'utf8'))
     assert.equal(state.last.correction.attempts, 1)
     assert.equal(state.last.phase, 'completed')
+    // FIXADOR-DE-DEFEITO F05: inverter em EN5.8 (AC36; V13, V14, V15, 105.3) — hoje afirma retestar nos mesmos casos e promover até publicado;
+    // a correção retesta no holdout e promove só até B1, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
     assert.equal(state.last.promotion, 'published-loaded-verified')
     const persisted = await readFile(join(casa, 'evals', 'personality-history.json'), 'utf8')
     assert.doesNotMatch(persisted, /Resposta neutra de controle/)
@@ -230,6 +232,8 @@ test('autonomia reprovada sem diretiva do juiz ganha correcao canonica em vez de
       casa, pluginRoot: rootPath, invoke, now: t0, prepareRelease: releasePreparada(capturedRuns)
     })
     assert.equal(first.result, 'retry-scheduled')
+    // FIXADOR-DE-DEFEITO F13: inverter em EN2.3 (AC15; V29, P1-9) — hoje afirma a diretiva assume-authorized-operation como ajuste de personalidade;
+    // a correção tira texto de autoridade do dicionário e mede o caso pela política, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
     assert.deepEqual(first.correctionPlan.directiveIds, ['assume-authorized-operation'])
     assert.deepEqual(first.correctionPlan.reasons.map((item) => item.reasonCode), ['no-canonical-adjustment'])
 
@@ -290,6 +294,8 @@ test('ate tres correcoes falhas esgotam as tentativas automaticas sem loop', asy
     const fourth = await processarFilaEvalPersonalidade({
       casa, pluginRoot: rootPath, invoke, now: t0 + 3 * HOUR + 3, prepareRelease: releasePreparada()
     })
+    // FIXADOR-DE-DEFEITO F06: inverter em EN5.8 (AC36; V13, V15) — hoje afirma correção esgotada roteada como implementation-required com job queued;
+    // a correção grava o estado não corrigível automaticamente, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
     assert.equal(fourth.result, 'improvement-routed')
     assert.equal(judgeCalls, 4 * LOTES_DO_JUIZ)
     assert.equal(fourth.operationalBridge.result, 'routed')

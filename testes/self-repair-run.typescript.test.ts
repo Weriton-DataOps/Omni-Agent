@@ -26,6 +26,8 @@ test('perfis exatos derivam saude e contagens em ordem canonica', () => {
     failedStageIds: []
   })
 
+  // FIXADOR-DE-DEFEITO F14: inverter em EN3.4 (AC20; P1-6, R5, Q5, C8.2) — hoje as contagens supõem o perfil maintenance de 4 etapas;
+  // a correção leva as contagens ao perfil de 6 etapas, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
   assert.deepEqual(summarizeSelfRepairRun(
     'maintenance',
     observations('maintenance', ['daily-scan', 'system-audit']).reverse()

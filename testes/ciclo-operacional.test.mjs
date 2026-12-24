@@ -252,6 +252,8 @@ test('bloqueio volta ao ciclo e pode retomar com nova evidência', async () => {
 test('SubagentStop produz relato, nunca sucesso; execução sem ciclo verificável falha', async () => {
   const casa = await home()
   try {
+    // FIXADOR-DE-DEFEITO F12: remover em EN3.1 (AC18; P1-13) — hoje testa observarDelegacao, sem chamador no runtime;
+    // o teste sai junto com a função, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
     const untrackedStart = await observarDelegacao(casa, {
       state: 'running',
       sessionId: 'main-untracked',

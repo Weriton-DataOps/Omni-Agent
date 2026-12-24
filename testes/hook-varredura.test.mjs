@@ -28,6 +28,8 @@ function dependencies({ failures = new Map(), calls = [] } = {}) {
     processarReleasePendenteMelhoria: execute('operational-release'),
     sincronizarMissoesDuraveis: execute('durable-missions'),
     sincronizarAprendizadoOperacional: execute('operational-learning'),
+    // FIXADOR-DE-DEFEITO F07: inverter em EN3.4 (AC20; P1-6, R5, Q5, C8.2) — hoje o dublê aceita as 6 etapas que a telemetria real recusa e :51 afirma persisted;
+    // a correção usa a telemetria real com as 6 etapas, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
     registrarTelemetriaAutocorrecao: async (_casa, input) => {
       assert.equal(input.profile, 'maintenance')
       return { status: 'healthy' }
