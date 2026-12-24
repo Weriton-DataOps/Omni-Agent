@@ -27,7 +27,11 @@ import {
 } from './release-autonoma.mjs'
 
 const CONTRACT_PATH = new URL('../contratos/operacao/automacao-melhorias.json', import.meta.url)
-const SCHEMA_VERSION = 1
+// v2 é a cerca da raiz antiga (G1, EN1.9/EN1.10): o código até a 0.44.1 exige schemaVersion === 1 e
+// lança sem gravar, então deixa de ler e de escrever este estado (laço de release do R-G1-04 e
+// regravação dos learned a cada prompt). O conteúdo do v1 e do v2 é o mesmo; só a versão muda.
+const SCHEMA_VERSION = 2
+const VERSOES_LEGADAS = new Set([1])
 const STATES = new Set([
   'baseline-captured',
   'queued',
@@ -164,7 +168,7 @@ function validarStore(store, path) {
     !dataValida(store.store?.updatedAt) ||
     !Array.isArray(store.jobs) ||
     !store.jobs.every(jobValido)
-  ) throw new Error(`Automacao de melhorias fora do contrato v1: ${path}`)
+  ) throw new Error(`Automacao de melhorias fora do contrato v${SCHEMA_VERSION}: ${path}`)
 }
 
 // Delegação de job que ainda espera despacho não está viva: se a sessão que ia despachar morreu,
@@ -202,42 +206,68 @@ async function adquirirTrava(casa) {
   throw new Error('Automacao de melhorias ocupada por outra escrita.')
 }
 
-async function ler(casa) {
+// Lê o store e diz se o disco ainda está numa versão legada (para a escrita migrar com backup).
+async function lerComOrigem(casa) {
   const path = caminhoDaAutomacaoMelhorias(casa)
+  let bruto
   try {
-    const store = JSON.parse(await readFile(path, 'utf8'))
-    store.jobs = (store.jobs ?? []).map((job) => ({
-      ...job,
-      baselineRepositoryFingerprint: job.baselineRepositoryFingerprint ?? null,
-      baselineCommitSha: job.baselineCommitSha ?? null,
-      baselineBranchFingerprint: job.baselineBranchFingerprint ?? null,
-      baselineStatusFingerprint: job.baselineStatusFingerprint ?? null,
-      baselineCapturedAt: job.baselineCapturedAt ?? null,
-      artifactFingerprint: job.artifactFingerprint ?? null,
-      implementationReceiptFingerprint: job.implementationReceiptFingerprint ?? null,
-      releaseAttempts: job.releaseAttempts ?? 0,
-      releaseRetryAt: job.releaseRetryAt ?? null
-    }))
-    validarStore(store, path)
-    return store
+    bruto = await readFile(path, 'utf8')
   } catch (error) {
-    if (error?.code === 'ENOENT') return vazio()
+    if (error?.code === 'ENOENT') return { store: vazio(), bruto: null, legada: null }
     throw error
   }
+  const store = JSON.parse(bruto)
+  if (Number.isInteger(store?.schemaVersion) && store.schemaVersion > SCHEMA_VERSION) {
+    throw new Error(`Automacao de melhorias v${store.schemaVersion} é mais nova que este plugin.`)
+  }
+  const legada = VERSOES_LEGADAS.has(store?.schemaVersion) ? store.schemaVersion : null
+  if (legada !== null) store.schemaVersion = SCHEMA_VERSION
+  return { store: normalizarEValidar(store, path), bruto, legada }
+}
+
+async function backupAntesDaMigracao(path, bruto, versao) {
+  try {
+    await writeFile(`${path}.v${versao}.backup`, bruto, { encoding: 'utf8', flag: 'wx' })
+  } catch (error) {
+    if (error?.code !== 'EEXIST') throw error
+  }
+}
+
+async function ler(casa) {
+  return (await lerComOrigem(casa)).store
+}
+
+function normalizarEValidar(store, path) {
+  store.jobs = (store.jobs ?? []).map((job) => ({
+    ...job,
+    baselineRepositoryFingerprint: job.baselineRepositoryFingerprint ?? null,
+    baselineCommitSha: job.baselineCommitSha ?? null,
+    baselineBranchFingerprint: job.baselineBranchFingerprint ?? null,
+    baselineStatusFingerprint: job.baselineStatusFingerprint ?? null,
+    baselineCapturedAt: job.baselineCapturedAt ?? null,
+    artifactFingerprint: job.artifactFingerprint ?? null,
+    implementationReceiptFingerprint: job.implementationReceiptFingerprint ?? null,
+    releaseAttempts: job.releaseAttempts ?? 0,
+    releaseRetryAt: job.releaseRetryAt ?? null
+  }))
+  validarStore(store, path)
+  return store
 }
 
 async function alterar(casa, mutate) {
   const policy = await contrato()
   const release = await adquirirTrava(casa)
   try {
-    const store = await ler(casa)
+    const { store, bruto, legada } = await lerComOrigem(casa)
+    const path = caminhoDaAutomacaoMelhorias(casa)
     const antes = JSON.stringify(store)
     const result = await mutate(store, policy)
     // Ler não grava (V30, EN1.6): sem mudança de conteúdo, nada é regravado nem carimbado.
-    if (JSON.stringify(store) === antes) return result
+    // A exceção é o disco ainda em versão legada: a primeira escrita levanta a cerca (v2).
+    if (JSON.stringify(store) === antes && legada === null) return result
+    if (legada !== null) await backupAntesDaMigracao(path, bruto, legada)
     store.store.updatedAt = agora()
-    validarStore(store, caminhoDaAutomacaoMelhorias(casa))
-    const path = caminhoDaAutomacaoMelhorias(casa)
+    validarStore(store, path)
     const temporary = `${path}.${process.pid}.${randomUUID()}.novo`
     await writeFile(temporary, `${JSON.stringify(store, null, 2)}\n`, 'utf8')
     await rename(temporary, path)
