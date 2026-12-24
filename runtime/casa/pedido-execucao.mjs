@@ -86,7 +86,7 @@ const LIMITES_DA_CONVERSA = [...LIMITES_COMUNS,
 const naIssue = (origem) => (origem.issue ? `${origem.de === 'conversa' ? 'na conversa' : 'na issue'} #${origem.issue} do Actions (${origem.url})` : 'numa issue do Actions, pela ponte')
 const quemAssina = (origem) => (origem.autor ? `assinada por ${origem.autor}` : 'sem assinatura')
 
-export function montarPedido(ex, { projeto, ponto, maos, resposta, eventoResposta } = {}) {
+export function montarPedido(ex, { projeto, ponto, maos, resposta, eventoResposta, autoridade = null } = {}) {
   const linhas = []
   const origem = origemDaExecucao(ex)
   if (resposta) {
@@ -135,6 +135,11 @@ export function montarPedido(ex, { projeto, ponto, maos, resposta, eventoRespost
     )
   }
   if (!resposta) linhas.push(...contexto({ projeto, ponto, maos }))
+  // EN2.1: o ID da consulta do despacho vai junto, para o recibo citar. A decisão é do registro, não
+  // deste texto: com ou sem a frase, o avaliador decide igual (critério 12 do 01).
+  if (autoridade?.consultaId) {
+    linhas.push(`- autoridade no despacho: consulta ${autoridade.consultaId} (${autoridade.resultado}, ${autoridade.motivo}); cite o ID no recibo.`)
+  }
   const cmd = `node "${maos}" execucao ${ex.id}`
   linhas.push(
     `- começou / marco no meio: ${cmd} --estado andando --nota "<uma linha>"`,

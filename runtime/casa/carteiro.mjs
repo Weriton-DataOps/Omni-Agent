@@ -3,8 +3,9 @@
 // entrega por um `claude -p` de vida curta. Tudo pelo `chamar`, com o token de visita. Cada execução
 // termina num recibo (assumido, recusado ou falhou) que vira a linha do despacho no omni.db.
 import { aceitaPapel, rotaDeclarada } from './chamar-agente.mjs'
-import { donoDaExecucao, escolherDestino, montarPedido } from './pedido-execucao.mjs'
+import { donoDaExecucao, escolherDestino, montarPedido, origemDaExecucao } from './pedido-execucao.mjs'
 import { atualizacoesPendentes, geracaoDaExecucao, identidadeDoDestino } from '../actions/vinculo-atualizacao.mjs'
+import { maquinaAtual, origemDaExecucaoActions, resumoDaConsulta } from '../autoridade-efeito.mjs'
 
 const AMOSTRA_ASSUMIR = '/v1/actions/execucoes/20261109-120000-abcd/assumir'
 const VISITA = { papel: 'visita' }
@@ -59,8 +60,24 @@ function atualizacaoPendente(ex) {
 export function criarCarteiro({
   chamar, agentes, sessoes, entregar, gravarPedido, marcar, maos,
   pastaActions = '', log = () => {}, intervaloMs = 60_000, intervaloSessoesMs = 5_000,
-  agora = Date.now, assentarMs = 15_000
+  agora = Date.now, assentarMs = 15_000, consultarAutoridade = null
 }) {
+  // EN2.1: consulta ao avaliador no despacho do Actions, gravada no pedido e no recibo, sem bloquear
+  // (a falha fecha no efeito). A origem sai da procedência provada; comentário de agente nunca é dono.
+  async function consultaNoDespacho(ex) {
+    if (typeof consultarAutoridade !== 'function') return null
+    try {
+      return resumoDaConsulta(await consultarAutoridade({
+        momento: 'despacho',
+        efeito: { classe: 'B1', operacao: 'actions.executar', fronteiras: [] },
+        alvo: { recurso: `actions:${String(ex.id).replace(/\s+/g, '-')}`, ambiente: 'casa', maquina: maquinaAtual() },
+        origem: origemDaExecucaoActions(origemDaExecucao(ex).de),
+        geracao: { tipo: 'despacho', id: `actions-${String(ex.id).replace(/\s+/g, '-')}`, geracao: 1 }
+      }))
+    } catch {
+      return null
+    }
+  }
   const corridas = new Map() // agente -> { promessa, repetir }
   const espera = new Map() // agente/execução que espera por sessão -> a espera já foi relatada?
   let parado = false
@@ -183,7 +200,8 @@ export function criarCarteiro({
     if (assumida.status === 409) return { estado: 'recusado', detalhe: erroDe(assumida) }
     if (assumida.status !== 200) return { estado: 'falhou', detalhe: `assumir: ${erroDe(assumida)}` }
 
-    const texto = montarPedido(ex, { projeto, ponto, maos, resposta, eventoResposta })
+    const autoridade = await consultaNoDespacho(ex)
+    const texto = montarPedido(ex, { projeto, ponto, maos, resposta, eventoResposta, autoridade })
     const arquivo = await gravarPedido(id, texto, ex.eventos?.length ?? 0)
     log(`${agente}/${id}: entregando a ${destino.nome} (${destino.motivo})`)
     const r = await entregarPelaIdentidade(destino, arquivo)
@@ -194,7 +212,12 @@ export function criarCarteiro({
         nota: `entregue a ${r.nome} (${destino.motivo})`,
         destino: { nome: r.nome, cwd: destino.cwd, motivo: destino.motivo, ...(destino.sessionId ? { sessionId: destino.sessionId } : {}) }
       })
-      return { estado: 'assumido', detalhe: `entregue a ${r.nome}` }
+      return {
+        estado: 'assumido',
+        detalhe: autoridade
+          ? `entregue a ${r.nome} · autoridade ${autoridade.consultaId} ${autoridade.resultado}/${autoridade.motivo}`
+          : `entregue a ${r.nome}`
+      }
     }
     await estado(agente, id, { estado: 'falhou', nota: `a entrega para ${r.nome} falhou: ${r.motivo}` })
     return { estado: 'falhou', detalhe: r.motivo }

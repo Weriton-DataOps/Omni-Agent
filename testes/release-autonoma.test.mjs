@@ -24,6 +24,13 @@ const { decidirPublicacao, lerContratoPublicacao } = publicacaoModulo
 import { calcularFingerprintPayload } from '../runtime/integridade-release.mjs'
 import { tratarHookReleaseLoaded } from '../runtime/hook-release-loaded.mjs'
 import { compatibilidadeNaPropriaRaiz } from '../runtime/compatibilidade-raiz.mjs'
+import { revogarAutoridade } from '../runtime/autoridade-efeito.mjs'
+import {
+  MISSAO_DE_TESTE,
+  comandoDePublicacao,
+  concederPreparoDaRotina,
+  revogarComando
+} from './autoridade-fixture.mjs'
 
 const COMMIT = 'a'.repeat(40)
 const BRANCH = createHash('sha256').update('main').digest('hex')
@@ -88,9 +95,12 @@ test('readback padrão usa a raiz carregada e confere o fingerprint instalado', 
   )
 })
 
-async function fixture() {
+// EN2.1: a rotina só prepara (B1) com concessão vigente no registro da casa; a fixture concede por
+// padrão (casa de teste) e os testes do ponto de estrangulamento pedem a casa sem concessão.
+async function fixture({ concessao = true } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'omni-autonomous-release-'))
   const casa = await mkdtemp(join(tmpdir(), 'omni-autonomous-release-home-'))
+  if (concessao) await concederPreparoDaRotina(casa)
   for (const directory of [
     '.git', '.claude-plugin', 'contratos/atualizacao', 'contratos/personalidade',
     'contratos/eval/resultados', 'dist', 'hooks', 'runtime', 'scripts', 'skills'
@@ -160,8 +170,9 @@ function passedRun(evaluatedPayloadFingerprint) {
   }
 }
 
-// Classe C (106.1): flag explícita, classe C e autorização vinculada do dono a este item.
-function autorizacaoC(identidade, overrides = {}) {
+// Forma antiga (EN1.5): a autorização declarada pelo próprio chamador. Desde o EN2.1 (P0-1) é o
+// envelope do solicitante e nunca concede; fica aqui só para provar a negação.
+function autorizacaoDeclarada(identidade, overrides = {}) {
   return {
     publicar: true,
     classe: 'C',
@@ -176,8 +187,14 @@ function autorizacaoC(identidade, overrides = {}) {
   }
 }
 
-function classeC(evaluatedPayloadFingerprint, overrides) {
-  return autorizacaoC(identidadePublicacaoPersonalidade(passedRun(evaluatedPayloadFingerprint)), overrides)
+// Classe C (106.1; EN2.1): flag explícita, classe C e o comando do dono registrado na casa para este
+// item, citado pelo pedido. O comando entra pela API que o EN2.2 vai chamar.
+function classeC(casa, evaluatedPayloadFingerprint, opcoes = {}) {
+  return comandoDePublicacao(casa, {
+    caminho: 'personalidade',
+    identidade: identidadePublicacaoPersonalidade(passedRun(evaluatedPayloadFingerprint)),
+    ...opcoes
+  })
 }
 
 function controlledPaths() {
@@ -642,6 +659,14 @@ test('eval aprovado termina em B1 preparado: sem commit, push nem instalacao, ar
     assert.equal(gateCalls.count, 1)
     assert.equal(installCalls.count, 0)
     assert.doesNotMatch(JSON.stringify(result), /SEGREDO|personality-auto-release-test/)
+    // EN2.1: o B1 da rotina passou pelo avaliador no despacho, imediatamente antes e no recibo, pela
+    // concessão vigente do registro; o recibo leva os IDs das três consultas.
+    assert.deepEqual(result.authority.consultations.map((item) => item.momento), ['despacho', 'antes-do-efeito', 'recibo'])
+    assert.ok(result.authority.consultations.every((item) =>
+      /^consulta-[0-9a-f-]{36}$/.test(item.consultaId) && item.resultado === 'permitir' && item.motivo === 'concessao-vigente' &&
+      item.concessao?.id === 'concessao-rotina-teste'))
+    assert.equal(new Set(result.authority.consultations.map((item) => item.consultaId)).size, 3)
+    assert.equal(result.authority.preEffectConsultations, 1)
 
     // Preparado não muda nada que rode: a árvore volta byte a byte e nenhuma transação nasce.
     assert.equal(await readFile(join(root, 'package.json'), 'utf8'), pkgBefore)
@@ -687,7 +712,7 @@ test('classe C autorizada pelo dono publica, instala e fecha somente depois do r
       repository: git.adapter,
       runGates: gatesFixture(gateCalls),
       installAndReadback: installFixture(installCalls),
-      publicacao: classeC(evaluatedPayloadFingerprint),
+      publicacao: await classeC(casa, evaluatedPayloadFingerprint),
       at: '2026-08-29T12:05:00.000Z'
     })
     assert.equal(result.result, 'published-loaded-verified')
@@ -699,6 +724,17 @@ test('classe C autorizada pelo dono publica, instala e fecha somente depois do r
     assert.equal(git.calls.push, 1)
     assert.equal(gateCalls.count, 1)
     assert.equal(installCalls.count, 1)
+    // EN2.1: cada efeito (preparo, commit, push, instalação) teve a sua consulta imediatamente antes;
+    // commit, push e instalação, também a do recibo. Todas pelo comando do dono, todas com ID no recibo.
+    const momentos = result.authority.consultations.map((item) => item.momento)
+    assert.deepEqual(momentos, [
+      'despacho', 'despacho', 'antes-do-efeito', 'antes-do-efeito', 'recibo', 'antes-do-efeito', 'recibo', 'antes-do-efeito', 'recibo'
+    ])
+    assert.equal(result.authority.preEffectConsultations, 4)
+    assert.equal(result.authority.state, 'aplicado')
+    assert.ok(result.authority.consultations.every((item) =>
+      item.resultado === 'permitir' && item.motivo === 'dono-direto-verificado' && /^comando-/.test(item.concessao.id)))
+    assert.equal(new Set(result.authority.consultations.map((item) => item.consultaId)).size, 9)
     assert.deepEqual(git.calls.paths[0], controlledPaths())
     assert.match(git.calls.messages[0], /release\(omni\): v0\.21\.3 \[[a-f0-9]{12}\]/)
 
@@ -715,6 +751,8 @@ test('classe C autorizada pelo dono publica, instala e fecha somente depois do r
     assert.equal(transaction.loadedReadback.fingerprint, result.releaseFingerprint)
     assert.doesNotMatch(stateRaw, /personality-auto-release-test|SEGREDO|FALHA-/)
     assert.match(Object.keys(state.releases)[0], /^[a-f0-9]{64}$/)
+    // O recibo gravado na transação é o mesmo do resultado: só IDs, resultado e motivo.
+    assert.deepEqual(transaction.authority, result.authority)
 
     const again = await prepararReleaseAutonomaPersonalidade({
       casa,
@@ -741,7 +779,7 @@ test('push transitorio retoma o mesmo commit sem nova versao ou novo gate', asyn
   try {
     const first = await prepararReleaseAutonomaPersonalidade({
       casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
-      publicacao: classeC(evaluatedPayloadFingerprint),
+      publicacao: await classeC(casa, evaluatedPayloadFingerprint),
       runGates: gatesFixture(gateCalls), installAndReadback: installFixture(installCalls)
     })
     assert.equal(first.result, 'release-retryable')
@@ -752,7 +790,7 @@ test('push transitorio retoma o mesmo commit sem nova versao ou novo gate', asyn
 
     const second = await prepararReleaseAutonomaPersonalidade({
       casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
-      publicacao: classeC(evaluatedPayloadFingerprint),
+      publicacao: await classeC(casa, evaluatedPayloadFingerprint),
       runGates: gatesFixture(gateCalls), installAndReadback: installFixture(installCalls)
     })
     assert.equal(second.result, 'published-loaded-verified')
@@ -776,7 +814,7 @@ test('instalacao ou readback divergente retoma depois do push sem republicar', a
   try {
     const first = await prepararReleaseAutonomaPersonalidade({
       casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
-      publicacao: classeC(evaluatedPayloadFingerprint),
+      publicacao: await classeC(casa, evaluatedPayloadFingerprint),
       runGates: gatesFixture(gateCalls),
       installAndReadback: installFixture(installCalls, { mismatch: 1 })
     })
@@ -789,7 +827,7 @@ test('instalacao ou readback divergente retoma depois do push sem republicar', a
 
     const second = await prepararReleaseAutonomaPersonalidade({
       casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
-      publicacao: classeC(evaluatedPayloadFingerprint),
+      publicacao: await classeC(casa, evaluatedPayloadFingerprint),
       runGates: gatesFixture(gateCalls),
       installAndReadback: installFixture(installCalls)
     })
@@ -811,7 +849,7 @@ test('falha transitoria da instalacao preserva o push e retoma somente a instala
   try {
     const first = await prepararReleaseAutonomaPersonalidade({
       casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
-      publicacao: classeC(evaluatedPayloadFingerprint),
+      publicacao: await classeC(casa, evaluatedPayloadFingerprint),
       runGates: gatesFixture(gateCalls),
       installAndReadback: installFixture(installCalls, { fail: 1 })
     })
@@ -825,7 +863,7 @@ test('falha transitoria da instalacao preserva o push e retoma somente a instala
 
     const second = await prepararReleaseAutonomaPersonalidade({
       casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
-      publicacao: classeC(evaluatedPayloadFingerprint),
+      publicacao: await classeC(casa, evaluatedPayloadFingerprint),
       runGates: gatesFixture(gateCalls), installAndReadback: installFixture(installCalls)
     })
     assert.equal(second.result, 'published-loaded-verified')
@@ -941,7 +979,7 @@ test('lock orfao vencido e recuperado sem bloquear a release', async () => {
       repository: git.adapter,
       runGates: gatesFixture(gateCalls),
       installAndReadback: installFixture(installCalls),
-      publicacao: classeC(evaluatedPayloadFingerprint)
+      publicacao: await classeC(casa, evaluatedPayloadFingerprint)
     })
     assert.equal(result.result, 'published-loaded-verified')
     assert.equal(git.calls.commit, 1)
@@ -952,25 +990,65 @@ test('lock orfao vencido e recuperado sem bloquear a release', async () => {
 })
 
 // EN1.5 · V5: um contrato só, lido pelos dois caminhos; os três contratos dizem o mesmo.
+// EN2.1 · P0-1: a autorização não é mais declarada pelo chamador. O pedido cita o comando do dono
+// registrado na casa (API do EN2.2) e o avaliador decide lendo o registro a cada consulta.
 const NEGACOES_PUBLICACAO = [
-  ['sem-pedido-de-publicacao', () => undefined],
-  ['sem-flag-explicita', (id) => ({ ...autorizacaoC(id), publicar: 'sim' })],
-  ['classe-nao-e-c', (id) => autorizacaoC(id, { classe: 'B2' })],
-  ['sem-autorizacao-vinculada', () => ({ publicar: true, classe: 'C' })],
-  ['concessao-previa-nao-cobre-c', (id) => autorizacaoC(id, { autorizacao: { tipo: 'concessao' } })],
-  ['canal-nao-e-do-dono', (id) => autorizacaoC(id, { autorizacao: { canal: 'actions' } })],
-  ['autorizacao-de-outro-item', () => autorizacaoC('0'.repeat(64))],
-  ['autorizacao-sem-instante', (id) => autorizacaoC(id, { autorizacao: { concedidaEm: null } })]
+  { motivo: 'sem-pedido-de-publicacao', montar: async () => undefined },
+  { motivo: 'sem-flag-explicita', montar: async (c) => ({ ...(await comandoDePublicacao(c.casa, c)), publicar: 'sim' }) },
+  { motivo: 'classe-nao-e-c', montar: async (c) => ({ ...(await comandoDePublicacao(c.casa, c)), classe: 'B2' }) },
+  {
+    motivo: 'concessao-previa-nao-cobre-c',
+    montar: async (c) => ({ ...(await comandoDePublicacao(c.casa, c)), concessao: { id: 'concessao-rotina-teste', geracao: 1 } })
+  },
+  // O envelope montado pelo próprio solicitante (a forma declarada do EN1.5) não concede.
+  { motivo: 'autorizacao-declarada-nao-concede', montar: async (c) => autorizacaoDeclarada(c.identidade) },
+  { motivo: 'sem-comando-do-dono', caso: 'sem-comando', montar: async () => ({ publicar: true, classe: 'C' }) },
+  {
+    motivo: 'sem-comando-do-dono',
+    caso: 'comando-citado-pelo-solicitante-inexistente',
+    montar: async () => ({ publicar: true, classe: 'C', comando: { id: 'comando-inventado', geracao: 1 }, missao: { ...MISSAO_DE_TESTE } })
+  },
+  {
+    motivo: 'avaliador-fora-do-escopo',
+    caso: 'comando-de-outro-item',
+    montar: async (c) => comandoDePublicacao(c.casa, { ...c, identidade: '0'.repeat(64) })
+  },
+  {
+    motivo: 'avaliador-fora-do-escopo',
+    caso: 'comando-de-outra-missao',
+    montar: async (c) => ({ ...(await comandoDePublicacao(c.casa, c)), missao: { id: 'missao-de-outro-pedido', geracao: 1 } })
+  },
+  {
+    motivo: 'avaliador-fora-do-escopo',
+    caso: 'missao-de-outra-geracao',
+    montar: async (c) => ({ ...(await comandoDePublicacao(c.casa, c)), missao: { ...MISSAO_DE_TESTE, geracao: 2 } })
+  },
+  {
+    motivo: 'avaliador-concessao-vencida',
+    caso: 'comando-fora-da-janela',
+    montar: async (c) => comandoDePublicacao(c.casa, { ...c, janela: { de: '2026-01-01T00:00:00.000Z', ate: '2026-01-02T00:00:00.000Z' } })
+  },
+  {
+    motivo: 'avaliador-concessao-revogada',
+    caso: 'comando-revogado',
+    montar: async (c) => {
+      const publicacao = await comandoDePublicacao(c.casa, c)
+      await revogarComando(c.casa, publicacao)
+      return publicacao
+    }
+  }
 ]
 
 test('contrato unico de publicacao: dois caminhos, nenhum push fora da classe C e contratos concordantes', async () => {
-  // Paridade com o avaliador do G0: classes, classes concedíveis e canais do dono são os mesmos.
+  // Paridade com o avaliador do G0 por identidade: as constantes são importadas, não copiadas (G1).
   for (const nome of ['CLASSES_EFEITO', 'CLASSES_CONCEDIVEIS', 'CANAIS_DO_DONO']) {
-    assert.deepEqual([...publicacaoModulo[nome]], [...avaliadorFundacao[nome]], nome)
+    assert.equal(publicacaoModulo[nome], avaliadorFundacao[nome], nome)
   }
   const contrato = lerContratoPublicacao()
   assert.equal(contrato.runtimeGitPublication, false)
   assert.deepEqual(contrato.caminhos, ['personalidade', 'operacional'])
+  assert.equal(contrato.publicar.autorizacao.declaradaPeloChamador, false)
+  assert.equal(contrato.publicar.autorizacao.fonte, 'registro-de-autoridade-da-casa')
   const varredura = JSON.parse(await readFile(join(SOURCE_PLUGIN_ROOT, 'contratos', 'aprendizado', 'varredura-diaria.json'), 'utf8'))
   const automatico = JSON.parse(await readFile(join(SOURCE_PLUGIN_ROOT, 'contratos', 'eval', 'execucao-automatica.json'), 'utf8'))
   assert.equal(varredura.requestedWorkflow.runtimeGitPublication, contrato.runtimeGitPublication)
@@ -978,36 +1056,44 @@ test('contrato unico de publicacao: dois caminhos, nenhum push fora da classe C 
   assert.equal(automatico.promotion.automaticStopsAt, 'B1-prepared')
 
   const identidade = 'e'.repeat(64)
-  for (const caminho of ['personalidade', 'operacional']) {
-    for (const [motivo, montar] of NEGACOES_PUBLICACAO) {
-      const decisao = decidirPublicacao({ caminho, identidade, publicacao: montar(identidade) })
-      assert.equal(decisao.permitido, false, `${caminho}/${motivo}`)
-      assert.equal(decisao.classe, 'B1', `${caminho}/${motivo}`)
-      assert.equal(decisao.motivo, motivo, `${caminho}/${motivo}`)
-    }
-    const permitida = decidirPublicacao({ caminho, identidade, publicacao: autorizacaoC(identidade) })
-    assert.deepEqual({ ...permitida }, {
-      permitido: true, classe: 'C', motivo: 'classe-c-autorizada-pelo-dono', caminho, identidade
-    })
-  }
-  assert.equal(decidirPublicacao({ caminho: 'outro', identidade, publicacao: autorizacaoC(identidade) }).permitido, false)
-
-  // Contrato que diverge fecha: a varredura dizendo que o runtime publica não abre push.
+  const casa = await mkdtemp(join(tmpdir(), 'omni-publicacao-registro-'))
   const temporario = await mkdtemp(join(tmpdir(), 'omni-publicacao-contrato-'))
   try {
+    for (const caminho of ['personalidade', 'operacional']) {
+      for (const { motivo, caso, montar } of NEGACOES_PUBLICACAO) {
+        const rotulo = `${caminho}/${caso ?? motivo}`
+        const decisao = await decidirPublicacao({ caminho, identidade, publicacao: await montar({ casa, caminho, identidade }) }, { casa })
+        assert.equal(decisao.permitido, false, rotulo)
+        assert.equal(decisao.classe, 'B1', rotulo)
+        assert.equal(decisao.motivo, motivo, rotulo)
+      }
+      const publicacao = await comandoDePublicacao(casa, { caminho, identidade })
+      const permitida = await decidirPublicacao({ caminho, identidade, publicacao }, { casa })
+      const { consulta, ...semConsulta } = permitida
+      assert.deepEqual(semConsulta, { permitido: true, classe: 'C', motivo: 'classe-c-autorizada-pelo-dono', caminho, identidade })
+      assert.match(consulta.consultaId, /^consulta-[0-9a-f-]{36}$/)
+      assert.deepEqual([consulta.momento, consulta.resultado, consulta.motivo], ['antes-do-efeito', 'permitir', 'dono-direto-verificado'])
+      assert.deepEqual(consulta.concessao, publicacao.comando)
+      // Sem a casa não há registro para ler: o mesmo pedido não publica.
+      assert.equal((await decidirPublicacao({ caminho, identidade, publicacao })).motivo, 'sem-registro-de-autoridade')
+    }
+    const deOutroCaminho = await comandoDePublicacao(casa, { caminho: 'personalidade', identidade })
+    assert.equal((await decidirPublicacao({ caminho: 'outro', identidade, publicacao: deOutroCaminho }, { casa })).permitido, false)
+
+    // Contrato que diverge fecha: a varredura dizendo que o runtime publica não abre push.
     const varreduraDivergente = join(temporario, 'varredura.json')
     await writeFile(varreduraDivergente, JSON.stringify({
       ...varredura,
       requestedWorkflow: { ...varredura.requestedWorkflow, runtimeGitPublication: true }
     }))
-    const fechada = decidirPublicacao(
-      { caminho: 'personalidade', identidade, publicacao: autorizacaoC(identidade) },
-      { varredura: varreduraDivergente }
+    const fechada = await decidirPublicacao(
+      { caminho: 'personalidade', identidade, publicacao: deOutroCaminho },
+      { casa, varredura: varreduraDivergente }
     )
     assert.equal(fechada.permitido, false)
     assert.equal(fechada.motivo, 'contrato-de-publicacao-invalido')
   } finally {
-    await cleanup(temporario)
+    await cleanup(temporario, casa)
   }
 })
 
@@ -1022,19 +1108,32 @@ test('E6 invertido: o adaptador Git nao monta push sem flag e classe C, e o runt
   const adaptador = criarAdaptadorRepositorioGit({ execute: falso })
   const identidade = 'e'.repeat(64)
   const alvo = join(tmpdir(), 'omni-publicacao-nao-e-repo')
-  const base = { commitSha: 'c'.repeat(40), branchFingerprint: BRANCH, caminho: 'operacional', identidade }
-  await assert.rejects(adaptador.push(alvo, base), /Push recusado pelo contrato de publicacao \(sem-pedido-de-publicacao\)/)
-  for (const [motivo, montar] of NEGACOES_PUBLICACAO.slice(1)) {
-    await assert.rejects(
-      adaptador.push(alvo, { ...base, publicacao: montar(identidade) }),
-      new RegExp(`Push recusado pelo contrato de publicacao \\(${motivo}\\)`)
-    )
-  }
-  assert.deepEqual(comandos, [], 'nenhum comando Git antes da decisao')
+  const casa = await mkdtemp(join(tmpdir(), 'omni-publicacao-e6-'))
+  try {
+    const base = { commitSha: 'c'.repeat(40), branchFingerprint: BRANCH, caminho: 'operacional', identidade, casa }
+    await assert.rejects(adaptador.push(alvo, base), /Push recusado pelo contrato de publicacao \(sem-pedido-de-publicacao\)/)
+    for (const { motivo, caso, montar } of NEGACOES_PUBLICACAO.slice(1)) {
+      await assert.rejects(
+        adaptador.push(alvo, { ...base, publicacao: await montar({ casa, caminho: 'operacional', identidade }) }),
+        new RegExp(`Push recusado pelo contrato de publicacao \\(${motivo}\\)`),
+        caso ?? motivo
+      )
+    }
+    assert.deepEqual(comandos, [], 'nenhum comando Git antes da decisao')
 
-  const pushed = await adaptador.push(alvo, { ...base, publicacao: autorizacaoC(identidade) })
-  assert.equal(pushed.commitSha, 'c'.repeat(40))
-  assert.ok(comandos.includes('git push origin HEAD:refs/heads/main'))
+    const publicacao = await comandoDePublicacao(casa, { caminho: 'operacional', identidade })
+    const pushed = await adaptador.push(alvo, { ...base, publicacao })
+    assert.equal(pushed.commitSha, 'c'.repeat(40))
+    assert.ok(comandos.includes('git push origin HEAD:refs/heads/main'))
+
+    // O adaptador relê o registro no instante do push: revogado depois do despacho, recusa antes do Git.
+    const antes = comandos.length
+    await revogarComando(casa, publicacao)
+    await assert.rejects(adaptador.push(alvo, { ...base, publicacao }), /\(avaliador-concessao-revogada\)/)
+    assert.equal(comandos.length, antes)
+  } finally {
+    await cleanup(casa)
+  }
 
   const runtime = join(SOURCE_PLUGIN_ROOT, 'runtime')
   const leitores = []
@@ -1045,24 +1144,27 @@ test('E6 invertido: o adaptador Git nao monta push sem flag e classe C, e o runt
 })
 
 test('caminho da personalidade: cada negacao termina em B1 e commit sem autorizacao nunca vira push', async () => {
-  for (const [motivo, montar] of NEGACOES_PUBLICACAO) {
+  for (const { motivo, caso, montar } of NEGACOES_PUBLICACAO) {
+    const rotulo = caso ?? motivo
     const { root, casa, evaluatedPayloadFingerprint } = await fixture()
     const git = repositoryFixture()
     const installCalls = { count: 0 }
     const pkgBefore = await readFile(join(root, 'package.json'), 'utf8')
     try {
       const run = passedRun(evaluatedPayloadFingerprint)
+      const identidade = identidadePublicacaoPersonalidade(run)
       const result = await prepararReleaseAutonomaPersonalidade({
         casa, sourceRepository: root, run, repository: git.adapter,
         runGates: gatesFixture({ count: 0 }), installAndReadback: installFixture(installCalls),
-        publicacao: montar(identidadePublicacaoPersonalidade(run))
+        publicacao: await montar({ casa, caminho: 'personalidade', identidade })
       })
-      assert.equal(result.result, 'prepared-awaiting-owner', motivo)
-      assert.equal(result.publicationDecision, motivo)
-      assert.equal(git.calls.commit, 0, motivo)
-      assert.equal(git.calls.push, 0, motivo)
-      assert.equal(installCalls.count, 0, motivo)
-      assert.equal(await readFile(join(root, 'package.json'), 'utf8'), pkgBefore, motivo)
+      // O B1 continua pela concessão da rotina; o comando ruim só não publica.
+      assert.equal(result.result, 'prepared-awaiting-owner', rotulo)
+      assert.equal(result.publicationDecision, motivo, rotulo)
+      assert.equal(git.calls.commit, 0, rotulo)
+      assert.equal(git.calls.push, 0, rotulo)
+      assert.equal(installCalls.count, 0, rotulo)
+      assert.equal(await readFile(join(root, 'package.json'), 'utf8'), pkgBefore, rotulo)
     } finally {
       await cleanup(root, casa)
     }
@@ -1077,9 +1179,8 @@ test('caminho da personalidade: cada negacao termina em B1 e commit sem autoriza
       casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
       runGates: gatesFixture({ count: 0 }), installAndReadback: installFixture(installCalls)
     }
-    const first = await prepararReleaseAutonomaPersonalidade({
-      ...comAutorizacao, publicacao: classeC(evaluatedPayloadFingerprint)
-    })
+    const publicacao = await classeC(casa, evaluatedPayloadFingerprint)
+    const first = await prepararReleaseAutonomaPersonalidade({ ...comAutorizacao, publicacao })
     assert.equal(first.stage, 'committed')
     assert.equal(git.calls.push, 1)
     const semAutorizacao = await prepararReleaseAutonomaPersonalidade(comAutorizacao)
@@ -1089,12 +1190,218 @@ test('caminho da personalidade: cada negacao termina em B1 e commit sem autoriza
     assert.equal(semAutorizacao.publication, 'not-confirmed')
     assert.equal(git.calls.push, 1)
     assert.equal(installCalls.count, 0)
-    const autorizada = await prepararReleaseAutonomaPersonalidade({
-      ...comAutorizacao, publicacao: classeC(evaluatedPayloadFingerprint)
-    })
+    const autorizada = await prepararReleaseAutonomaPersonalidade({ ...comAutorizacao, publicacao })
     assert.equal(autorizada.result, 'published-loaded-verified')
     assert.equal(git.calls.commit, 1)
     assert.equal(git.calls.push, 2)
+  } finally {
+    await cleanup(root, casa)
+  }
+})
+
+// EN2.1 · Ponto de estrangulamento da rotina (106.1 B1; NM39; EN2.5): a rotina prepara só com
+// concessão vigente no registro. Par vermelho/verde: sem concessão, ou com ela só proposta, nada é
+// escrito; com ela vigente, prepara (o teste "eval aprovado termina em B1" é o verde).
+test('rotina sem concessao vigente nao prepara: espera autoridade, arvore intocada, nenhum gate', async () => {
+  for (const situacao of ['sem-concessao', 'concessao-proposta', 'concessao-de-outra-maquina']) {
+    const { root, casa, evaluatedPayloadFingerprint } = await fixture({ concessao: false })
+    if (situacao === 'concessao-proposta') await concederPreparoDaRotina(casa, { estado: 'proposta' })
+    if (situacao === 'concessao-de-outra-maquina') await concederPreparoDaRotina(casa, { maquina: 'outra-maquina-de-teste' })
+    const git = repositoryFixture()
+    const gateCalls = { count: 0 }
+    const installCalls = { count: 0 }
+    const pkgBefore = await readFile(join(root, 'package.json'), 'utf8')
+    try {
+      const result = await prepararReleaseAutonomaPersonalidade({
+        casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
+        runGates: gatesFixture(gateCalls), installAndReadback: installFixture(installCalls),
+        at: '2026-08-29T12:05:00.000Z'
+      })
+      assert.equal(result.result, 'awaiting-authority', situacao)
+      assert.equal(result.classe, 'B1', situacao)
+      assert.equal(result.workingTree, 'untouched', situacao)
+      assert.equal(result.authorityDecision, situacao === 'concessao-de-outra-maquina' ? 'fora-do-escopo' : 'sem-concessao-registrada', situacao)
+      assert.deepEqual(result.authority.consultations.map((item) => [item.momento, item.resultado]), [['despacho', 'negar']], situacao)
+      assert.equal(gateCalls.count, 0, situacao)
+      assert.equal(git.calls.commit + git.calls.push + installCalls.count, 0, situacao)
+      assert.equal(await readFile(join(root, 'package.json'), 'utf8'), pkgBefore, situacao)
+      await assert.rejects(readFile(caminhoDoEstadoReleaseAutonoma(casa)), (error) => error.code === 'ENOENT')
+    } finally {
+      await cleanup(root, casa)
+    }
+  }
+})
+
+test('revogada entre o despacho e o efeito: a concessao da rotina caida antes do preparo nao escreve nada', async () => {
+  const { root, casa, evaluatedPayloadFingerprint } = await fixture()
+  const git = repositoryFixture()
+  const gateCalls = { count: 0 }
+  const pkgBefore = await readFile(join(root, 'package.json'), 'utf8')
+  try {
+    const result = await prepararReleaseAutonomaPersonalidade({
+      casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint),
+      repository: {
+        ...git.adapter,
+        async status(...args) {
+          // Entre o despacho e o efeito (a leitura do status vem depois do despacho e antes do
+          // preparo), o dono revoga a concessão da rotina.
+          await revogarAutoridade(casa, {
+            alvo: { tipo: 'concessao', id: 'concessao-rotina-teste', geracao: 1 },
+            canal: 'sessao-pc-do-dono',
+            motivo: 'dono-revogou-no-teste'
+          })
+          return git.adapter.status(...args)
+        }
+      },
+      runGates: gatesFixture(gateCalls), installAndReadback: installFixture({ count: 0 })
+    })
+    assert.equal(result.result, 'awaiting-authority')
+    assert.equal(result.authorityDecision, 'concessao-revogada')
+    assert.deepEqual(result.authority.consultations.map((item) => [item.momento, item.resultado]), [
+      ['despacho', 'permitir'], ['antes-do-efeito', 'negar']
+    ])
+    assert.equal(gateCalls.count, 0)
+    assert.equal(git.calls.commit, 0)
+    assert.equal(await readFile(join(root, 'package.json'), 'utf8'), pkgBefore)
+  } finally {
+    await cleanup(root, casa)
+  }
+})
+
+test('revogada entre o despacho e o commit: C volta a preparado, sem commit, push nem instalacao', async () => {
+  const { root, casa, evaluatedPayloadFingerprint } = await fixture()
+  const git = repositoryFixture()
+  const installCalls = { count: 0 }
+  const pkgBefore = await readFile(join(root, 'package.json'), 'utf8')
+  try {
+    const publicacao = await classeC(casa, evaluatedPayloadFingerprint)
+    const result = await prepararReleaseAutonomaPersonalidade({
+      casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
+      // Os gates rodam depois do despacho e antes do commit: o dono revoga nesse intervalo.
+      runGates: async (...args) => {
+        await revogarComando(casa, publicacao)
+        return gatesFixture({ count: 0 })(...args)
+      },
+      installAndReadback: installFixture(installCalls),
+      publicacao
+    })
+    assert.equal(result.result, 'prepared-awaiting-owner')
+    assert.equal(result.publicationDecision, 'avaliador-concessao-revogada')
+    assert.equal(result.authority.state, 'preparado')
+    assert.equal(git.calls.commit, 0)
+    assert.equal(git.calls.push, 0)
+    assert.equal(installCalls.count, 0)
+    assert.equal(await readFile(join(root, 'package.json'), 'utf8'), pkgBefore)
+    const despacho = result.authority.consultations[0]
+    assert.deepEqual([despacho.momento, despacho.resultado, despacho.motivo], ['despacho', 'permitir', 'dono-direto-verificado'])
+    assert.ok(result.authority.consultations.some((item) =>
+      item.momento === 'antes-do-efeito' && item.resultado === 'negar' && item.motivo === 'concessao-revogada'))
+  } finally {
+    await cleanup(root, casa)
+  }
+})
+
+test('revogada com o commit em curso: incerta, com a leitura de volta no ramo local, e nada sai', async () => {
+  const { root, casa, evaluatedPayloadFingerprint } = await fixture()
+  const git = repositoryFixture()
+  const installCalls = { count: 0 }
+  try {
+    const publicacao = await classeC(casa, evaluatedPayloadFingerprint)
+    const commitOriginal = git.adapter.commit
+    git.adapter.commit = async (...args) => {
+      const feito = await commitOriginal(...args)
+      await revogarComando(casa, publicacao)
+      return feito
+    }
+    const result = await prepararReleaseAutonomaPersonalidade({
+      casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
+      runGates: gatesFixture({ count: 0 }), installAndReadback: installFixture(installCalls), publicacao
+    })
+    assert.equal(result.result, 'authority-revoked-in-flight')
+    assert.equal(result.stage, 'committed')
+    assert.deepEqual(result.readback, { destination: 'local-branch', commitSha: COMMIT })
+    assert.equal(result.authority.state, 'incerta')
+    assert.equal(git.calls.commit, 1)
+    assert.equal(git.calls.push, 0)
+    assert.equal(installCalls.count, 0)
+  } finally {
+    await cleanup(root, casa)
+  }
+})
+
+test('revogada com o push em curso: incerta, com a leitura de volta no ref remoto, e nada instala', async () => {
+  const { root, casa, evaluatedPayloadFingerprint } = await fixture()
+  const git = repositoryFixture()
+  const installCalls = { count: 0 }
+  try {
+    const publicacao = await classeC(casa, evaluatedPayloadFingerprint)
+    const pushOriginal = git.adapter.push
+    git.adapter.push = async (...args) => {
+      const pushed = await pushOriginal(...args)
+      await revogarComando(casa, publicacao)
+      return pushed
+    }
+    const comuns = {
+      casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
+      runGates: gatesFixture({ count: 0 }), installAndReadback: installFixture(installCalls), publicacao
+    }
+    const result = await prepararReleaseAutonomaPersonalidade(comuns)
+    assert.equal(result.result, 'authority-revoked-in-flight')
+    assert.equal(result.stage, 'pushed')
+    assert.equal(result.publication, 'remote-commit-verified')
+    assert.deepEqual(result.readback, { destination: 'remote-ref', remoteCommitSha: COMMIT, remoteRefFingerprint: REMOTE_REF })
+    assert.equal(result.publicationDecision, 'avaliador-concessao-revogada')
+    assert.equal(result.authority.state, 'incerta')
+    assert.deepEqual(result.authority.consultations.at(-1), {
+      ...result.authority.consultations.at(-1), momento: 'recibo', resultado: 'negar', motivo: 'concessao-revogada'
+    })
+    assert.equal(git.calls.push, 1)
+    assert.equal(installCalls.count, 0)
+    const gravada = Object.values(JSON.parse(await readFile(caminhoDoEstadoReleaseAutonoma(casa), 'utf8')).releases)[0]
+    assert.equal(gravada.stage, 'pushed')
+    assert.equal(gravada.authority.state, 'incerta')
+
+    // A próxima rodada com o mesmo pedido revogado não instala: espera o dono.
+    const depois = await prepararReleaseAutonomaPersonalidade(comuns)
+    assert.equal(depois.result, 'awaiting-owner-authorization')
+    assert.equal(depois.publicationDecision, 'avaliador-concessao-revogada')
+    assert.equal(installCalls.count, 0)
+    assert.equal(git.calls.push, 1)
+  } finally {
+    await cleanup(root, casa)
+  }
+})
+
+test('revogada com a instalacao em curso: incerta, com a leitura de volta na raiz instalada', async () => {
+  const { root, casa, evaluatedPayloadFingerprint } = await fixture()
+  const git = repositoryFixture()
+  const installCalls = { count: 0 }
+  try {
+    const publicacao = await classeC(casa, evaluatedPayloadFingerprint)
+    const instalar = installFixture(installCalls)
+    const result = await prepararReleaseAutonomaPersonalidade({
+      casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
+      runGates: gatesFixture({ count: 0 }),
+      installAndReadback: async (...args) => {
+        const lido = await instalar(...args)
+        await revogarComando(casa, publicacao)
+        return lido
+      },
+      publicacao
+    })
+    assert.equal(result.result, 'authority-revoked-in-flight')
+    assert.equal(result.stage, 'installed-verified')
+    assert.equal(result.readback.destination, 'installed-root')
+    assert.equal(result.readback.installedReadback.fingerprint, result.releaseFingerprint)
+    assert.equal(result.readback.installedReadback.version, '0.21.3')
+    assert.equal(result.installedReadback, true)
+    assert.equal(result.loadedReadback, false)
+    assert.equal(result.authority.state, 'incerta')
+    assert.equal(installCalls.count, 1)
+    const gravada = Object.values(JSON.parse(await readFile(caminhoDoEstadoReleaseAutonoma(casa), 'utf8')).releases)[0]
+    assert.equal(gravada.stage, 'installed-verified')
+    assert.equal(gravada.authority.state, 'incerta')
+    assert.doesNotMatch(JSON.stringify(gravada.authority), /SEGREDO|personality-auto-release-test/)
   } finally {
     await cleanup(root, casa)
   }
