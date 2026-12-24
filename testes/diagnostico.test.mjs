@@ -19,7 +19,10 @@ async function ambiente() {
   return { raiz, env: { ...process.env, OMNI_HOME: join(raiz, 'omni-home'), CLAUDE_PLUGIN_DATA: join(raiz, 'plugin-data') } }
 }
 
-test('diagnostico legado cabe inteiro com personalidade e evidencias no hook real', async () => {
+// EN1.2 (P0-3): antes este teste afirmava o briefing inteiro, que só cabia (4.614 car.)
+// rebaixando a RULES de 8 para 2 linhas sob o aviso de "preservadas". Invertido: a RULES
+// fica inteira; o briefing entra inteiro ou sai inteiro, listado no aviso.
+test('diagnostico legado no hook real mantém a RULES inteira e o briefing entra inteiro ou sai listado no aviso', async () => {
   const { raiz, env } = await ambiente()
   const session_id = 'sessao-diagnostico-legado'
   try {
@@ -35,9 +38,15 @@ test('diagnostico legado cabe inteiro com personalidade e evidencias no hook rea
     const output = await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id, prompt: 'continue o trabalho' }, env)
     const context = output.hookSpecificOutput.additionalContext
     assert.ok(context.length <= 9_900)
-    assert.match(context, /diagnóstico local somente leitura/)
     assert.match(context, /PERSONALIDADE omni-persona-v3-candidate/)
-    assert.match(context, /<\/failure-dispatch-briefing>/)
+    if (/CONTEXTO AUXILIAR TRUNCADO/.test(context)) assert.match(context, /Regras obrigatórias \(RULES\): inteiras\./)
+    assert.doesNotMatch(context, /rebaixad/)
+    if (/<\/failure-dispatch-briefing>/.test(context)) {
+      assert.match(context, /\[failure-dispatch-required\][\s\S]*diagnóstico local somente leitura[\s\S]*<\/failure-dispatch-briefing>/)
+    } else {
+      assert.match(context, /Saíram: [^.]*turn:automation/)
+      assert.doesNotMatch(context, /failure-dispatch-briefing|diagnóstico local somente leitura/, 'nenhum fragmento do briefing que saiu')
+    }
   } finally { await rm(raiz, { recursive: true, force: true }) }
 })
 
