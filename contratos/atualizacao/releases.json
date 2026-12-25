@@ -656,7 +656,7 @@
       "version": "0.45.0",
       "changes": [
         "Autoridade num avaliador único consultado no momento de cada efeito: memória, decisão recuperada, missão retomada, pedido citado e personalidade são evidência e nunca concedem; concessão de política A/B1 preparada, não vigente.",
-        "Delegação e funil que dizem a verdade: retorno delegado só fecha com evidência do destino e geração certa, relato de outro executor é recusado antes da auditoria, falha sem prova aparece como não verificada, registro canônico das entidades de melhoria, evolução materializada em ramo isolado fora do checkout do dono e telemetria da manutenção com as etapas reais e códigos estáveis; o contexto do turno e o aprendizado leem o ciclo operacional sem esperar a trava de quem grava."
+        "Delegação e funil que dizem a verdade: retorno delegado só fecha com evidência do destino e geração certa, relato de outro executor é recusado antes da auditoria, falha sem prova aparece como não verificada, registro canônico das entidades de melhoria, evolução materializada em ramo isolado fora do checkout do dono e telemetria da manutenção com as etapas reais e códigos estáveis; o contexto do turno e o aprendizado leem o ciclo operacional sem esperar a trava de quem grava; um cancelamento sem leitura de volta segura a vaga de execução, sem repetir o efeito nem rodar por cima."
       ]
     }
   ]
