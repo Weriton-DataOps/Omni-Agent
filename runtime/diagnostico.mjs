@@ -5,6 +5,7 @@ import { diagnosticarAutomacaoFalhas } from './automacao-falhas.mjs'
 import { lerDegradacoes } from './casa/degradacoes.mjs'
 import { lerIdentidadeRelease } from './integridade-release.mjs'
 import { consultarCapacidadesOvercore, consultarEvidenciasOvercore } from './overcore-task-flow.mjs'
+import { resumirReadbackGuardiao } from './readback-guardiao.mjs'
 
 /** No migration, synchronization, cache refresh, dispatch or paid model call. */
 export async function diagnosticarRuntime(casa, pluginRoot, sessionId, env = process.env) {
@@ -17,6 +18,8 @@ export async function diagnosticarRuntime(casa, pluginRoot, sessionId, env = pro
   return { ok: true, readOnly: true, queriedAt: new Date().toISOString(),
     operator: await lerIdentidadeRelease(pluginRoot),
     loadedSession: loaded, loadedSessionIsHistoricalObservation: true,
+    // EN4.3 (V20): uma linha do readback do guardião gravado no SessionStart; nenhum artefato é lido aqui.
+    guardiao: resumirReadbackGuardiao(loaded?.guardiao),
     failures: await diagnosticarAutomacaoFalhas(casa),
     degradacoes: await lerDegradacoes(casa, env),
     overcore: await consultarCapacidadesOvercore(env),

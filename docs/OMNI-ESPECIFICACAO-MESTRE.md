@@ -310,8 +310,11 @@ hooks, **[aplica: EN4.1]** dentro da trava e **[aplica: EN4.4]** na migração s
   **[aplica: EN2.2]** evidência que não concede;
 - reproduções duráveis e linha de base guardam só fixture sintética, hash e contagem; o relatório
   posterior (AO.5, RF.3) leva impacto, versão e evidência por referência, sem texto bruto; o pacote
-  entre máquinas vai cifrado. Nada disso sai para repositório público. **[aplica: EN4.5]** a cifra
-  do pacote: hoje só o cofre viaja cifrado, o pacote da casa (`runtime/casa/pacote-casa.mjs`) não;
+  entre máquinas vai cifrado. Nada disso sai para repositório público. **[aplica: EN4.5]** o pacote
+  da casa entre máquinas é um arquivo cifrado pela frase-mestra (`exportarPacoteCifrado` em
+  `runtime/casa/pacote-casa.mjs`, mesmo selo do cofre); a pasta em claro é só o retrato local e não
+  atravessa máquina. Na importação só restrição cresce (vetos, revogações, concessão vencida ou
+  revogada); permissão nunca é promovida pelo pacote;
 - modelos mais novos de store falham de modo explícito, sem sobrescrita por runtime antigo.
 
 ## 11. Elementos adiados
@@ -333,7 +336,8 @@ O bloco atual só fecha quando houver evidência repetível de que:
   classe C; promoção só com evidência de uso real (janela de 96.1, escada do 08), porque fixture e
   CI verdes não promovem. **[aplica: EN1.5]** o contrato único de publicação (NM58),
   **[aplica: EN4.2]** os estados de ativação (carregado ainda não é estado próprio em
-  `contratos/fundacao/estados.json` v2) e **[aplica: EN5.15 e EN6.2]** a escada e a promoção por
+  `contratos/fundacao/estados.json` v3, em que a volta manual que falha a partir de aplicado vai a
+  degradado) e **[aplica: EN5.15 e EN6.2]** a escada e a promoção por
   evidência;
 - falhas candidatas iniciam execução real e não morrem em fila, relatório ou estado falso;
 - pendências de turnos são retomadas ou terminalizadas honestamente entre sessões, sem estoque órfão;

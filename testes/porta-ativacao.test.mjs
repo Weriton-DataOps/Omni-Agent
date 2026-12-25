@@ -7,13 +7,13 @@
 // e um plugin falso: nada toca a casa real, o versoes\ real nem o plugin instalado.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { cpSync, existsSync, readdirSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 
-import { FONTE_PEDIDO_DO_DONO, origemDoDono, registrarPedidoDoDono } from '../runtime/autoridade-efeito.mjs'
+import { FONTE_PEDIDO_DO_DONO, origemDoDono, registrarPedidoDoDono, revogarAutoridade } from '../runtime/autoridade-efeito.mjs'
 import { carregarSqlite } from '../runtime/casa/banco.mjs'
 import { validarRegistroTransicao } from '../runtime/fundacao/estados.mjs'
 import { calcularFingerprintPayload } from '../runtime/integridade-release.mjs'
@@ -24,6 +24,7 @@ import {
   caminhoDaContencao,
   decidirEstadoDaAtivacao,
   lerEstadoDaAtivacao,
+  lerReadbackPorRaiz,
   recursoDaVersao,
   voltarVersao
 } from '../runtime/porta-ativacao.mjs'
@@ -117,7 +118,7 @@ function pluginFalso(raiz, versao, { mentePara = null, quebraEm = null } = {}) {
 
 // Comando do dono (sessão do PC, origem verificada) para ativar e voltar entre N e N+1 nesta casa.
 async function concederAoDono(casa) {
-  await registrarPedidoDoDono(casa, {
+  return registrarPedidoDoDono(casa, {
     fonte: { tipo: FONTE_PEDIDO_DO_DONO, origem: origemDoDono('sessao-pc-do-dono') },
     comando: {
       missao: MISSAO,
@@ -135,13 +136,42 @@ async function concederAoDono(casa) {
 const migrarCriandoTabela = ({ pastaBanco }) =>
   usarBanco(join(pastaBanco, 'omni.db'), (db) => db.exec('CREATE TABLE migrada (x INTEGER)'))
 
-// O que o readback por raiz diz sobre a instalação, sem o campo `anterior` (que a volta muda de propósito).
+// O que o readback por raiz diz sobre a instalação, sem o campo `anterior` (que a volta muda de propósito)
+// e sem o banco: o backup é um snapshot (VACUUM INTO), que repete o conteúdo commitado e não os bytes de
+// antes; o banco restaurado se confere ao hash do backup, à parte.
 function identidade(readback) {
   return {
     ponteiro: { sha: readback?.ponteiro?.sha, versao: readback?.ponteiro?.versao },
     raiz: readback?.raiz,
-    plugin: readback?.plugin,
-    banco: readback?.banco
+    plugin: readback?.plugin
+  }
+}
+
+const linhasDe = (arquivo) => usarBanco(arquivo, (db) => db.prepare('SELECT v FROM t ORDER BY rowid').all().map((l) => l.v))
+
+// Escritor concorrente no omni.db: WAL sem checkpoint automático, uma linha commitada e uma transação de
+// escrita aberta com outra linha. `prenderLeitor`: um leitor com snapshot anterior ao commit, que impede
+// o checkpoint de levar a linha commitada para o arquivo principal.
+function escritorConcorrente(arquivo, { prenderLeitor = false } = {}) {
+  const { DatabaseSync } = carregarSqlite()
+  const escritor = new DatabaseSync(arquivo)
+  escritor.exec('PRAGMA journal_mode = WAL')
+  escritor.exec('PRAGMA wal_autocheckpoint = 0')
+  const leitor = prenderLeitor ? new DatabaseSync(arquivo) : null
+  if (leitor) {
+    leitor.exec('BEGIN')
+    leitor.prepare('SELECT count(*) AS n FROM t').get()
+  }
+  escritor.prepare('INSERT INTO t VALUES (?)').run('commitada')
+  escritor.exec('BEGIN IMMEDIATE')
+  escritor.prepare('INSERT INTO t VALUES (?)').run('nao-commitada')
+  return () => {
+    escritor.exec('ROLLBACK')
+    escritor.close()
+    if (leitor) {
+      leitor.exec('COMMIT')
+      leitor.close()
+    }
   }
 }
 
@@ -312,4 +342,185 @@ test('V19 · nada posterior se perde: o banco de depois da ativação fica guard
   assert.deepEqual(vivas, ['antes'], 'o banco vivo é o do backup')
   assert.ok(readdirSync(join(base, 'versoes')).includes(SHA_N1), 'a N+1 não é apagada pela volta')
   assert.equal(lerAtual(base).anterior, SHA_N1, 'a N+1 vira a anterior: a poda não a apaga')
+})
+
+// ---------------------------------------------------------------------------------------------------
+// Revisão intermediária do EN4.2: as três lacunas.
+
+test('lacuna 1 · aplicado → volta manual que falha no meio do efeito → degradado com contenção; nunca fica aplicado nem finge que voltou', async (t) => {
+  const { base, casa, raizN } = await instalacao(t)
+  await concederAoDono(casa)
+  // Fixa a N+1 sem problema e quebra ao fixar de volta a N: a volta já restaurou o banco quando o plugin falha.
+  const plugin = pluginFalso(raizN, VERSAO_N, { quebraEm: VERSAO_N })
+  const ativacao = await ativarVersao({ base, casa, env: ENV, sha: SHA_N1, plugin, autoridade: AUTORIDADE, migrar: migrarCriandoTabela })
+  assert.equal(ativacao.estado, 'aplicado', JSON.stringify(ativacao.passos ?? ativacao))
+
+  const volta = await voltarVersao({ base, casa, env: ENV, plugin, autoridade: AUTORIDADE })
+  assert.equal(volta.estado, 'degradado', `a volta que falhou depois de mexer no banco não pode deixar aplicado: ${JSON.stringify(volta.passos)}`)
+  assert.equal(volta.voltou, false)
+  assert.equal(volta.igualAoAntes, false)
+  const estado = await lerEstadoDaAtivacao(base)
+  assert.equal(estado.item.estado, 'degradado')
+  assert.deepEqual(trilha(estado), [
+    'preparado>em-execucao:ativacao',
+    'em-execucao>aplicado:readback',
+    'aplicado>degradado:volta-falhou'
+  ])
+  assert.deepEqual(estado.registros.at(-1).efeitos, ['banco'], 'o registro diz o que a volta já tinha mudado')
+  conferirRegistros(estado)
+  const contencao = JSON.parse(await readFile(caminhoDaContencao(base), 'utf8'))
+  assert.deepEqual([contencao.item, contencao.estado, contencao.decide], [estado.item.id, 'degradado', 'dono'])
+  assert.match(contencao.motivo, /plugin/)
+  assert.equal(lerAtual(base).sha, SHA_N1, 'o ponteiro não foi movido: a volta não diz que voltou')
+  t.diagnostic(`trilha ${trilha(estado).join(' | ')}; contenção: ${contencao.motivo}`)
+})
+
+test('lacuna 2 · escritor concorrente enquanto a porta prepara a volta: o backup é snapshot com o que já foi commitado, sem a transação aberta; nunca parcial', async (t) => {
+  const { base, casa, raizN, pastaBanco } = await instalacao(t)
+  await concederAoDono(casa)
+  const vivo = join(pastaBanco, 'omni.db')
+  const soltar = escritorConcorrente(vivo, { prenderLeitor: true })
+  let r
+  try {
+    r = await ativarVersao({ base, casa, env: ENV, sha: SHA_N1, plugin: pluginFalso(raizN, VERSAO_N), autoridade: AUTORIDADE, voltarSozinho: false })
+  } finally {
+    soltar()
+  }
+  const guardado = join(base, 'versoes', '.volta', SHA_N, 'banco', 'omni.db')
+  assert.equal(r.conferencia?.voltaTestada?.ok, true, JSON.stringify(r))
+  assert.deepEqual(linhasDe(guardado), ['antes', 'commitada'], 'o backup tem a linha commitada que ainda estava no WAL e não tem a da transação aberta')
+  assert.equal(existsSync(`${guardado}-wal`), false, 'o backup é autocontido')
+  const voltaGuardada = JSON.parse(readFileSync(join(base, 'versoes', '.volta', SHA_N, 'volta.json'), 'utf8'))
+  assert.equal(voltaGuardada.banco['omni.db'], hashDoArquivo(guardado))
+  assert.notEqual(typeof r.antes.banco['omni.db'], 'string', `checkpoint ocupado: o readback de antes não afirma hash (${JSON.stringify(r.antes.banco)})`)
+  assert.equal(r.estado, 'aplicado')
+
+  // Com o escritor solto, a volta restaura o snapshot e o banco de depois fica guardado inteiro (V19).
+  const volta = await voltarVersao({ base, casa, env: ENV, plugin: pluginFalso(join(base, 'versoes', SHA_N1), VERSAO_N1), autoridade: AUTORIDADE })
+  assert.equal(volta.estado, 'preparado', JSON.stringify(volta.passos))
+  assert.deepEqual(linhasDe(vivo), ['antes', 'commitada'])
+  assert.deepEqual(linhasDe(join(volta.banco.preservado, 'omni.db')), ['antes', 'commitada'])
+  assert.equal(volta.banco.restaurado['omni.db'], voltaGuardada.banco['omni.db'], 'banco restaurado = backup')
+  t.diagnostic(`backup ${linhasDe(guardado).join(',')}; antes.banco ${JSON.stringify(r.antes.banco)}; volta ${volta.estado}`)
+})
+
+test('lacuna 2 · readback com checkpoint que não assentou (escritor com transação aberta) não afirma o hash do banco', async (t) => {
+  const { base, casa, pastaBanco } = await instalacao(t)
+  const soltar = escritorConcorrente(join(pastaBanco, 'omni.db'))
+  let lido
+  try {
+    lido = await lerReadbackPorRaiz({ base, casa, env: ENV })
+  } finally {
+    soltar()
+  }
+  const banco = lido.banco['omni.db']
+  assert.notEqual(typeof banco, 'string', `busy no checkpoint: sem hash afirmado (${JSON.stringify(banco)})`)
+  assert.deepEqual([banco.assentado, banco.busy], [false, 1])
+  const solto = await lerReadbackPorRaiz({ base, casa, env: ENV })
+  assert.equal(typeof solto.banco['omni.db'], 'string', 'escritor fechado: o checkpoint assenta e o hash volta')
+  t.diagnostic(`ocupado ${JSON.stringify(banco)}`)
+})
+
+// Revoga o comando do dono na primeira vez que o gatilho é chamado.
+function revogarUmaVez(casa, comando) {
+  let feita = false
+  return async () => {
+    if (feita) return
+    feita = true
+    await revogarAutoridade(casa, {
+      alvo: { tipo: 'comando', id: comando.id, geracao: comando.geracao }, canal: 'sessao-pc-do-dono', motivo: 'revogada-no-teste'
+    })
+  }
+}
+
+test('lacuna 3a · concessão revogada entre o preparo e a primeira mutação: nenhuma mutação e o item volta a preparado', async (t) => {
+  const { base, casa, raizN, pastaBanco } = await instalacao(t)
+  const comando = await concederAoDono(casa)
+  const revogar = revogarUmaVez(casa, comando)
+  const plugin = pluginFalso(raizN, VERSAO_N)
+  // O plugin é lido no readback de antes, depois da conferência do preparo e antes de qualquer mutação.
+  const ler = plugin.ler
+  plugin.ler = async () => {
+    await revogar()
+    return ler()
+  }
+  const bancoAntes = hashDoArquivo(join(pastaBanco, 'omni.db'))
+  const atualAntes = readFileSync(join(base, 'versoes', 'atual.json'), 'utf8')
+  let migrou = false
+  const r = await ativarVersao({
+    base, casa, env: ENV, sha: SHA_N1, plugin, autoridade: AUTORIDADE, migrar: (ctx) => { migrou = true; return migrarCriandoTabela(ctx) }
+  })
+  assert.equal(r.conferencia.concessao.ok, true, 'no preparo a concessão valia')
+  assert.equal(migrou, false, 'a migração não rodou')
+  assert.deepEqual(plugin.chamadas, [], 'o plugin não foi fixado')
+  assert.equal(readFileSync(join(base, 'versoes', 'atual.json'), 'utf8'), atualAntes, 'o ponteiro não mudou')
+  assert.equal(hashDoArquivo(join(pastaBanco, 'omni.db')), bancoAntes, 'o banco não mudou')
+  assert.equal(r.estado, 'preparado')
+  assert.match(r.passos[0].erro, /concessao-no-efeito/)
+  const estado = await lerEstadoDaAtivacao(base)
+  assert.deepEqual(trilha(estado), ['preparado>em-execucao:ativacao', 'em-execucao>preparado:falha-sem-efeito'])
+  conferirRegistros(estado)
+})
+
+test('lacuna 3a · concessão revogada entre mutações: o passo seguinte não roda e o item fica em ativação incerta, com a volta guardada', async (t) => {
+  const { base, casa, raizN } = await instalacao(t)
+  const comando = await concederAoDono(casa)
+  const revogar = revogarUmaVez(casa, comando)
+  const plugin = pluginFalso(raizN, VERSAO_N)
+  const atualAntes = readFileSync(join(base, 'versoes', 'atual.json'), 'utf8')
+  const r = await ativarVersao({
+    base, casa, env: ENV, sha: SHA_N1, plugin, autoridade: AUTORIDADE, voltarSozinho: false,
+    migrar: async (ctx) => {
+      migrarCriandoTabela(ctx)
+      await revogar()
+    }
+  })
+  assert.deepEqual(plugin.chamadas, [], 'concessão revogada depois do banco: o plugin não é fixado')
+  assert.equal(readFileSync(join(base, 'versoes', 'atual.json'), 'utf8'), atualAntes, 'nem o ponteiro muda')
+  assert.equal(r.estado, 'ativacao-incerta', JSON.stringify(r.passos))
+  const estado = await lerEstadoDaAtivacao(base)
+  assert.deepEqual(estado.registros.at(-1).efeitos, ['banco'])
+  assert.match(r.passos.find((p) => p.passo === 'plugin').erro, /concessao-no-efeito/)
+  assert.equal(existsSync(join(base, 'versoes', '.volta', SHA_N, 'volta.json')), true, 'a volta testada fica guardada')
+  conferirRegistros(estado)
+})
+
+// Cópia fiel da raiz de uma versão em outro lugar: mesma versão e mesma impressão digital, outra raiz.
+function copiaDaRaiz(base, sha, nome) {
+  const copia = join(base, 'copias', nome)
+  cpSync(join(base, 'versoes', sha), copia, { recursive: true })
+  return copia
+}
+
+test('lacuna 3b · plugin que falha deixando a mesma versão em outra raiz é efeito: ativação incerta, nunca preparado', async (t) => {
+  const { base, casa, raizN } = await instalacao(t)
+  await concederAoDono(casa)
+  const outraRaizN = copiaDaRaiz(base, SHA_N, 'n')
+  const plugin = pluginFalso(raizN, VERSAO_N)
+  plugin.fixar = async ({ versao }) => {
+    plugin.chamadas.push(versao)
+    plugin.estado.raiz = outraRaizN
+    throw new Error('instalação parou no meio')
+  }
+  const r = await ativarVersao({ base, casa, env: ENV, sha: SHA_N1, plugin, autoridade: AUTORIDADE, voltarSozinho: false })
+  assert.equal(r.antes.plugin.versao, VERSAO_N)
+  assert.equal(r.estado, 'ativacao-incerta', `mesma versão com outra raiz não é "sem efeito": ${JSON.stringify(r.passos)}`)
+  const estado = await lerEstadoDaAtivacao(base)
+  assert.deepEqual(estado.registros.at(-1).efeitos, ['plugin'])
+  conferirRegistros(estado)
+})
+
+test('lacuna 3b · readback com o plugin na versão certa e outra raiz não fecha aplicado', async (t) => {
+  const { base, casa, raizN, raizN1 } = await instalacao(t)
+  await concederAoDono(casa)
+  const outraRaizN1 = copiaDaRaiz(base, SHA_N1, 'n1')
+  const plugin = pluginFalso(raizN, VERSAO_N)
+  plugin.fixar = async ({ versao }) => {
+    plugin.chamadas.push(versao)
+    Object.assign(plugin.estado, { versao, raiz: outraRaizN1 })
+  }
+  const r = await ativarVersao({ base, casa, env: ENV, sha: SHA_N1, plugin, autoridade: AUTORIDADE, voltarSozinho: false })
+  assert.equal(r.passos.at(-1).passo, 'readback')
+  assert.equal(r.estado, 'ativacao-incerta', `o plugin carrega ${outraRaizN1}, não ${raizN1}: ${JSON.stringify(r.passos)}`)
+  assert.match(r.passos.at(-1).erro, /plugin/)
 })

@@ -4,12 +4,26 @@
 // O actions.db entrou em 22/12/2026, quando o Actions virou módulo nativo do Omni. Pacote mais antigo, só
 // com nucleo e omni, continua válido: conferir e importar andam sobre os bancos que o manifesto traz, e a
 // importação dele não toca no actions.db que a casa já tiver.
-import { createHash } from 'node:crypto'
-import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+// EN4.5 (25/12/2026): a pasta em claro é o retrato local e só volta na máquina que o gerou; entre
+// máquinas o pacote vai num arquivo cifrado pela frase-mestra (exportarPacoteCifrado), com a parte do
+// registro de autoridade que viaja. Em toda importação os vetos só crescem: os da casa se unem aos do
+// pacote, e cada estado que viaja é projetado no disco para o arquivo antigo não voltar por cima.
+import { createHash, randomUUID } from 'node:crypto'
+import {
+  closeSync, constants, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
+  writeFileSync, writeSync
+} from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 
+import {
+  AUTORIDADE_QUE_FICA, AUTORIDADE_QUE_VIAJA, autoridadeQueViaja, comRegistroDeAutoridadeTravado, lerRegistroAutoridade, unirAutoridadeRecebida
+} from '../autoridade-efeito.mjs'
+import { recibosVetados, unirVetos } from '../recibos-evolucao.mjs'
 import { BANCOS } from './esquemas.mjs'
-import { ESPERA_OCUPADO_MS, agoraIso, carregarSqlite, comBancoDaCasa, maquinaAtual, migrarBancosDaCasa, pastaDoBanco, sha256 } from './banco.mjs'
+import { ESPERA_OCUPADO_MS, agoraIso, carregarSqlite, comBancoDaCasa, maquinaAtual, migrarBancosDaCasa, pastaDoBanco, sha256, transacao } from './banco.mjs'
+import { escreverEstado, recomporEstado, shaDoEstado } from './loja-estados.mjs'
+import { PARAMETROS_PADRAO, PacoteCofreError, abrirPacote, conferirFrase, selarPacote } from './pacote-cofre.mjs'
+import { escreverAtomico, lerSeExistir } from './projecao.mjs'
 
 export const FORMATO_PACOTE = 'omni-casa-pacote'
 export const BANCOS_DO_PACOTE = Object.freeze(['nucleo', 'omni', 'actions'])
@@ -151,11 +165,99 @@ export function conferirPacote(pasta, { env = process.env } = {}) {
 const SOBRAS = ['', '-wal', '-shm', '-journal']
 const OCUPADO = new Set(['EBUSY', 'EPERM', 'EACCES'])
 
-// Importa o pacote conferido. Casa com banco só com substituir: o atual vai inteiro (com -wal e -shm)
-// para antes-de-importar-<data>, e qualquer falha devolve tudo ao lugar. Migra só depois da cópia conferir.
-export function importarCasa(casa, pasta, { substituir = false, env = process.env, agora = agoraIso() } = {}) {
+// Importa o pacote em claro, conferido: é o retrato local da casa, e só volta na máquina que o gerou
+// (EN4.5: entre máquinas o pacote vai cifrado, importarPacoteCifrado). A máquina vem do manifesto.
+export function importarCasa(casa, pasta, { substituir = false, env = process.env, agora = agoraIso(), maquina = maquinaAtual() } = {}) {
   const origem = resolve(pasta)
   const manifesto = conferirPacote(origem, { env })
+  if (manifesto.maquina !== maquina) throw pacoteSemCifra()
+  return importarPastaDaCasa(casa, origem, manifesto, { substituir, env, agora, maquina })
+}
+
+const pacoteSemCifra = () => new PacoteCasaError('pacote-sem-cifra',
+  'Pacote em claro só volta na máquina que o gerou; entre máquinas o pacote da casa vai cifrado com a frase-mestra.')
+
+const RECIBOS = 'learning/evolution-receipts.json'
+const ORDEM_DO_VETO = Object.freeze(['active', 'vetoed', 'reverted'])
+const arquivoDoEstado = (casa, rel) => join(resolve(casa), ...rel.split('/'))
+
+// Os vetos que a casa já tem, antes de o banco dela sair do lugar: do omni.db (lido numa cópia, para a
+// leitura não aplicar nem apagar o -wal que vai para o backup) e do arquivo dos recibos. Banco que não
+// se lê recusa a importação: ela não substitui o que não sabe preservar. Arquivo quebrado não conta (o
+// banco é a fonte; a ponte já socorre arquivo quebrado).
+function vetosDaCasa(casa, pastaBanco, env) {
+  const vetos = []
+  const arquivo = join(pastaBanco, BANCOS.omni.arquivo)
+  if (existsSync(arquivo)) {
+    const copia = join(pastaBanco, `.lendo-vetos-${randomUUID()}`)
+    try {
+      mkdirSync(copia)
+      for (const sufixo of ['', '-wal']) {
+        if (existsSync(`${arquivo}${sufixo}`)) copyFileSync(`${arquivo}${sufixo}`, join(copia, `${BANCOS.omni.arquivo}${sufixo}`))
+      }
+      const { DatabaseSync } = carregarSqlite(env)
+      const db = new DatabaseSync(join(copia, BANCOS.omni.arquivo))
+      try {
+        const temEstados = db.prepare(`SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'estados'`).get()
+        if (temEstados && shaDoEstado(db, RECIBOS) !== null) vetos.push(...recibosVetados(JSON.parse(recomporEstado(db, RECIBOS))))
+      } finally {
+        db.close()
+      }
+    } catch {
+      throw new PacoteCasaError('casa-ilegivel', 'Não consegui ler os vetos do banco atual da casa; a importação não substitui o que não sabe preservar.')
+    } finally {
+      rmSync(copia, { recursive: true, force: true })
+    }
+  }
+  const texto = lerSeExistir(arquivoDoEstado(casa, RECIBOS))
+  if (texto !== null) {
+    try { vetos.push(...recibosVetados(JSON.parse(texto))) } catch { /* quebrado: o banco é a fonte */ }
+  }
+  return vetos
+}
+
+// Depois da cópia conferida: une os vetos da casa aos do pacote (só crescem), confere que nenhum dos dois
+// lados perdeu veto e projeta no disco cada estado que viaja, para o arquivo antigo da casa não voltar por
+// cima do banco importado na próxima carga. O arquivo que muda tem a versão anterior guardada ao lado
+// (.antes-de-importar.<data>) e entra em `mexidos`, para a devolução repor. Sem veto a unir o banco não
+// muda: o retrato segue igual ao do pacote.
+function unirVetosEProjetar(casa, vetos, { env, agora, maquina, mexidos }) {
+  const carimbo = agora.replace(/[^0-9]/g, '')
+  return comBancoDaCasa(casa, 'omni', (db) => transacao(db, () => {
+    const lerRecibosDoBanco = () => (shaDoEstado(db, RECIBOS) === null ? null : JSON.parse(recomporEstado(db, RECIBOS)))
+    const doPacote = lerRecibosDoBanco()
+    const vetosDoPacote = recibosVetados(doPacote)
+    let unido
+    try { unido = unirVetos(doPacote, vetos, { at: agora }) } catch (erro) {
+      throw new PacoteCasaError('pacote-perderia-dado', `Os vetos não se unem sem perda (${erro.message}); a importação devolveu e o banco anterior voltou.`)
+    }
+    if (unido.mudou) escreverEstado(db, RECIBOS, unido.store, `${JSON.stringify(unido.store, null, 2)}\n`, { maquina, agora })
+    const final = lerRecibosDoBanco()
+    const perdidos = [...vetos, ...vetosDoPacote].filter((veto) => !(final?.receipts ?? [])
+      .some((item) => item.id === veto.id && ORDEM_DO_VETO.indexOf(item.status) >= ORDEM_DO_VETO.indexOf(veto.status)))
+    if (perdidos.length > 0) {
+      throw new PacoteCasaError('pacote-perderia-dado', `${perdidos.length} veto(s) não chegariam ao banco importado; a importação devolveu e o banco anterior voltou.`)
+    }
+    for (const rel of O_QUE_VIAJA.estados) {
+      if (shaDoEstado(db, rel) === null) continue
+      const texto = recomporEstado(db, rel)
+      const arquivo = arquivoDoEstado(casa, rel)
+      const anterior = lerSeExistir(arquivo)
+      if (anterior === texto) continue
+      const guarda = anterior === null ? null : `${arquivo}.antes-de-importar.${carimbo}`
+      if (guarda) writeFileSync(guarda, anterior, { flag: 'wx' })
+      mexidos.push({ arquivo, anterior, guarda })
+      escreverAtomico(arquivo, texto)
+    }
+    return { vetosDaCasa: vetos.length, vetosDoPacote: vetosDoPacote.length, recibosMudaram: unido.mudou, estadosProjetados: mexidos.length }
+  }), env)
+}
+
+// O miolo da importação (pacote já conferido). Casa com banco só com substituir: o atual vai inteiro (com
+// -wal e -shm) para antes-de-importar-<data>, e qualquer falha devolve tudo ao lugar, inclusive os
+// arquivos de estado projetados. Migra só depois da cópia conferir. `aoFechar` (síncrono) roda por
+// último, ainda dentro da devolução: se lançar, o banco anterior volta.
+function importarPastaDaCasa(casa, origem, manifesto, { substituir, env, agora, maquina, aoFechar = null }) {
   const doPacote = bancosDoManifesto(manifesto)
   for (const nome of doPacote) {
     const conhecida = Math.max(0, ...BANCOS[nome].migracoes.map((m) => m.versao))
@@ -164,12 +266,14 @@ export function importarCasa(casa, pasta, { substituir = false, env = process.en
     }
   }
   const pastaBanco = pastaDoBanco(casa, env)
-  const existentes = doPacote
+  const existentesAgora = () => doPacote
     .flatMap((nome) => SOBRAS.map((sufixo) => join(pastaBanco, `${BANCOS[nome].arquivo}${sufixo}`)))
     .filter((arquivo) => existsSync(arquivo))
-  if (existentes.length > 0 && !substituir) {
+  if (existentesAgora().length > 0 && !substituir) {
     throw new PacoteCasaError('casa-existente', 'Esta casa já tem banco; com --substituir o atual vai para um backup datado antes da cópia.')
   }
+  const vetos = vetosDaCasa(casa, pastaBanco, env)
+  const existentes = existentesAgora()
   mkdirSync(pastaBanco, { recursive: true })
   const backup = existentes.length > 0 ? join(pastaBanco, `antes-de-importar-${agora.replace(/[:.]/g, '-')}`) : null
   const movidos = []
@@ -194,6 +298,14 @@ export function importarCasa(casa, pasta, { substituir = false, env = process.en
     }
   }
   const copiados = []
+  const mexidos = []
+  const desfazerArquivos = () => {
+    for (const { arquivo, anterior, guarda } of mexidos.reverse()) {
+      if (anterior === null) rmSync(arquivo, { force: true })
+      else escreverAtomico(arquivo, anterior)
+      if (guarda) rmSync(guarda, { force: true })
+    }
+  }
   try {
     for (const nome of doPacote) {
       const destino = join(pastaBanco, BANCOS[nome].arquivo)
@@ -207,22 +319,176 @@ export function importarCasa(casa, pasta, { substituir = false, env = process.en
     }
     // EN4.4: a abertura não migra mais. A importação é operação explícita do dono pelo executor e migra
     // aqui, às claras, o que acabou de copiar; o backup é o próprio pacote, intocado e conferido acima.
+    // A união dos vetos (EN4.5) vem depois, porque grava no banco e precisa do esquema atual.
     migrarBancosDaCasa({
       pastaBanco,
       bancos: Object.fromEntries(doPacote.map((nome) => [nome, BANCOS[nome]])),
       env,
       backup: false
     })
+    const uniao = unirVetosEProjetar(casa, vetos, { env, agora, maquina, mexidos })
     const bancos = {}
     const migracoes = {}
     for (const nome of doPacote) {
       bancos[nome] = comBancoDaCasa(casa, nome, (db) => resumirRetrato(retratoDoBanco(db)), env)
       migracoes[nome] = { pacote: manifesto.bancos[nome].migracao, casa: bancos[nome].migracao }
     }
-    return { importado: true, backup, migracoes, bancos }
+    const autoridade = aoFechar ? aoFechar() : null
+    return { importado: true, backup, migracoes, bancos, uniao: { ...uniao, ...(autoridade ? { autoridade } : {}) } }
   } catch (erro) {
+    desfazerArquivos()
     for (const arquivo of copiados) rmSync(arquivo, { force: true })
     devolverBackup()
     throw erro
+  }
+}
+
+// EN4.5 · Pacote entre máquinas (r35; mestre §10; NM23, NM56). Um arquivo só, cifrado pela frase-mestra
+// do dono com o mesmo selo do pacote do cofre (scrypt + AES-256-GCM, formato autenticado no cabeçalho):
+// o DPAPI não serve, ele só abre na máquina que cifrou. A chave nasce da frase a cada uso e não fica
+// guardada em lugar nenhum. Dentro: o manifesto e os três bancos (o mesmo retrato conferido de sempre),
+// a parte do registro de autoridade que viaja e a lista do que viaja.
+//
+// Lista exata do que viaja, escrita à mão de propósito: o teste a confere contra o CATALOGO da
+// loja-estados, e estado novo no catálogo só passa a viajar (e a ser projetado no disco na chegada)
+// depois de entrar aqui. Fica: o cofre (blob DPAPI; tem o próprio pacote) e, do registro de autoridade,
+// o que é preso à máquina do efeito (comandos, consumos e recibos).
+export const VERSAO_PACOTE_CIFRADO = 2
+export const O_QUE_VIAJA = Object.freeze({
+  bancos: BANCOS_DO_PACOTE,
+  estados: Object.freeze([
+    'learning/failures.json',
+    'learning/failure-automation.json',
+    'learning/self-improvement.json',
+    'learning/shortcuts.json',
+    'learning/evolution-receipts.json',
+    'feedback/personality-feedback.json',
+    'feedback/personality-continuity.json',
+    'feedback/personality-owner-directions.json'
+  ]),
+  autoridade: AUTORIDADE_QUE_VIAJA,
+  fica: Object.freeze(['cofre', ...AUTORIDADE_QUE_FICA.map((nome) => `autoridade.${nome}`)])
+})
+
+const pacoteInvalido = (mensagem = 'O arquivo não é um pacote cifrado da casa do Omni.') => new PacoteCasaError('pacote-invalido', mensagem)
+
+/**
+ * Exporta a casa num pacote cifrado (arquivo novo; nunca sobrescreve). A frase-mestra chega de quem chama
+ * e só deriva a chave; os bancos passam por uma pasta temporária dentro da pasta do banco da casa (onde
+ * eles já moram em claro) e ela some no fim, com ou sem erro.
+ */
+export async function exportarPacoteCifrado(casa, arquivo, {
+  frase, parametros = PARAMETROS_PADRAO, env = process.env, omni = null, agora = agoraIso(), maquina = maquinaAtual()
+} = {}) {
+  conferirFrase(frase)
+  const destino = resolve(arquivo)
+  if (existsSync(destino)) throw new PacoteCasaError('saida-existe', 'O arquivo de saída já existe; o pacote não sobrescreve.')
+  const registro = await lerRegistroAutoridade(casa)
+  const temporaria = join(pastaDoBanco(casa, env), `.exportando-${randomUUID()}`)
+  let descritor = null
+  let gravado = false
+  try {
+    const { bancos } = exportarCasa(casa, temporaria, { env, omni, agora, maquina })
+    const manifesto = JSON.parse(readFileSync(join(temporaria, MANIFESTO), 'utf8'))
+    const arquivos = Object.fromEntries(BANCOS_DO_PACOTE.map((nome) =>
+      [BANCOS[nome].arquivo, readFileSync(join(temporaria, BANCOS[nome].arquivo)).toString('base64')]))
+    const autoridade = autoridadeQueViaja(registro)
+    const conteudo = { formato: FORMATO_PACOTE, versao: VERSAO_PACOTE_CIFRADO, viaja: O_QUE_VIAJA, manifesto, arquivos, autoridade }
+    const texto = selarPacote(conteudo, frase, parametros, { formato: FORMATO_PACOTE })
+    try { descritor = openSync(destino, 'wx', 0o600) } catch (erro) {
+      if (erro.code === 'EEXIST') throw new PacoteCasaError('saida-existe', 'O arquivo de saída já existe; o pacote não sobrescreve.')
+      throw erro
+    }
+    writeSync(descritor, texto)
+    gravado = true
+    return { saida: destino, bancos, autoridade: { concessoes: autoridade.concessoes.length, revogacoes: autoridade.revogacoes.length } }
+  } finally {
+    if (descritor !== null) closeSync(descritor)
+    if (descritor !== null && !gravado) rmSync(destino, { force: true })
+    rmSync(temporaria, { recursive: true, force: true })
+  }
+}
+
+// Abre o pacote cifrado e confere a forma do conteúdo. Pasta com manifesto, ou o conteúdo do pacote escrito
+// em claro num arquivo, é pacote sem cifra: recusado. Cifrado de outro formato (o do cofre) não abre.
+function abrirPacoteDaCasa(caminho, frase) {
+  let info
+  try { info = statSync(caminho) } catch { throw pacoteInvalido('Não achei o pacote.') }
+  if (info.isDirectory()) {
+    if (existsSync(join(caminho, MANIFESTO))) throw pacoteSemCifra()
+    throw pacoteInvalido()
+  }
+  const texto = readFileSync(caminho, 'utf8')
+  let externo
+  try { externo = JSON.parse(texto) } catch { throw pacoteInvalido() }
+  if (typeof externo?.cabecalho !== 'string') {
+    if (externo?.formato === FORMATO_PACOTE || externo?.manifesto !== undefined || externo?.bancos !== undefined) throw pacoteSemCifra()
+    throw pacoteInvalido()
+  }
+  let conteudo
+  try {
+    conteudo = abrirPacote(texto, frase, { formato: FORMATO_PACOTE })
+  } catch (erro) {
+    if (!(erro instanceof PacoteCofreError)) throw erro
+    if (erro.code === 'formato') throw pacoteInvalido()
+    throw new PacoteCasaError(erro.code, erro.message)
+  }
+  const manifesto = conteudo?.manifesto
+  const forma = conteudo?.formato === FORMATO_PACOTE && conteudo.versao === VERSAO_PACOTE_CIFRADO &&
+    manifesto !== null && typeof manifesto === 'object' && manifesto.bancos !== null && typeof manifesto.bancos === 'object' &&
+    conteudo.arquivos !== null && typeof conteudo.arquivos === 'object' &&
+    bancosDoManifesto(manifesto).every((nome) => typeof conteudo.arquivos[BANCOS[nome].arquivo] === 'string') &&
+    conteudo.autoridade !== null && typeof conteudo.autoridade === 'object'
+  if (!forma) throw pacoteInvalido('O conteúdo do pacote cifrado não tem a forma do pacote da casa.')
+  return conteudo
+}
+
+/**
+ * Importa o pacote cifrado de outra máquina. Os bancos passam pela mesma conferência e pela mesma
+ * devolução do pacote local; os vetos da casa e os do pacote se unem (só crescem); a autoridade que
+ * chegou se une ao registro da casa dentro do lock dele, como último passo: se a união perderia
+ * revogação ou concessão, a importação devolve e o banco anterior volta. Pacote sem cifra é recusado.
+ */
+export async function importarPacoteCifrado(casa, arquivo, {
+  frase, substituir = false, env = process.env, agora = agoraIso(), maquina = maquinaAtual()
+} = {}) {
+  const conteudo = abrirPacoteDaCasa(resolve(arquivo), frase)
+  const temporaria = join(pastaDoBanco(casa, env), `.importando-pacote-${randomUUID()}`)
+  try {
+    mkdirSync(temporaria, { recursive: true })
+    for (const nome of bancosDoManifesto(conteudo.manifesto)) {
+      const nomeDoArquivo = BANCOS[nome].arquivo
+      writeFileSync(join(temporaria, nomeDoArquivo), Buffer.from(conteudo.arquivos[nomeDoArquivo], 'base64'), { flag: 'wx' })
+    }
+    writeFileSync(join(temporaria, MANIFESTO), JSON.stringify(conteudo.manifesto), { flag: 'wx' })
+    const manifesto = conferirPacote(temporaria, { env })
+    return await comRegistroDeAutoridadeTravado(casa, (atual, gravar) => importarPastaDaCasa(casa, temporaria, manifesto, {
+      substituir, env, agora, maquina,
+      aoFechar: () => {
+        let unido
+        try {
+          unido = unirAutoridadeRecebida(atual, conteudo.autoridade)
+        } catch (erro) {
+          if (erro?.code === 'OMNI_AUTORIDADE_UNIAO_PERDERIA') {
+            throw new PacoteCasaError('pacote-perderia-dado', 'A autoridade do pacote não se une ao registro desta casa sem perder revogação ou concessão; a importação devolveu e o banco anterior voltou.')
+          }
+          if (erro?.code === 'OMNI_AUTORIDADE_RECEBIDA_FORA_DO_CONTRATO') throw pacoteInvalido('A autoridade do pacote está fora do contrato; a importação devolveu e o banco anterior voltou.')
+          throw erro
+        }
+        gravar(unido)
+        const ficou = autoridadeQueViaja(unido)
+        return { concessoes: ficou.concessoes.length, revogacoes: ficou.revogacoes.length }
+      }
+    }))
+  } catch (erro) {
+    if (typeof erro?.code === 'string' && erro.code.startsWith('OMNI_AUTORIDADE_')) {
+      throw new PacoteCasaError('registro-ilegivel', 'O registro de autoridade desta casa não se lê; a importação não une o que não lê e nada mudou.')
+    }
+    if (erro?.name === 'LocalJsonLockTimeoutError') {
+      throw new PacoteCasaError('casa-ocupada', 'O registro de autoridade está sendo gravado por outro processo; feche o Omni e tente de novo.')
+    }
+    throw erro
+  } finally {
+    rmSync(temporaria, { recursive: true, force: true })
   }
 }

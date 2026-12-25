@@ -175,6 +175,7 @@ test('migrar pela porta sobe o esquema da versão nova, com o backup da volta ti
   assert.equal(typeof migrarPelaPorta, 'function', MSG_SEM_APLICADOR)
   const { base, casa, arquivo } = await instalacao(t, [V1, V2])
   const bytesAntes = hashDoArquivo(arquivo)
+  const conteudoAntes = retrato(arquivo)
 
   const r = await ativarVersao({ base, casa, env: ENV, sha: SHA_N1, autoridade: AUTORIDADE, migrar: migrarPelaPorta })
   assert.equal(r.estado, 'aplicado', JSON.stringify(r.passos ?? r))
@@ -187,7 +188,9 @@ test('migrar pela porta sobe o esquema da versão nova, com o backup da volta ti
   assert.ok(depois.esquema.some((linha) => linha.startsWith('table:etiquetas:')))
 
   const copia = join(base, 'versoes', '.volta', SHA_N, 'banco', 'omni.db')
-  assert.equal(hashDoArquivo(copia), bytesAntes, 'o backup da volta tem os bytes de antes da migração')
+  // EN4.2 (revisão): o backup da volta é snapshot por VACUUM INTO, que repete o conteúdo commitado e não
+  // os bytes; o que se prova é o conteúdo de antes (esquema, versões e dados), não o hash do arquivo.
+  assert.deepEqual(retrato(copia), conteudoAntes, 'o backup da volta tem o conteúdo de antes da migração')
   assert.deepEqual(retrato(copia).versoes, [1], 'o backup foi tirado antes: ainda na v1')
   assert.equal(r.antes.banco['omni.db'], bytesAntes)
 })

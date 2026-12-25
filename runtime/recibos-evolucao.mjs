@@ -206,6 +206,50 @@ export async function marcarRevertido(casa, id, { at } = {}) {
   }
 }
 
+// EN4.5 · Vetos entre máquinas: o veto só cresce. Ordem do status: active < vetoed < reverted; na união
+// cada recibo fica no status mais adiantado dos dois lados, e o recibo vetado que só um lado tem entra
+// inteiro. Puras: quem importa o pacote da casa grava o resultado (pacote-casa.mjs).
+const ORDEM_DO_STATUS = Object.freeze(['active', 'vetoed', 'reverted'])
+
+/** Recibos válidos com veto (vetoed ou reverted) de um ledger já lido. */
+export function recibosVetados(store) {
+  const receipts = Array.isArray(store?.receipts) ? store.receipts : []
+  return receipts.filter((item) => reciboValido(item) && item.status !== 'active').map((item) => structuredClone(item))
+}
+
+/**
+ * Une ao ledger os vetos que a casa já tinha. Devolve { store, mudou, faltando }: `faltando` lista os IDs
+ * vetados que, depois da união, ainda não estão vetados no ledger (vazio quando a união fechou). Ledger
+ * ausente (null) vira um vazio, se houver veto a unir; ledger de outra versão lança.
+ */
+export function unirVetos(store, vetados, { at } = {}) {
+  if (vetados.length === 0) return { store, mudou: false, faltando: [] }
+  if (store !== null && store?.schemaVersion !== RECIBOS_SCHEMA_VERSION) {
+    throw new Error('Ledger de recibos em outra versão: a união dos vetos não grava por cima.')
+  }
+  const proximo = store === null ? storeVazio(at) : structuredClone(store)
+  if (!Array.isArray(proximo.receipts)) throw new Error('Ledger de recibos sem a lista de recibos.')
+  let mudou = false
+  for (const veto of vetados) {
+    const i = proximo.receipts.findIndex((item) => item?.id === veto.id)
+    if (i === -1) {
+      proximo.receipts.push(structuredClone(veto))
+      mudou = true
+    } else if (ORDEM_DO_STATUS.indexOf(veto.status) > ORDEM_DO_STATUS.indexOf(proximo.receipts[i].status)) {
+      proximo.receipts[i] = { ...proximo.receipts[i], status: veto.status, vetoedAt: proximo.receipts[i].vetoedAt ?? veto.vetoedAt ?? null }
+      mudou = true
+    }
+  }
+  if (mudou && proximo.store && typeof proximo.store === 'object') proximo.store.updatedAt = agora(at)
+  const faltando = vetados
+    .filter((veto) => {
+      const item = proximo.receipts.find((r) => r?.id === veto.id)
+      return !item || ORDEM_DO_STATUS.indexOf(item.status) < ORDEM_DO_STATUS.indexOf(veto.status)
+    })
+    .map((veto) => veto.id)
+  return { store: proximo, mudou, faltando }
+}
+
 export async function recibosAtivos(casa) {
   return (await lerRecibos(casa)).receipts.filter((item) => item.status === 'active')
 }

@@ -16,6 +16,11 @@
 // nem de processo filho. "Cancelada" só vem da leitura de volta sem efeito. Efeito achado na leitura
 // vira "aguardando". Enquanto o pedido espera o host, relato e bloqueio do executor viram anotação.
 //
+// Volta manual a partir de aplicado (v3; revisão do EN4.2): a volta pedida com o item aplicado que
+// falha depois de mexer em algo ou que não reproduz o antes não deixa o item em "aplicado" (seria
+// mentir sobre o estado): vai a "degradado" pelo mesmo gatilho volta-falhou, com motivo, contenção e o
+// dono decidindo pela fila. Sem estado nem gatilho novo; o registro de transição segue v2.
+//
 // PURO: sem I/O, sem relógio. Nenhum consumidor usa isto no G0 (EN1.3, EN3.1, EN4.2 e EN5.5 aplicam).
 
 import { compararGeracao } from './envelope.mjs'
@@ -34,7 +39,7 @@ import {
   resultado
 } from './comum.mjs'
 
-export const CONTRATO_ESTADOS = 'omni-fundacao-estados-v2'
+export const CONTRATO_ESTADOS = 'omni-fundacao-estados-v3'
 export const CONTRATO_TRANSICAO = 'omni-fundacao-transicao-v2'
 
 export const VALIDADES = congelar([
@@ -66,7 +71,7 @@ export const ESTADOS = congelar({
   'cancelamento-incerto': estado('07 (76, X11)', 'Omni, pelo evento de término do host correlacionado ao executor', 'leitura de volta do efeito externo e dos processos filhos', 'ate-readback'),
   aplicado: estado('10 (106.1, V20)', 'porta de ativação, depois do readback por raiz', 'readback por raiz (V20)', 'ate-mudar-a-base'),
   'ativacao-incerta': estado('10 (106.1, RI.1 P1-2)', 'porta de ativação, quando um passo teve efeito e outro falhou', 'readback da volta já testada', 'ate-readback'),
-  degradado: estado('10 (106.1)', 'porta de ativação, quando a volta também falha', 'dono, pela fila de decisões (AO.5)', 'ate-decisao-do-dono'),
+  degradado: estado('10 (106.1)', 'porta de ativação, quando a volta falha (da ativação incerta ou a manual a partir de aplicado)', 'dono, pela fila de decisões (AO.5)', 'ate-decisao-do-dono'),
   publicado: estado('10 (106.1, classe C)', 'pipeline de publicação com autorização do dono', 'leitura no remoto (destino)', 'ate-proxima-transicao'),
   concluida: estado('05 e 08 (83)', 'Omni, depois de verificado ou aplicado', 'evidência registrada da verificação', 'terminal-na-geracao', true),
   cancelada: estado('05 (55)', 'decisão com motivo; nunca por silêncio, idade ou poda', 'registro da decisão', 'terminal-na-geracao', true),
@@ -174,6 +179,7 @@ export const TRANSICOES = congelar([
   t('aplicado', 'publicado', 'publicacao'),
   t('aplicado', 'preparado', 'desfazer'),
   t('aplicado', 'concluida', 'encerramento'),
+  t('aplicado', 'degradado', 'volta-falhou'),
   t('ativacao-incerta', 'preparado', 'volta'),
   t('ativacao-incerta', 'degradado', 'volta-falhou'),
   t('degradado', 'aguardando', 'bloqueio'),
@@ -377,7 +383,7 @@ export function documentoDoContrato() {
   return {
     schemaVersion: 1,
     contract: CONTRATO_ESTADOS,
-    descricao: 'EN0.5 (r34 106.1, V20, Q22, RI.1 P1-2, revisao 27). Maquina de estados unica: cada estado diz dono, quem grava, quem confere e ate quando vale; transicoes permitidas em tabela; terminal monotonico por ID e geracao; reabertura so explicita, autorizada e com geracao nova; evento tardio e comentario viram anotacao. v2 (r35 X11, EN3.1): cancelar o que esta em execucao e pedido ate o termino confirmado pelo host, e depois incerto ate a leitura de volta do efeito; cancelada so sem efeito. Mudanca: versao nova do contrato com teste.',
+    descricao: 'EN0.5 (r34 106.1, V20, Q22, RI.1 P1-2, revisao 27). Maquina de estados unica: cada estado diz dono, quem grava, quem confere e ate quando vale; transicoes permitidas em tabela; terminal monotonico por ID e geracao; reabertura so explicita, autorizada e com geracao nova; evento tardio e comentario viram anotacao. v2 (r35 X11, EN3.1): cancelar o que esta em execucao e pedido ate o termino confirmado pelo host, e depois incerto ate a leitura de volta do efeito; cancelada so sem efeito. v3 (revisao do EN4.2): a volta manual a partir de aplicado que falha depois de efeito ou nao reproduz o antes vai a degradado (volta-falhou, com motivo e contencao), nunca fica aplicado. Mudanca: versao nova do contrato com teste.',
     validades: VALIDADES,
     estados: ESTADOS,
     terminais: TERMINAIS,
