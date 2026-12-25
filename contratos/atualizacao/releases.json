@@ -648,7 +648,7 @@
     {
       "version": "0.44.4",
       "changes": [
-        "Início de delegação só com o bloco canônico do briefing no prompt do executor: linha de vínculo sozinha, abertura logo abaixo e, na falha, Trabalho do job; citar a etiqueta e os ids numa frase, lista, citação ou linhas soltas não inicia nem relata.",
+        "Início de delegação só com o bloco canônico do briefing no prompt do executor: linha de vínculo sozinha, abertura logo abaixo e, na falha, Trabalho do job; citar a etiqueta e os ids numa frase, lista, citação, linhas soltas ou dentro de cerca de código não inicia nem relata.",
         "Preâmbulo da sessão-mãe antes do bloco continua aceito; o despacho segue decidindo por sessão, geração não vencida e casamento único."
       ]
     }
