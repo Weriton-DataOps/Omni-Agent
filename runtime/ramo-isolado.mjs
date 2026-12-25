@@ -191,9 +191,10 @@ export function verificarArtefatoIsolado({ root, artefato, entryId, colecao, can
   if (!SHA.test(artefato.commitSha ?? '') || !HASH.test(artefato.contentFingerprint ?? '')) {
     return { ok: false, reason: 'isolated-artifact-record-invalid' }
   }
-  if (git(root, ['cat-file', '-e', `${artefato.commitSha}^{commit}`]).status !== 0) {
-    return { ok: false, reason: 'isolated-commit-missing' }
-  }
+  const existe = git(root, ['cat-file', '-e', `${artefato.commitSha}^{commit}`])
+  // Git que nem roda (spawn falhou) não prova ausência (EN3.8, V4): transitório, nunca terminal.
+  if (existe.error) return { ok: false, reason: 'git-unavailable', transient: true }
+  if (existe.status !== 0) return { ok: false, reason: 'isolated-commit-missing' }
   const alcancavel = ehAncestral(root, git, artefato.commitSha, RAMO_EVOLUCAO) || ehAncestral(root, git, artefato.commitSha, 'HEAD')
   if (!alcancavel) return { ok: false, reason: 'isolated-commit-unreachable' }
   const blob = lerBlobDoCommit(root, artefato.commitSha, artefato.path, git)

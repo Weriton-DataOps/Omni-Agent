@@ -18,12 +18,13 @@ import {
   caminhoDoRegistroEntidades,
   candidatasDeFalhaSemPadrao,
   derivarEntidades,
+  entidadeDaCandidata,
   lerRegistroEntidades,
   marcarArtefatoAusente,
   reconciliarEntidadesDaCasa,
   registrarArtefatoDaEntidade,
   registrarEntidadeDaCandidata,
-  registrarLicaoDaEntidade
+  registrarLicoesDasEntidades
 } from '../runtime/registro-entidades.mjs'
 
 const rm = (path, options) => removeFixture(path, { ...options, maxRetries: 8, retryDelay: 25 })
@@ -335,7 +336,9 @@ test('registro persistido: lição separada do artefato, colisão barra o artefa
     assert.equal(await readFile(caminho, 'utf8'), textoAntes)
     assert.equal((await stat(caminho)).mtimeMs, primeiro.mtimeMs)
 
-    const licao = await registrarLicaoDaEntidade(casa, A, { memoryId: 'mem-ficticia-licao', candidateFingerprint: 'e'.repeat(64) }, { at: '2031-02-04T00:00:00.000Z' })
+    const ids = await registrarLicoesDasEntidades(casa, [{ candidate: A, receipt: { memoryId: 'mem-ficticia-licao', candidateFingerprint: 'e'.repeat(64) } }], { at: '2031-02-04T00:00:00.000Z' })
+    assert.deepEqual(ids, [ENTIDADE_A])
+    const licao = await entidadeDaCandidata(casa, A)
     assert.deepEqual(licao.lesson, { state: 'learned', memoryId: 'mem-ficticia-licao', candidateFingerprint: 'e'.repeat(64), recordedAt: '2031-02-04T00:00:00.000Z' })
     assert.equal(licao.artifact, null)
 
@@ -374,6 +377,32 @@ test('registro persistido: lição separada do artefato, colisão barra o artefa
     await assert.rejects(lerRegistroEntidades(casa), /mais novo que este plugin/)
     await assert.rejects(registrarEntidadeDaCandidata(casa, A), /mais novo que este plugin/)
     assert.equal(await readFile(caminho, 'utf8'), futuro)
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('lição já registrada não toma a trava: o prompt sem lição nova não disputa o registro', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-entidades-trava-'))
+  try {
+    const { A } = fontes()
+    const recibo = { memoryId: 'mem-ficticia-trava', candidateFingerprint: 'e'.repeat(64) }
+    await registrarLicoesDasEntidades(casa, [{ candidate: A, receipt: recibo }], { at: '2031-02-04T00:00:00.000Z' })
+    const caminho = caminhoDoRegistroEntidades(casa)
+    const textoAntes = await readFile(caminho, 'utf8')
+    const mtimeAntes = (await stat(caminho)).mtimeMs
+    // Outra escrita segura a trava (arquivo recente, não vencido).
+    await writeFile(join(casa, 'learning', 'improvement-entities.lock'), 'outra-escrita\n', 'utf8')
+    const desfecho = (promessa) => promessa.then((ids) => ({ ids }), (erro) => ({ erro: erro.message }))
+
+    const mesma = await desfecho(registrarLicoesDasEntidades(casa, [{ candidate: A, receipt: recibo }], { at: '2031-02-05T00:00:00.000Z' }))
+    assert.deepEqual(mesma, { ids: [ENTIDADE_A] })
+
+    // Controle: a trava vale; lição nova espera por ela e desiste sem gravar.
+    const nova = await desfecho(registrarLicoesDasEntidades(casa, [{ candidate: A, receipt: { ...recibo, memoryId: 'mem-ficticia-trava-2' } }], { at: '2031-02-06T00:00:00.000Z' }))
+    assert.deepEqual(nova, { erro: 'Registro de entidades ocupado por outra escrita.' })
+    assert.equal(await readFile(caminho, 'utf8'), textoAntes)
+    assert.equal((await stat(caminho)).mtimeMs, mtimeAntes)
   } finally {
     await rm(casa, { recursive: true, force: true })
   }

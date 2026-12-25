@@ -58,13 +58,16 @@ test('cinco lições ativadas não exigem Git limpo, release ou nova autorizaç�
   await proporMelhoriaOperacional(casa, code); await proporMelhoriaOperacional(casa, code)
   const activated = await ativarAprendizadosOperacionais(casa)
   assert.equal(activated.memoryIds.length, 5)
+  const depoisDaPrimeira = JSON.stringify((await lerAutomacaoMelhorias(casa)).jobs)
   await ativarAprendizadosOperacionais(casa)
   await sincronizarAutomacaoMelhorias(casa)
   const jobs = (await lerAutomacaoMelhorias(casa)).jobs
   assert.equal(jobs.length, 5)
-  // FIXADOR-DE-DEFEITO F02: inverter em EN3.8 (AC18, AC19, AC21; E1, V3) — hoje afirma que o aprendido engole o job (state learned);
-  // a correção separa lição e artefato no mesmo commit; o resto deste teste é válido. Registro: testes/fixadores-de-defeito.json.
-  assert.ok(jobs.every(job => job.state === 'learned' && job.learningReceipt.memoryId))
+  // EN3.8 (V3, E1): a lição não engole o job. O recibo dela fica no job, e o artefato continua na
+  // fila do 10 esperando a materialização; ativar de novo não muda nada.
+  assert.ok(jobs.every(job => job.state === 'awaiting-materialization' && job.learningReceipt.memoryId))
+  assert.deepEqual(jobs.map(job => job.learningReceipt.memoryId).sort(), [...activated.memoryIds].sort())
+  assert.equal(JSON.stringify(jobs), depoisDaPrimeira)
   assert.equal((await lerMemoria(casa)).confirmed.length, 5)
   assert.ok((await lerCicloOperacional(casa)).improvementCandidates.every(c => c.status === 'ready'))
 }))

@@ -445,7 +445,7 @@ test('job legado sem baseline recupera somente o artefato auditado e conclui rel
   }
 })
 
-test('job legado sem prova de prebaseline fica classificado sem retry cego', async () => {
+test('job legado sem prova de prebaseline vai a terminal com motivo, sem retry cego, e libera a fila', async () => {
   const casa = await mkdtemp(join(tmpdir(), 'omni-unrecoverable-baseline-home-'))
   const repo = await mkdtemp(join(tmpdir(), 'omni-unrecoverable-baseline-repo-'))
   try {
@@ -479,16 +479,32 @@ test('job legado sem prova de prebaseline fica classificado sem retry cego', asy
     }
     const first = await processarReleasePendenteMelhoria(casa, inputProcess)
     const second = await processarReleasePendenteMelhoria(casa, inputProcess)
-    // FIXADOR-DE-DEFEITO F03: inverter em EN3.8 (AC18, AC19, AC21; E2, V4) — hoje afirma legacy-unrecoverable com 0 tentativas e sem terminal;
-    // a correção leva o item a terminal com motivo e libera a fila, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
-    assert.equal(first.result, 'legacy-unrecoverable')
+    // EN3.8 (V4, E2): sem prova do baseline o item não anda com a mesma entrada; vai a terminal com
+    // motivo na primeira volta e a varredura seguinte não o tenta de novo.
+    assert.equal(first.result, 'unrecoverable')
+    assert.equal(first.terminalReason, 'legacy-baseline-unprovable')
     assert.equal(first.baselineRecoveryResult, 'legacy-baseline-unprovable')
-    assert.equal(second.result, 'legacy-unrecoverable')
+    assert.equal(first.baselineRecoveryObservation.changedPathCount, 2)
+    assert.equal(second.result, 'idle')
     assert.equal(releaseCalls, 0)
     const job = (await lerAutomacaoMelhorias(casa)).jobs[0]
+    assert.equal(job.state, 'unrecoverable')
+    assert.equal(job.terminalReason, 'legacy-baseline-unprovable')
     assert.equal(job.releaseAttempts, 0)
     assert.equal(job.releaseRetryAt, null)
     assert.match(job.reasonFingerprint, /^[a-f0-9]{64}$/)
+
+    // A fila serial foi liberada: outra candidata pronta chega ao portão do repositório limpo (que
+    // recusa por causa da mudança alheia, como deve), e não para em pipeline-busy atrás do terminal.
+    const outra = {
+      category: 'legacy-unrecoverable',
+      destination: 'operational-rule',
+      statement: 'Segunda regra que precisa da fila serial livre depois do terminal.'
+    }
+    await proporMelhoriaOperacional(casa, outra)
+    const pronta = await proporMelhoriaOperacional(casa, outra)
+    const liberada = await materializarMelhoriaComBaselineConfigurada(casa, pronta.candidate.id)
+    assert.equal(liberada.result, 'repository-not-clean')
   } finally {
     await rm(casa, { recursive: true, force: true })
     await rm(repo, { recursive: true, force: true })

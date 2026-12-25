@@ -409,23 +409,36 @@ export async function registrarEntidadeDaCandidata(casa, candidate, { at, apelid
   })
 }
 
-/** Lição (09) separada do artefato (10): grava só o recibo da memória, sem tocar o artefato. */
-export async function registrarLicaoDaEntidade(casa, candidate, recibo, { at } = {}) {
+function anotarLicao(entidade, recibo, instante) {
+  if (entidade.lesson?.memoryId === recibo.memoryId && entidade.lesson?.candidateFingerprint === recibo.candidateFingerprint) return
+  entidade.lesson = {
+    state: 'learned',
+    memoryId: recibo.memoryId,
+    candidateFingerprint: recibo.candidateFingerprint,
+    recordedAt: entidade.lesson?.recordedAt ?? instante
+  }
+  entidade.updatedAt = instante
+}
+
+/**
+ * Lição (09) separada do artefato (10): grava só o recibo da memória, sem tocar o artefato. Em lote
+ * (EN3.8): a ativação das lições roda a cada prompt, então são uma trava e uma escrita só, e só
+ * quando algo mudou. `itens` = [{ candidate, receipt }]. Devolve os IDs das entidades.
+ */
+export async function registrarLicoesDasEntidades(casa, itens = [], { at } = {}) {
+  if (!itens.length) return []
   const instante = agora(at)
-  return alterar(casa, (registro) => {
+  const anotar = (registro) => itens.map(({ candidate, receipt }) => {
     const entidade = entidadeDoRegistro(registro, candidate, instante)
-    if (entidade.lesson?.memoryId === recibo.memoryId && entidade.lesson?.candidateFingerprint === recibo.candidateFingerprint) {
-      return structuredClone(entidade)
-    }
-    entidade.lesson = {
-      state: 'learned',
-      memoryId: recibo.memoryId,
-      candidateFingerprint: recibo.candidateFingerprint,
-      recordedAt: entidade.lesson?.recordedAt ?? instante
-    }
-    entidade.updatedAt = instante
-    return structuredClone(entidade)
+    anotarLicao(entidade, receipt, instante)
+    return entidade.id
   })
+  // Prévia sem trava: no prompt sem lição nova nada muda, e então nem a trava é tomada.
+  const previa = await lerRegistroEntidades(casa)
+  const antes = JSON.stringify(previa)
+  const ids = anotar(previa)
+  if (JSON.stringify(previa) === antes) return ids
+  return alterar(casa, anotar)
 }
 
 /** Artefato materializado fora do checkout (EN3.5): commit isolado com impressão do conteúdo. */

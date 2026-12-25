@@ -4,8 +4,9 @@ import { access, mkdir, open, readFile, realpath, rename, rm, stat, unlink, writ
 import { isAbsolute, join, resolve, sep } from 'node:path'
 
 import { lerAtalhos } from './atalhos.mjs'
+import { lerAuditoriaAutocorrecao } from './auditoria-autocorrecao.mjs'
 import { carregarTextoDoEstado, gravarTextoDoEstado } from './estados.mjs'
-import { lerFalhas } from './falhas.mjs'
+import { lerFalhas, vinculoVerificacaoFalha } from './falhas.mjs'
 import { pareceConterSegredo } from './memoria.mjs'
 import { verificarIntegridadeRelease } from './integridade-release.mjs'
 import { recibosAtivos, registrarRecibo } from './recibos-evolucao.mjs'
@@ -497,7 +498,95 @@ export async function proporMelhoriaDeFalha(casa, patternId, { now } = {}) {
   }
 }
 
-function avaliar(source, proposal, policy, evaluatedAt) {
+// V9 (EN3.8): confiança não autodeclarada. verified, success e consistent gravados no padrão de falha
+// não contam; o teste de correção só vale com a ação de verificação e a evidência de readback reais
+// no ledger da auditoria, conferidas aqui de novo com as mesmas amarras do registro (falhas.mjs):
+// execução, estratégia, evidência, vínculo semântico do padrão e do trabalho, família e hipótese.
+function indiceDaAuditoria(auditoria) {
+  const acoes = new Map()
+  const evidencias = new Map()
+  for (const turn of auditoria?.turns ?? []) {
+    for (const action of turn?.actions ?? []) if (typeof action?.id === 'string') acoes.set(action.id, action)
+    for (const evidence of turn?.evidence ?? []) if (typeof evidence?.id === 'string') evidencias.set(evidence.id, evidence)
+  }
+  return { acoes, evidencias }
+}
+
+function vinculoEsperado(source, teste) {
+  try {
+    return vinculoVerificacaoFalha(source, teste?.automationJobId)
+  } catch {
+    return null
+  }
+}
+
+function testeDeCorrecaoAuditado(source, teste, indice) {
+  const analise = source?.analysis
+  const action = indice.acoes.get(teste?.auditActionId)
+  const evidence = indice.evidencias.get(teste?.auditEvidenceId)
+  const vinculo = vinculoEsperado(source, teste)
+  return Boolean(
+    action && evidence && vinculo &&
+    action.effect === 'verification' &&
+    action.state === 'succeeded' &&
+    action.toolUseFingerprint === teste.executionFingerprint &&
+    action.strategyFingerprint === teste.strategyFingerprint &&
+    action.semanticBindingFingerprint === vinculo &&
+    teste.verificationBindingFingerprint === vinculo &&
+    action.actionFamily === analise?.verificationFamily &&
+    Date.parse(action.recordedAt) > Date.parse(analise?.analyzedAt ?? '') &&
+    evidence.sourceActionId === action.id &&
+    evidence.kind === 'state-readback' &&
+    evidence.fingerprint === teste.evidenceFingerprint &&
+    Date.parse(evidence.recordedAt) >= Date.parse(action.recordedAt) &&
+    teste.hypothesisFingerprint === analise?.hypothesisFingerprint &&
+    teste.verificationFamilyFingerprint === analise?.verificationFamilyFingerprint
+  )
+}
+
+/** Série final de testes de correção auditados e consistentes entre si (a regra do registro). */
+function testesDeCorrecaoAuditados(source, auditoria) {
+  const testes = Array.isArray(source?.fixTests) ? source.fixTests : []
+  const indice = indiceDaAuditoria(auditoria)
+  const usadas = new Set()
+  let referencia = null
+  let serie = 0
+  for (let index = testes.length - 1; index >= 0; index -= 1) {
+    const teste = testes[index]
+    if (usadas.has(teste?.auditActionId) || !testeDeCorrecaoAuditado(source, teste, indice)) break
+    const chave = JSON.stringify([
+      teste.strategyFingerprint,
+      teste.criterionFingerprint,
+      teste.automationJobId,
+      teste.hypothesisFingerprint,
+      teste.verificationFamilyFingerprint
+    ])
+    if (referencia !== null && chave !== referencia) break
+    referencia = chave
+    usadas.add(teste.auditActionId)
+    serie += 1
+  }
+  return serie
+}
+
+// Causa e hipótese de marcador ("????", TODO) não são causa registrada: o texto precisa dizer algo.
+const MARCADOR_DE_TEXTO = /\?{3,}|\b(?:todo|tbd|fixme|placeholder|lorem|x{3,})\b/i
+
+function textoSubstantivo(valor) {
+  const texto = typeof valor === 'string' ? valor.replace(/\s+/g, ' ').trim() : ''
+  return texto.length >= 8 && !MARCADOR_DE_TEXTO.test(texto) && (texto.match(/\p{L}{3,}/gu) ?? []).length >= 2
+}
+
+// A avaliação do padrão é a do avaliarPadraoFalha: portões gravados, todos passando, com o de
+// sucesso repetido. Avaliação sem portões (passed: true sozinho) é campo fabricado.
+function avaliacaoDoPadraoRegistrada(source) {
+  const gates = source?.evaluation?.gates
+  return source?.status === 'evaluated' && source?.evaluation?.passed === true &&
+    Array.isArray(gates) && gates.length > 0 && gates.every((gate) => gate?.passed === true) &&
+    gates.some((gate) => gate?.id === 'repeated-fix-success')
+}
+
+function avaliar(source, proposal, policy, evaluatedAt, auditoria = null) {
   const gates = proposal.source.kind === 'shortcut'
     ? [
         { id: 'source-still-validated', passed: source?.status === 'validated' && source?.validation?.status === 'passed' },
@@ -507,10 +596,13 @@ function avaliar(source, proposal, policy, evaluatedAt) {
         { id: 'source-snapshot-current', passed: source?.updatedAt === proposal.source.updatedAt }
       ]
     : [
-        { id: 'failure-pattern-evaluated', passed: source?.status === 'evaluated' && source?.evaluation?.passed === true },
+        { id: 'failure-pattern-evaluated', passed: avaliacaoDoPadraoRegistrada(source) },
         { id: 'repeated-failure-evidence', passed: source?.occurrences >= 3 },
-        { id: 'root-cause-and-fix-recorded', passed: Boolean(source?.analysis?.rootCause && source?.analysis?.hypothesis) },
-        { id: 'repeated-fix-tests', passed: source?.fixTests?.filter((item) => item.success && item.consistent).length >= 2 },
+        {
+          id: 'root-cause-and-fix-recorded',
+          passed: textoSubstantivo(source?.analysis?.rootCause) && textoSubstantivo(source?.analysis?.hypothesis)
+        },
+        { id: 'repeated-fix-tests', passed: testesDeCorrecaoAuditados(source, auditoria) >= 2 },
         { id: 'source-snapshot-current', passed: source?.updatedAt === proposal.source.updatedAt }
       ]
   gates.push(
@@ -560,6 +652,10 @@ export async function avaliarMelhoria(casa, id, { now } = {}) {
   const policy = await lerPolitica()
   const [shortcuts, failures] = await Promise.all([lerAtalhos(casa), lerFalhas(casa)])
   const evaluatedAt = agora(now)
+  // V9: o ledger da auditoria é lido antes da trava desta loja (ele tem a própria trava), e só para
+  // proposta nascida de falha: é ali que os testes de correção são conferidos.
+  const previa = (await carregar(casa, policy)).store.proposals.find((item) => item.id === id)
+  const auditoria = previa?.source?.kind === 'failure-pattern' ? await lerAuditoriaAutocorrecao(casa) : null
   const release = await adquirirTrava(casa)
   try {
     const loaded = await carregar(casa, policy)
@@ -571,7 +667,7 @@ export async function avaliarMelhoria(casa, id, { now } = {}) {
     const source = proposal.source.kind === 'shortcut'
       ? shortcuts.shortcuts.find((item) => item.id === proposal.source.id)
       : failures.patterns.find((item) => item.id === proposal.source.id)
-    proposal.evaluation = avaliar(source, proposal, policy, evaluatedAt)
+    proposal.evaluation = avaliar(source, proposal, policy, evaluatedAt, auditoria)
     proposal.status = proposal.evaluation.passed ? 'evaluated' : 'draft'
     proposal.approval = null
     proposal.updatedAt = evaluatedAt

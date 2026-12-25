@@ -1875,27 +1875,95 @@ export function derivarArtefatosReleaseOperacional(reference) {
   return artifacts
 }
 
-async function verificarArtefatoOperacional(root, candidate) {
-  const reference = candidate.artifactRef
-  const path = validarCaminhoArtefato(reference?.path)
-  const raw = await readFile(join(root, ...path.split('/')))
+// EN3.8 (V1, V4): a mesma verificação do artefato na árvore de trabalho, sem lançar. A ausência
+// provada (arquivo ou entrada que não está lá, conteúdo que divergiu do recibo) não é transitória;
+// arquivo que não se lê agora (disco ocupado, JSON no meio de uma escrita) não prova ausência.
+const AUSENCIA_DE_ARQUIVO = new Set(['ENOENT', 'ENOTDIR', 'EISDIR'])
+
+async function inspecionarArtefatoOperacional(root, candidate) {
+  const reference = candidate?.artifactRef
+  let path
+  try {
+    path = validarCaminhoArtefato(reference?.path)
+  } catch (error) {
+    return { ok: false, reason: 'legacy-artifact-out-of-contract', transient: false, path: null, error }
+  }
+  let raw
+  try {
+    raw = await readFile(join(root, ...path.split('/')))
+  } catch (error) {
+    const ausente = AUSENCIA_DE_ARQUIVO.has(error?.code)
+    return { ok: false, reason: ausente ? 'legacy-artifact-file-missing' : 'legacy-artifact-unreadable', transient: !ausente, path, error }
+  }
   if (reference.kind === 'source-file') {
     if (sha256(raw) !== reference.contentFingerprint || !reference.implementationReceipt) {
-      throw new Error('Artefato operacional divergiu do recibo auditado da implementacao.')
+      return {
+        ok: false, reason: 'legacy-artifact-diverged', transient: false, path,
+        error: new Error('Artefato operacional divergiu do recibo auditado da implementacao.')
+      }
     }
-  } else if (reference.kind === 'portable-entry') {
-    const document = JSON.parse(raw.toString('utf8'))
+    return { ok: true, reason: null, transient: false, path }
+  }
+  if (reference.kind === 'portable-entry') {
+    let document
+    try {
+      document = JSON.parse(raw.toString('utf8'))
+    } catch (error) {
+      return { ok: false, reason: 'legacy-artifact-unreadable', transient: true, path, error }
+    }
     const collection = document?.[reference.collection]
     const entry = Array.isArray(collection)
       ? collection.find((item) => item?.id === reference.entryId)
       : null
     const linked = entry?.evidence?.fingerprint === candidate.fingerprint ||
       entry?.evidence?.mergedCandidateIds?.includes(candidate.id)
-    if (!entry || !linked) throw new Error('Entrada operacional nao corresponde a candidata materializada.')
-  } else {
-    throw new Error('Referencia do artefato operacional fora do contrato.')
+    if (!entry || !linked) {
+      return {
+        ok: false, reason: 'legacy-entry-missing', transient: false, path,
+        error: new Error('Entrada operacional nao corresponde a candidata materializada.')
+      }
+    }
+    return { ok: true, reason: null, transient: false, path }
   }
-  return path
+  return {
+    ok: false, reason: 'legacy-artifact-out-of-contract', transient: false, path,
+    error: new Error('Referencia do artefato operacional fora do contrato.')
+  }
+}
+
+async function verificarArtefatoOperacional(root, candidate) {
+  const inspecao = await inspecionarArtefatoOperacional(root, candidate)
+  if (!inspecao.ok) throw inspecao.error
+  return inspecao.path
+}
+
+/**
+ * EN3.8 (V1): presença do artefato da candidata antes da release, sem lançar. Artefato do ramo
+ * isolado (EN3.5, registro de entidades): o commit verificado com a impressão do conteúdo. Legado:
+ * a entrada na árvore de trabalho. `transient` diz que a ausência não está provada (Git ou disco
+ * indisponível): quem chama tenta de novo com espera, nunca vai a terminal por isso.
+ */
+export async function verificarArtefatoDaCandidata({
+  casa,
+  candidate,
+  sourceRepository,
+  verificarIsolado = verificarArtefatoIsolado
+} = {}) {
+  const root = await raizOperacionalConfigurada(casa, sourceRepository)
+  if (!root) return { ok: false, reason: 'source-repository-unconfigured', transient: true, kind: null }
+  const entidade = candidate?.artifactRef?.kind === 'portable-entry' ? await entidadeDaCandidata(casa, candidate) : null
+  if (entidade?.artifact?.kind === 'isolated-branch') {
+    const verificado = await verificarIsolado({
+      root,
+      artefato: entidade.artifact,
+      entryId: candidate.artifactRef.entryId,
+      colecao: candidate.artifactRef.collection,
+      candidateFingerprint: candidate.fingerprint
+    })
+    return { ok: verificado?.ok === true, reason: verificado?.reason ?? null, transient: verificado?.transient === true, kind: 'isolated-branch' }
+  }
+  const inspecao = await inspecionarArtefatoOperacional(root, candidate)
+  return { ok: inspecao.ok, reason: inspecao.reason, transient: inspecao.transient, kind: 'legacy-working-tree' }
 }
 
 function caminhosDaReleaseOperacional(root, artifactPaths) {
@@ -2033,7 +2101,8 @@ async function prepararReleaseIsoladaOperacional({
     colecao: reference.collection,
     candidateFingerprint: candidate.fingerprint
   })
-  if (!verificado.ok) return recusa('artifact-missing', verificado.reason)
+  // Git que não roda não prova ausência (EN3.8): a release volta com espera, sem rebaixar o artefato.
+  if (!verificado.ok) return recusa(verificado.transient === true ? 'artifact-unverifiable' : 'artifact-missing', verificado.reason)
   const head = await repository.head(root)
   if (head.commitSha !== baseline.commitSha || head.branchFingerprint !== baseline.branchFingerprint) {
     return recusa('baseline-diverged', 'baseline-head-diverged')
