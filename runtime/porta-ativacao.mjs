@@ -4,17 +4,28 @@
 //
 // Ativar a versão N+1 (já baixada e conferida em <base>\versoes\<sha>):
 //   conferência antes (artefato, alvo, volta testada, concessão) → banco → plugin → ponteiro (por último)
-//   → readback por raiz → estado. A volta testada é a versão N guardada: o banco copiado para
-//   versoes\.volta\<N>\banco com o hash de cada arquivo, ensaiado numa cópia (integridade do SQLite) e o
-//   readback de antes, tudo em versoes\.volta\<N>\volta.json.
+//   → readback por raiz → estado. A volta testada é a versão N guardada: um snapshot consistente de cada
+//   banco (VACUUM INTO num arquivo novo, que leva o que já foi commitado, inclusive o que ainda está no
+//   WAL, e nada do que está em transação aberta) em versoes\.volta\<N>\banco com o hash de cada arquivo,
+//   ensaiado numa cópia (integridade do SQLite) e o readback de antes, tudo em versoes\.volta\<N>\volta.json.
+//   A volta guardada anterior só sai depois que a nova entrou no lugar.
 // Voltar para N (modo de volta; sozinho quando a ativação fica incerta):
 //   conferência antes (artefato N confere com o readback guardado, alvo, volta testada de novo,
 //   concessão) → banco restaurado do backup (o de depois fica guardado ao lado: V19, nada posterior se
-//   perde) → plugin fixado em N → ponteiro em N (por último) → readback por raiz comparado ao de antes →
-//   estado: preparado se igual; degradado com contenção se a volta falha ou não reproduz o antes.
+//   perde) → plugin fixado em N → ponteiro em N (por último) → readback por raiz comparado ao de antes
+//   (o banco, ao backup) → estado: preparado se igual; degradado com contenção se a volta falha depois de
+//   mexer em algo ou não reproduz o antes, venha ela da ativação incerta ou de aplicado (contrato v3).
+//
+// A concessão B2 é conferida no preparo e de novo, pelo mesmo avaliador e com os mesmos critérios,
+// imediatamente antes de cada mutação (banco, plugin, ponteiro): concessão revogada no meio para antes
+// do efeito seguinte, e o estado diz o que já mudou.
+//
+// O readback do banco só afirma um hash quando o checkpoint do WAL assentou (busy 0 e log igual a
+// checkpointed); senão o banco fica como não assentado e nunca compara igual a nada.
 //
 // O plugin entra por adaptador fixado por versão ({ ler(), fixar({ versao, raiz, sha }) }): a porta pede
-// sempre a versão e a raiz exatas, nunca "a mais nova". A contenção (versoes\contencao.json) trava toda
+// sempre a versão e a raiz exatas, nunca "a mais nova", e confere a identidade inteira (versão, raiz e
+// impressão digital da raiz), nunca só a versão. A contenção (versoes\contencao.json) trava toda
 // ativação e toda volta até o dono decidir pela fila de decisões (degradado, AO.5).
 //
 // Casa e base são obrigatórias: esta porta nunca adivinha a casa real.
@@ -26,7 +37,7 @@ import { isDeepStrictEqual } from 'node:util'
 
 import { withLocalFileLock } from '../dist/adapters/local-json/node-local-json-store.js'
 import { consultarAvaliador, maquinaAtual } from './autoridade-efeito.mjs'
-import { carregarSqlite, pastaDoBanco } from './casa/banco.mjs'
+import { carregarSqlite, mesmoCaminho, pastaDoBanco } from './casa/banco.mjs'
 import { BANCOS } from './casa/esquemas.mjs'
 import { CONTRATO_TRANSICAO, decidirTransicao, validarRegistroTransicao } from './fundacao/estados.mjs'
 import { verificarIntegridadeRelease } from './integridade-release.mjs'
@@ -136,38 +147,59 @@ function arquivosDoBanco(casa, env) {
   return Object.values(BANCOS).map(({ arquivo }) => ({ nome: arquivo, caminho: join(pasta, arquivo) }))
 }
 
-// Leva o que estiver no WAL para o arquivo principal, para o hash e a cópia verem o banco inteiro.
+// Leva o que estiver no WAL para o arquivo principal e lê o retorno do checkpoint: busy ≠ 0 (escritor
+// aberto, leitor preso num snapshot antigo) ou log ≠ checkpointed (páginas que ficaram no WAL) quer
+// dizer que NÃO assentou, e aí o arquivo principal sozinho não é o banco inteiro. Banco sem WAL devolve
+// log e checkpointed -1: assentado. Nunca lança: banco que não abre também não assentou.
 function assentarBanco(caminho) {
-  const { DatabaseSync } = carregarSqlite()
-  const db = new DatabaseSync(caminho)
+  let db = null
   try {
-    db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    const { DatabaseSync } = carregarSqlite()
+    db = new DatabaseSync(caminho)
+    const linha = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() ?? {}
+    const [busy, log, checkpointed] = [linha.busy, linha.log, linha.checkpointed].map(Number)
+    return { assentado: busy === 0 && log === checkpointed, busy, log, checkpointed }
+  } catch (error) {
+    return { assentado: false, erro: textoCurto(error?.message ?? error) }
   } finally {
-    db.close()
+    try {
+      db?.close()
+    } catch {
+      // fechar o que nem abriu direito não muda o veredito
+    }
   }
 }
 
-function hashesDoBanco(casa, env, { assentar = true } = {}) {
+// Hash de cada banco só com o checkpoint assentado. Banco que não assentou (ou não abre) fica marcado
+// como tal, sem hash: o readback nunca afirma igualdade com ele e a porta grava o estado em vez de lançar.
+function hashesDoBanco(casa, env) {
   const hashes = {}
   for (const { nome, caminho } of arquivosDoBanco(casa, env)) {
     if (!existsSync(caminho)) continue
-    // Banco que não abre (volta pela metade, arquivo estragado) não derruba o readback: o hash dos
-    // bytes basta para mostrar que diverge, e a porta grava o estado em vez de sair lançando.
-    if (assentar) {
-      try {
-        assentarBanco(caminho)
-      } catch {
-        // segue para o hash dos bytes como estão
-      }
-    }
-    hashes[nome] = hashDoArquivo(caminho)
+    const assento = assentarBanco(caminho)
+    hashes[nome] = assento.assentado ? hashDoArquivo(caminho) : { ...assento }
   }
   return hashes
 }
 
+// O banco só é prova quando todo arquivo tem hash (todos assentaram).
+const bancoConfirmado = (banco) =>
+  Boolean(banco) && typeof banco === 'object' && Object.values(banco).every((hash) => typeof hash === 'string')
+const mesmoBanco = (a, b) => bancoConfirmado(a) && bancoConfirmado(b) && isDeepStrictEqual(a, b)
+
+// Identidade inteira do plugin: versão, raiz e impressão digital da raiz. Mesma versão com outra raiz é
+// outro plugin (efeito incerto), nunca o mesmo.
+function mesmoPlugin(a, b) {
+  if (!a || !b) return !a && !b
+  return a.versao === b.versao &&
+    typeof a.raiz === 'string' && typeof b.raiz === 'string' && mesmoCaminho(a.raiz, b.raiz) &&
+    a.fingerprint === b.fingerprint
+}
+
 /**
  * Readback por raiz (V20): o ponteiro (atual.json), a raiz que ele aponta (versão e impressão digital
- * recalculada), o plugin (versão e impressão digital da raiz que ele diz carregar) e o hash de cada banco.
+ * recalculada), o plugin (versão, raiz e impressão digital da raiz que ele diz carregar) e o hash de cada
+ * banco, ou { assentado: false, busy, log, checkpointed } quando o checkpoint do WAL não assentou.
  */
 export async function lerReadbackPorRaiz({ base, casa, plugin = null, env = process.env } = {}) {
   exigirAbsoluto(base, 'base')
@@ -191,10 +223,15 @@ function identidade(readback) {
   }
 }
 
-function divergenciasDoReadback(esperado, lido) {
+// O banco depois da volta se compara ao backup que ela restaurou (o snapshot não repete os bytes de
+// antes, repete o conteúdo commitado); ponteiro, raiz e plugin se comparam ao readback de antes.
+function divergenciasDoReadback(esperado, lido, bancoEsperado = esperado?.banco ?? null) {
   const a = identidade(esperado)
   const b = identidade(lido)
-  return Object.keys(a).filter((campo) => !isDeepStrictEqual(a[campo], b[campo]))
+  const divergencias = ['ponteiro', 'raiz'].filter((campo) => !isDeepStrictEqual(a[campo], b[campo]))
+  if (!mesmoPlugin(a.plugin, b.plugin) || a.plugin?.verificada !== b.plugin?.verificada) divergencias.push('plugin')
+  if (!mesmoBanco(bancoEsperado, b.banco)) divergencias.push('banco')
+  return divergencias
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -291,7 +328,12 @@ async function conferirConcessao(casa, autoridade, operacao, sha) {
   }
 }
 
-// Volta testada: cada arquivo guardado tem o hash do manifesto e abre íntegro numa cópia de ensaio.
+// A conferência do preparo não prova que a concessão vale no instante do efeito: cada mutação pergunta
+// de novo, ao mesmo avaliador, com a mesma operação e o mesmo alvo.
+const concessaoNoEfeito = (casa, autoridade, operacao, sha) => () => conferirConcessao(casa, autoridade, operacao, sha)
+
+// Volta testada: cada arquivo guardado tem o hash do manifesto, é autocontido (sem WAL ao lado: o
+// arquivo principal sozinho seria parcial) e abre íntegro numa cópia de ensaio.
 function ensaiarVolta(pasta, manifesto) {
   if (!manifesto || typeof manifesto !== 'object') return { ok: false, motivo: 'sem-manifesto-do-banco' }
   const ensaio = join(pasta, '.ensaio')
@@ -302,6 +344,7 @@ function ensaiarVolta(pasta, manifesto) {
     for (const [nome, hash] of Object.entries(manifesto)) {
       const guardado = join(pasta, 'banco', nome)
       if (!existsSync(guardado)) return { ok: false, motivo: `backup-ausente:${nome}` }
+      if (['-wal', '-journal'].some((sufixo) => existsSync(`${guardado}${sufixo}`))) return { ok: false, motivo: `backup-nao-autocontido:${nome}` }
       if (hashDoArquivo(guardado) !== hash) return { ok: false, motivo: `backup-diverge:${nome}` }
       const copia = join(ensaio, nome)
       copyFileSync(guardado, copia)
@@ -322,30 +365,59 @@ function ensaiarVolta(pasta, manifesto) {
   }
 }
 
-// Guarda o banco de agora numa pasta nova e só troca a volta anterior depois do ensaio aprovado.
+// Snapshot consistente do banco vivo num arquivo novo (VACUUM INTO): lê dentro de uma transação de
+// leitura, então leva tudo o que já foi commitado (também o que está no WAL sem assentar) e nada da
+// transação que um escritor ainda tem aberta. Não depende do checkpoint nem copia o arquivo principal.
+function snapshotDoBanco(origem, destino) {
+  const { DatabaseSync } = carregarSqlite()
+  const db = new DatabaseSync(origem)
+  try {
+    db.prepare('VACUUM INTO ?').run(destino)
+  } finally {
+    db.close()
+  }
+}
+
+// Guarda o banco de agora numa pasta nova e só troca a volta anterior depois do ensaio aprovado; a
+// anterior fica de lado até a nova estar no lugar, e volta se a troca falhar.
 async function guardarVolta(base, casa, env, registro) {
   const destino = pastaDaVolta(base, registro.sha)
   const novo = join(base, 'versoes', '.volta', `.${registro.sha}.guardando`)
+  const deLado = join(base, 'versoes', '.volta', `.${registro.sha}.anterior`)
   rmSync(novo, { recursive: true, force: true })
   mkdirSync(join(novo, 'banco'), { recursive: true })
   const manifesto = {}
   for (const { nome, caminho } of arquivosDoBanco(casa, env)) {
     if (!existsSync(caminho)) continue
-    assentarBanco(caminho)
     const copia = join(novo, 'banco', nome)
-    copyFileSync(caminho, copia)
+    try {
+      snapshotDoBanco(caminho, copia)
+    } catch (error) {
+      rmSync(novo, { recursive: true, force: true })
+      return { ok: false, motivo: textoCurto(`snapshot-falhou:${nome}: ${error?.message ?? error}`) }
+    }
     manifesto[nome] = hashDoArquivo(copia)
-    if (manifesto[nome] !== hashDoArquivo(caminho)) throw new Error(`O backup de ${nome} não saiu igual ao banco.`)
   }
   const teste = ensaiarVolta(novo, manifesto)
   if (!teste.ok) {
     rmSync(novo, { recursive: true, force: true })
     return { ok: false, motivo: teste.motivo }
   }
-  const volta = { schemaVersion: 1, contract: CONTRATO_VOLTA, ...registro, banco: manifesto, testadaEm: new Date().toISOString() }
+  const volta = {
+    schemaVersion: 1, contract: CONTRATO_VOLTA, ...registro, banco: manifesto, snapshot: 'vacuum-into', testadaEm: new Date().toISOString()
+  }
   await writeFile(join(novo, 'volta.json'), `${JSON.stringify(volta, null, 2)}\n`, 'utf8')
-  rmSync(destino, { recursive: true, force: true })
-  await rename(novo, destino)
+  rmSync(deLado, { recursive: true, force: true })
+  const tinhaAnterior = existsSync(destino)
+  if (tinhaAnterior) renameSync(destino, deLado)
+  try {
+    await rename(novo, destino)
+  } catch (error) {
+    if (tinhaAnterior && !existsSync(destino)) renameSync(deLado, destino)
+    rmSync(novo, { recursive: true, force: true })
+    return { ok: false, motivo: textoCurto(`troca-da-volta-falhou: ${error?.message ?? error}`) }
+  }
+  rmSync(deLado, { recursive: true, force: true })
   return { ok: true, arquivos: teste.arquivos, volta }
 }
 
@@ -363,10 +435,30 @@ async function apontar(base, { sha, versao, anterior }) {
   await gravarJson(caminhoDoAtual(base), { sha, versao, anterior, instalada_em: new Date().toISOString() })
 }
 
-async function passo(nome, efeitoNaFalha, executar) {
+// Um passo de mutação. `antesDoEfeito` é a concessão perguntada de novo imediatamente antes: negada,
+// o passo falha sem efeito e nada dele é executado.
+async function passo(nome, efeitoNaFalha, executar, { antesDoEfeito = null } = {}) {
+  let autorizacao = null
+  if (antesDoEfeito) {
+    let concessao
+    try {
+      concessao = await antesDoEfeito()
+    } catch (error) {
+      concessao = { ok: false, motivo: textoCurto(error?.message ?? error) }
+    }
+    if (concessao?.ok !== true) {
+      return { passo: nome, efeito: false, falhou: true, erro: `concessao-no-efeito: ${concessao?.motivo ?? 'negada'}` }
+    }
+    autorizacao = concessao.consultaId ?? null
+  }
   try {
     const detalhe = await executar()
-    return { passo: nome, efeito: detalhe?.efeito !== false, ...(detalhe?.detalhe ? { detalhe: detalhe.detalhe } : {}) }
+    return {
+      passo: nome,
+      efeito: detalhe?.efeito !== false,
+      ...(detalhe?.detalhe ? { detalhe: detalhe.detalhe } : {}),
+      ...(autorizacao ? { autorizacao } : {})
+    }
   } catch (error) {
     let efeito = true
     try {
@@ -435,15 +527,24 @@ async function voltarComTrava({ base, casa, env, plugin, autoridade, agora }) {
   const pastaBanco = pastaDoBanco(casa, env)
   const raizVolta = raizDaVersao(base, volta.sha)
   let preservado = null
+  let mexeuNoBanco = false
+  const naHora = { antesDoEfeito: concessaoNoEfeito(casa, autoridade, OPERACAO_VOLTA, volta.sha) }
   const passos = []
-  passos.push(await passo('banco', async () => true, async () => {
-    // V19: o banco de depois (com o que foi gravado após a ativação) fica inteiro numa pasta datada.
+  passos.push(await passo('banco', async () => mexeuNoBanco, async () => {
+    // V19: o banco de depois (com o que foi gravado após a ativação) fica inteiro numa pasta datada. Só
+    // se move banco assentado: com escritor aberto ou WAL sem assentar, recusa antes de mexer em nada.
     const presentes = arquivosDoBanco(casa, env).filter(({ caminho }) => existsSync(caminho))
+    for (const { nome, caminho } of presentes) {
+      const assento = assentarBanco(caminho)
+      if (!assento.assentado) {
+        throw new Error(`banco ${nome} não assentou (busy ${assento.busy}, log ${assento.log}, checkpointed ${assento.checkpointed}${assento.erro ? `, ${assento.erro}` : ''}): nada foi movido`)
+      }
+    }
     if (presentes.length > 0) {
       preservado = join(pastaBanco, `depois-da-ativacao-${agora().toISOString().replace(/[:.]/g, '-')}`)
       mkdirSync(preservado, { recursive: true })
       for (const { nome, caminho } of presentes) {
-        assentarBanco(caminho)
+        mexeuNoBanco = true
         renameSync(caminho, join(preservado, nome))
         for (const sufixo of ['-wal', '-shm']) {
           if (existsSync(`${caminho}${sufixo}`)) renameSync(`${caminho}${sufixo}`, join(preservado, `${nome}${sufixo}`))
@@ -451,25 +552,27 @@ async function voltarComTrava({ base, casa, env, plugin, autoridade, agora }) {
       }
     }
     for (const [nome, hash] of Object.entries(volta.banco)) {
+      mexeuNoBanco = true
       copyFileSync(join(pastaDaVolta(base, volta.sha), 'banco', nome), join(pastaBanco, nome))
       if (hashDoArquivo(join(pastaBanco, nome)) !== hash) throw new Error(`banco ${nome} restaurado com hash diferente do backup`)
     }
-  }))
+  }, naHora))
   if (!passos.at(-1).falhou) {
-    passos.push(await passo('plugin', async () => true, async () => {
+    const pluginAntes = await lerPlugin(plugin)
+    passos.push(await passo('plugin', async () => !mesmoPlugin(await lerPlugin(plugin), pluginAntes), async () => {
       if (!plugin) return { efeito: false, detalhe: 'sem-plugin' }
       await plugin.fixar({ versao: volta.versao, raiz: raizVolta, sha: volta.sha })
-    }))
+    }, naHora))
   }
   if (!passos.at(-1).falhou) {
     passos.push(await passo('ponteiro', async () => lerAtual(base)?.sha === volta.sha, async () => {
       if (lerAtual(base)?.sha === volta.sha) return { efeito: false, detalhe: 'ja-apontava' }
       await apontar(base, { sha: volta.sha, versao: volta.versao, anterior: volta.paraSha })
-    }))
+    }, naHora))
   }
 
   const depois = await lerReadbackPorRaiz({ base, casa, plugin, env })
-  const divergencias = divergenciasDoReadback(volta.antes, depois)
+  const divergencias = divergenciasDoReadback(volta.antes, depois, volta.banco)
   const falhou = passos.find((p) => p.falhou)
   const igualAoAntes = !falhou && divergencias.length === 0
   const evidencia = `readback:${sha256(JSON.stringify(identidade(depois)))}`
@@ -485,14 +588,17 @@ async function voltarComTrava({ base, casa, env, plugin, autoridade, agora }) {
     return { ...resultado, passos, readback: depois, igualAoAntes, voltou: true, estado: 'preparado', banco, contencao: null }
   }
   const motivo = falhou ? `${falhou.passo}: ${falhou.erro}` : `readback diverge do antes: ${divergencias.join(', ')}`
+  // A volta que falhou ou não reproduz o antes: da ativação incerta, sempre degradado; de aplicado,
+  // degradado assim que algum passo teve efeito (contrato v3), porque o que está instalado já não é o
+  // aplicado nem o de antes. Só sem efeito nenhum (concessão negada, banco sem assentar) o item segue
+  // aplicado de verdade. Nos dois casos a contenção trava tudo até o dono decidir.
+  const efeitos = passos.filter((p) => p.efeito === true).map((p) => p.passo)
   let estado = item.estado
-  if (item.estado === 'ativacao-incerta') {
-    transitar(doc, { para: 'degradado', gatilho: 'volta-falhou', origem: 'omni', motivo: textoCurto(motivo) }, em)
+  if (item.estado === 'ativacao-incerta' || efeitos.length > 0) {
+    transitar(doc, { para: 'degradado', gatilho: 'volta-falhou', origem: 'omni', motivo: textoCurto(motivo), efeitos }, em)
     await gravarJson(caminhoDoEstadoDaAtivacao(base), doc)
     estado = 'degradado'
   }
-  // Volta manual a partir de aplicado que falha no meio: o contrato v2 não leva aplicado a degradado;
-  // o item fica como estava e a contenção trava tudo até o dono decidir.
   const contencao = await conter(base, { item: item.id, estado, motivo, em })
   return { ...resultado, passos, readback: depois, igualAoAntes: false, voltou: false, estado, banco, contencao }
 }
@@ -570,22 +676,24 @@ export async function ativarVersao({
     await gravarJson(caminhoDoEstadoDaAtivacao(base), doc)
 
     const pastaBanco = pastaDoBanco(casa, env)
-    const bancoMudou = async () => !isDeepStrictEqual(hashesDoBanco(casa, env), guardada.volta.banco)
+    // Banco sem assentar (antes ou agora) nunca conta como igual: mudou ou não se sabe, efeito incerto.
+    const bancoMudou = async () => !mesmoBanco(hashesDoBanco(casa, env), antes.banco)
+    const naHora = { antesDoEfeito: concessaoNoEfeito(casa, autoridade, OPERACAO_ATIVAR, sha) }
     const passos = []
     passos.push(await passo('banco', bancoMudou, async () => {
       if (typeof migrar !== 'function') return { efeito: false, detalhe: 'sem-migracao' }
       await migrar({ pastaBanco, raiz: raizNova, versao: nova.versao })
       return { efeito: await bancoMudou() }
-    }))
+    }, naHora))
     if (!passos.at(-1).falhou) {
-      passos.push(await passo('plugin', async () => (await lerPlugin(plugin))?.versao !== antes.plugin?.versao, async () => {
+      passos.push(await passo('plugin', async () => !mesmoPlugin(await lerPlugin(plugin), antes.plugin), async () => {
         if (!plugin) return { efeito: false, detalhe: 'sem-plugin' }
         await plugin.fixar({ versao: nova.versao, raiz: raizNova, sha })
-      }))
+      }, naHora))
     }
     if (!passos.at(-1).falhou) {
       passos.push(await passo('ponteiro', async () => lerAtual(base)?.sha === sha, () =>
-        apontar(base, { sha, versao: nova.versao, anterior: atual.sha })))
+        apontar(base, { sha, versao: nova.versao, anterior: atual.sha }), naHora))
     }
     let depois = null
     if (!passos.some((p) => p.falhou)) {
@@ -593,7 +701,8 @@ export async function ativarVersao({
       const divergencias = []
       if (depois.ponteiro?.sha !== sha) divergencias.push('ponteiro')
       if (!depois.raiz?.verificada || depois.raiz.fingerprint !== nova.fingerprint) divergencias.push('raiz')
-      if (plugin && (depois.plugin?.versao !== nova.versao || depois.plugin?.fingerprint !== nova.fingerprint)) divergencias.push('plugin')
+      const pluginEsperado = { versao: nova.versao, raiz: raizNova, fingerprint: nova.fingerprint }
+      if (plugin && (!depois.plugin?.verificada || !mesmoPlugin(depois.plugin, pluginEsperado))) divergencias.push('plugin')
       passos.push(divergencias.length === 0
         ? { passo: 'readback', efeito: false, evidencia: `readback:${sha256(JSON.stringify(identidade(depois)))}` }
         : { passo: 'readback', efeito: false, falhou: true, erro: `diverge: ${divergencias.join(', ')}` })

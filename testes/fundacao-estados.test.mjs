@@ -154,6 +154,17 @@ test('falha parcial: sem efeito volta a preparado; com ponteiro mudado é ativa�
   assert.equal(decidirTransicao(atual('em-execucao', 1, 'item-evolucao'), { para: 'aplicado', gatilho: 'readback', origem: 'executor', geracao: 1, evidencia: 'x' }).motivo, 'origem-nao-autorizada:readback')
 })
 
+test('v3 · volta manual que falha a partir de aplicado vai a degradado com motivo; nunca fica aplicado nem finge que voltou', () => {
+  const aplicado = atual('aplicado', 1, 'item-evolucao')
+  const falhou = { para: 'degradado', gatilho: 'volta-falhou', origem: 'omni', geracao: 1, motivo: 'plugin: não fixou N' }
+  assert.deepEqual(decidirTransicao(aplicado, falhou), { decisao: 'aplicar', motivo: 'transicao-permitida' })
+  assert.equal(decidirTransicao(aplicado, { ...falhou, motivo: undefined }).motivo, 'falta-motivo')
+  // Fingir que voltou: preparado só pelo desfazer com evidência do readback, nunca pela volta que falhou.
+  assert.equal(decidirTransicao(aplicado, { ...falhou, para: 'preparado' }).motivo, 'transicao-nao-permitida')
+  assert.equal(ESTADOS.degradado.validade, 'ate-decisao-do-dono')
+  assert.match(ESTADOS.degradado.conferidoPor, /dono/)
+})
+
 test('origem indeterminada não muda estado; executor não verifica; verificar exige evidência', () => {
   assert.deepEqual(decidirTransicao(atual('na-fila'), { para: 'em-execucao', gatilho: 'assumir', origem: 'indeterminada', geracao: 1 }),
     { decisao: 'recusar', motivo: 'origem-indeterminada-sem-autoridade' })
