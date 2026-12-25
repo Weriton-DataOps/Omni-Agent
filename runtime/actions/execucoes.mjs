@@ -12,6 +12,7 @@ import { randomBytes } from 'node:crypto'
 import { compararGeracao } from '../fundacao/envelope.mjs'
 import { TERMINAIS, decidirTransicao, estadoCanonico } from '../fundacao/estados.mjs'
 import { ESTADOS_EM_VOO_DA_PONTE, autorDaInstrucao, autorDe, marcaDe } from './ponte/rick.mjs'
+import { registroDeNomes, resolverProjeto } from '../percepcao/projetos.mjs'
 import { acrescentarHistorico, contexto, escrever } from './escrita.mjs'
 import { lerPonto, lerProjetos } from './leitura.mjs'
 import {
@@ -115,8 +116,24 @@ export function criarExecucao(db, op, { slug = '', projeto = '', instrucao = '',
     titulo = p.titulo
     if (!projeto && p.projetoLigado && !/^(novo|—|-)$/i.test(p.projetoLigado)) projeto = p.projetoLigado
   }
-  if (projeto && !lerProjetos(db, { raiz: c.raiz, agora: c.agora }).projetos.some((pr) => pr.nome.toLowerCase() === projeto.toLowerCase())) projeto = ''
-  if (!slug && !projeto && c.ator !== 'ponte') throw new Error('a execução precisa de um ponto ou de um projeto')
+  // EN5.3 RT7 (caso #15): o nome que a lista não tinha era zerado aqui em silêncio. Agora ele é
+  // resolvido pela regra do registro de projetos: um projeto, nome canônico; dois, ambíguo; nenhum,
+  // desconhecido. Nos dois últimos a execução nasce sem projeto (e espera) com a pendência explícita.
+  let projetoPendente = null
+  if (projeto) {
+    const nomes = lerProjetos(db, { raiz: c.raiz, agora: c.agora }).projetos.map((pr) => pr.nome)
+    const r = resolverProjeto(registroDeNomes(nomes), { nome: projeto })
+    if (r.estado === 'resolvido') projeto = r.nome
+    else {
+      projetoPendente = { nome: projeto, estado: r.estado }
+      projeto = ''
+    }
+  }
+  if (!slug && !projeto && c.ator !== 'ponte') {
+    throw new Error(projetoPendente
+      ? `projeto \`${projetoPendente.nome}\` não cadastrado (${projetoPendente.estado}): a execução precisa de um ponto ou de um projeto`
+      : 'a execução precisa de um ponto ou de um projeto')
+  }
   const agora = c.agora
   // título: o do ponto manda; depois o DITO por quem mandou (`#12 — assunto`, que é o que o card e o
   // painel mostram) e só por último o nome do projeto, que não diz qual tarefa é (lote 4, item 3).
@@ -136,6 +153,7 @@ export function criarExecucao(db, op, { slug = '', projeto = '', instrucao = '',
     id: novoId(agora), slug, projeto, titulo: titulo || umaLinha(dito, 120) || projeto || 'sem projeto', instrucao: texto,
     estado: nasce, destino: null, criadoEm: agora, atualizadoEm: agora, vistoEm: null,
     ...(importado ? { importada: true } : {}),
+    ...(projetoPendente ? { projetoPendente } : {}),
     eventos: [{ em: agora, estado: nasce, nota }]
   }
   const doc = idDoDocumento(ex.id)

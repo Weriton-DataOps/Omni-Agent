@@ -640,6 +640,8 @@ function entradaAtalho(activity) {
 function coberturaDoCiclo(cycle, capturedLiveEvidence = []) {
   return new Set([
     ...cycle.events.map((event) => event.evidenceFingerprint),
+    // EN5.3 (P12): a identidade do prompt ao vivo virou a da ocorrência; a cobertura segue pelo conteúdo
+    ...cycle.events.map((event) => event.coverageFingerprint).filter(Boolean),
     ...capturedLiveEvidence
   ])
 }

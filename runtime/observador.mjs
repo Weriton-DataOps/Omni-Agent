@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto'
+import { isAbsolute } from 'node:path'
 
+import { falaDoDono, fronteiraWhatsappDoProcesso, textoEhNaoDono } from './percepcao/origem.mjs'
+import { perceber } from './percepcao/porta.mjs'
+import { leitorDoRegistroProjetos } from './percepcao/projetos.mjs'
+import { registrarDegradacao } from './casa/banco.mjs'
 import {
   observarEvento,
   proporMelhoriaOperacional
@@ -330,21 +335,50 @@ function resumoDoPedido(prompt) {
   return sentence ? texto(sentence, 240) : null
 }
 
-const INVOLUCRO_NAO_DONO = /^(?:<\/?(?:system-reminder|teammate-message|agent-message|cross-session-message|task-notification|tool-result|command-message|command-name|local-command-stdout|local-command-caveat)\b|\[tool result\])/i
+// EN5.3 (P4, P15; C15 do 03): o detector de origem é um só, o da porta de percepção. A regex que morava
+// aqui não excluía o invólucro do IDE nem o prefixo do WhatsApp sem fronteira verificada.
+export { textoEhNaoDono }
 
-export function textoEhNaoDono(valor) {
-  return INVOLUCRO_NAO_DONO.test(String(valor ?? '').trim())
+// A origem pelo detector único; `origin` explícito de quem chama (varredura, testes) continua mandando.
+function origemDoPrompt(input, fronteiraWhatsapp) {
+  if (input?.origin) return input.origin
+  return textoEhNaoDono(input?.prompt, { fronteiraWhatsapp }) ? 'non-owner' : 'owner-live'
 }
 
 export async function observarPrompt(casa, input) {
   const prompt = texto(input?.prompt, 1000)
   if (!prompt) return { event: null, corrections: [], immediateCorrectionIds: [], personalityFeedback: null }
   const corrections = []
-  const origin = input?.origin ?? (textoEhNaoDono(input?.prompt) ? 'non-owner' : 'owner-live')
+  // a fronteira do telefone so vale no prompt ao vivo (origem decidida aqui); quem declara a origem
+  // (varredura de transcricao, testes) nao herda o ambiente do processo
+  const fronteiraWhatsapp = input?.origin ? null : (input?.fronteiraWhatsapp ?? fronteiraWhatsappDoProcesso())
+  const origin = origemDoPrompt(input, fronteiraWhatsapp)
   const ownerOrigin = origin === 'owner-live' || origin === 'owner-transcript'
+  // a fala do dono sem os invólucros do IDE do começo: é ela que vira objetivo, prazo e correção
+  const fala = ownerOrigin ? (texto(falaDoDono(input?.prompt), 1000) ?? prompt) : prompt
   const detectedCorrections = ownerOrigin
-    ? CORRECOES.filter((item) => item.matches ? item.matches(prompt) : item.pattern.test(prompt))
+    ? CORRECOES.filter((item) => item.matches ? item.matches(fala) : item.pattern.test(fala))
     : []
+  // EN5.3 (porta de percepção): classificação antes de ler o registro. Só a fala do dono resolve o
+  // projeto (1 stat + 1 leitura do registro, em cache por processo); invólucro não dono sai sem ler.
+  const percepcao = await perceber({
+    hook_event_name: 'UserPromptSubmit',
+    session_id: input?.session_id,
+    prompt: input?.prompt,
+    cwd: input?.cwd,
+    agent_id: input?.agent_id,
+    prompt_id: input?.prompt_id,
+    ocorrencia: input?.ocorrencia
+  }, {
+    obterRegistro: isAbsolute(casa ?? '') ? leitorDoRegistroProjetos(casa) : null,
+    fronteira: ownerOrigin ? (origin === 'owner-transcript' ? 'transcricao-claude-code' : 'claude-code-prompt') : null,
+    fronteiraWhatsapp
+  }).catch((erro) => {
+    // P7: a falha da porta fica visível (componente e código em degradacoes.jsonl), e a observação
+    // segue pelo caminho legado; nunca some em silêncio nem derruba o turno
+    registrarDegradacao(casa, 'percepcao.porta', erro)
+    return null
+  })
   // A aplicação no turno atual não depende de os stores de aprendizado
   // estarem graváveis. Persistência e promoção continuam best-effort e gated.
   const immediateCorrectionIds = detectedCorrections.map((item) => item.id)
@@ -358,13 +392,24 @@ export async function observarPrompt(casa, input) {
     event = await observarEvento(casa, {
       eventType: 'user-prompt',
       sessionId: input.session_id,
-      evidenceId: `prompt:${input.session_id}:${hash(prompt)}`,
+      // EN5.3 (P12): a identidade é a da ocorrência (id nativo, ocorrência declarada ou incerta e única),
+      // não sessão + hash do texto; a cobertura da varredura segue pelo conteúdo, à parte
+      evidenceId: percepcao?.evidenceId ?? `prompt:${input.session_id}:${hash(prompt)}`,
+      envelopeId: percepcao?.evidenceId,
+      identity: percepcao?.envelope?.identidade,
+      coverageId: `prompt:${input.session_id}:${hash(prompt)}`,
+      author: percepcao?.envelope?.autor,
+      wrapper: percepcao?.envelope?.involucro,
+      channel: percepcao?.envelope?.canal,
+      digest: percepcao?.envelope?.digital,
+      projectId: percepcao?.envelope?.projeto,
+      projectState: percepcao?.envelope?.projetoEstado,
       cwd: input.cwd,
       summary: `Pedido recebido (${prompt.length} caracteres)`,
-      objective: ownerOrigin ? objetivoDeclarado(prompt) : null,
-      objectiveFallback: ownerOrigin ? resumoDoPedido(prompt) : null,
-      dueAt: ownerOrigin ? extrairPrazo(prompt) : null,
-      nextAction: ownerOrigin ? extrairProximaAcao(prompt) : null
+      objective: ownerOrigin ? objetivoDeclarado(fala) : null,
+      objectiveFallback: ownerOrigin ? resumoDoPedido(fala) : null,
+      dueAt: ownerOrigin ? extrairPrazo(fala) : null,
+      nextAction: ownerOrigin ? extrairProximaAcao(fala) : null
     })
     for (const signal of personalityFeedback?.candidateSignals ?? []) {
       const route = PERSONALITY_SIGNAL_ROUTES[signal.reasonCode]

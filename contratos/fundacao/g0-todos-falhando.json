@@ -4,15 +4,6 @@
   "descricao": "Portao G0 -> G1 (r34 EX): cada teste todo dos contratos da fundacao falha hoje pela assercao, com a mensagem exata abaixo. A EN indicada e a que o torna verde; quando ela entrar, o todo sai do teste e a linha sai daqui no mesmo commit.",
   "todos": [
     {
-      "arquivo": "testes/fundacao-envelope.test.mjs",
-      "teste": "evento do ciclo atual carrega máquina, produtor com versão e referências e passa no envelope v1",
-      "contrato": "EN0.4",
-      "en": "EN5.3",
-      "ac": "AC30",
-      "erro": "AssertionError",
-      "mensagem": "EN5.3/AC30: o evento que o ciclo operacional grava hoje (observarEvento) não passa no envelope v1: faltam esquema e contrato, máquina, produtor com versão e raiz, canal, tipo, sessão, projeto, referências e registradoEm"
-    },
-    {
       "arquivo": "testes/fundacao-registro-turno.test.mjs",
       "teste": "o compositor entrega o registro do turno com o hash do contexto composto",
       "contrato": "EN0.7",
