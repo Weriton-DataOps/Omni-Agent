@@ -23,7 +23,13 @@ import {
   lerChaveIsolamento
 } from './ramo-isolado.mjs'
 import { registrarRecibo } from './recibos-evolucao.mjs'
-import { registrarArtefatoDaEntidade, registrarEntidadeDaCandidata } from './registro-entidades.mjs'
+import {
+  ESTADOS_DECISAO_DONO,
+  chaveDaCandidata,
+  idDaEntidade,
+  registrarArtefatoDaEntidade,
+  registrarEntidadeDaCandidata
+} from './registro-entidades.mjs'
 
 // Materializações que viram conhecimento ativo local (regra, procedimento, caso de eval) entram
 // no ledger recibo-com-veto. Personalidade fica de fora aqui: ela tem o próprio fluxo revisado.
@@ -321,6 +327,7 @@ export async function materializarMelhoriaOperacional(casa, id, repoRoot) {
           summary: `Incorporei localmente ${candidate.destination}: "${String(candidate.statement ?? '').slice(0, 180)}"`,
           reason: `Melhoria operacional ${id} materializada em ${portablePath} após evidência repetida.`,
           subjectId: id,
+          entityId: idDaEntidade(chaveDaCandidata(candidate)),
           revert: { strategy: 'contract-revert', ref: `${portablePath}#${id}` }
         })
       } catch {
@@ -384,6 +391,10 @@ export async function materializarMelhoriaIsolada(casa, id, { baseline, at, git 
   }
   // V2: colisão de chave deixa a entidade ambígua e pendente; nada é fundido por texto.
   const entidade = await registrarEntidadeDaCandidata(casa, candidate, { at })
+  // EN5.10 (V8): entidade vetada ou rejeitada pelo dono não materializa de novo.
+  if (ESTADOS_DECISAO_DONO.includes(entidade.status)) {
+    return { result: 'owner-decision', candidateId: id, entityId: entidade.id, decision: entidade.status }
+  }
   if (entidade.status === 'ambiguous-pending') {
     return { result: 'ambiguous-entity', candidateId: id, entityId: entidade.id }
   }
@@ -438,7 +449,7 @@ export async function materializarMelhoriaIsolada(casa, id, { baseline, at, git 
     entryFingerprint: commit.entryFingerprint
   }, { at })
   if (registrado.result !== 'recorded') {
-    return { result: 'ambiguous-entity', candidateId: id, entityId: entidade.id }
+    return { result: registrado.result === 'owner-decision' ? 'owner-decision' : 'ambiguous-entity', candidateId: id, entityId: entidade.id }
   }
   const reference = referenciaDaEntrada(portablePath, collection, { id: candidate.id }, candidate)
   const marked = await marcarMelhoriaOperacional(casa, id, {
@@ -453,6 +464,7 @@ export async function materializarMelhoriaIsolada(casa, id, { baseline, at, git 
         summary: `Incorporei no ramo isolado ${candidate.destination}: "${String(candidate.statement ?? '').slice(0, 180)}"`,
         reason: `Melhoria operacional ${id} materializada em ${portablePath} no ramo omni/evolucao (commit ${commit.commitSha.slice(0, 12)}), sem tocar o checkout e sem push.`,
         subjectId: id,
+        entityId: entidade.id,
         revert: { strategy: 'contract-revert', ref: `${portablePath}#${id}` }
       })
     } catch {

@@ -12,6 +12,7 @@ import { lerFalhas } from '../runtime/falhas.mjs'
 import { lerMemoria } from '../runtime/memoria.mjs'
 import { observarPrompt } from '../runtime/observador.mjs'
 import { processarExperiencia } from '../runtime/pipeline-memoria.mjs'
+import { lerFilaDeDecisoes } from '../runtime/registro-entidades.mjs'
 import { configurarRepositorioCanonico } from '../runtime/evolucao.mjs'
 import {
   caminhoDaCoberturaAoVivo,
@@ -152,7 +153,11 @@ test('varredura recupera lacunas do Omni, aprende rotina repetida e nao duplica 
     ])
     assert.equal(memory.confirmed.filter(item => item.source !== 'runtime-attributed-learning-v1').length, 1)
     assert.equal(memory.confirmed.filter(item => item.source === 'runtime-attributed-learning-v1').length, 1, 'procedimento repetido fica utilizável sem aguardar release')
-    assert.ok(failures.patterns.length >= 2)
+    // EN5.10 (V28): a falha "permission denied" da transcrição não vira padrão de falha a repetir;
+    // vira um item da fila, com o motivo (antes esperava-se >= 2 padrões, contando a recusa).
+    assert.ok(failures.patterns.length >= 1)
+    assert.equal(failures.patterns.some((item) => item.failureClass === 'permission'), false)
+    assert.equal((await lerFilaDeDecisoes(home)).filter((item) => item.kind === 'permission-denied').length, 1)
     assert.equal(shortcuts.shortcuts.length, 1)
     assert.equal(shortcuts.shortcuts[0].status, 'validated')
     assert.ok(cycle.improvementCandidates.length >= 2)
