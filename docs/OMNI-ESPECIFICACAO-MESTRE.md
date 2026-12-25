@@ -314,7 +314,14 @@ hooks, **[aplica: EN4.1]** dentro da trava e **[aplica: EN4.4]** na migração s
   da casa entre máquinas é um arquivo cifrado pela frase-mestra (`exportarPacoteCifrado` em
   `runtime/casa/pacote-casa.mjs`, mesmo selo do cofre); a pasta em claro é só o retrato local e não
   atravessa máquina. Na importação só restrição cresce (vetos, revogações, concessão vencida ou
-  revogada); permissão nunca é promovida pelo pacote;
+  revogada); permissão nunca é promovida pelo pacote; **[aplica: EN4.6]** depois da troca, a
+  importação só conta como uso aprovado se o banco antigo, já guardado ao lado, provar que ninguém
+  o mantém aberto (`exigirQuiescencia` em `runtime/casa/banco.mjs`: `PRAGMA journal_mode = DELETE`
+  só vinga sem outra conexão, e o `-wal` bruto fica guardado como `-wal.original`). Essa prova vale
+  só para banco em WAL, o modo que a casa abre. Banco que já está em outro modo de diário passa pela
+  mesma chamada mesmo com conexão aberta (medido em 25/12/2026); a chamada não prova nada nesse caso.
+  Importação sobre banco que não está em WAL, sem outra prova de quiescência, não é uso aprovado,
+  e este contrato não declara equivalência portátil entre os modos;
 - modelos mais novos de store falham de modo explícito, sem sobrescrita por runtime antigo.
 
 ## 11. Elementos adiados
