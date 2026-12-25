@@ -36,11 +36,16 @@
       "resumesAcrossScans": true,
       "completedWhileUnreconciled": false,
       "openActivityAtInheritedOffset": "handed-to-new-coverage-cursor",
-      "filesModifiedBeforeFloor": "reconciled-without-reading",
-      "invalidLinesInInheritedRange": "counted-not-held",
-      "statuses": ["nao-se-aplica", "nao-comprovada", "reconciliada"],
-      "states": ["pendente", "em-recuperacao", "reconciliado", "fonte-ausente", "inacessivel"],
-      "exit": ["reconciled", "archived-with-reason"]
+      "proof": "reread-only-never-mtime-or-counts",
+      "invalidLinesInInheritedRange": "counted-once-not-held-file-reconciled-with-reservation",
+      "archived": "final-irrecoverable-not-proven",
+      "finalStates": ["reconciliado", "reconciliado-com-ressalva", "arquivado"],
+      "finalStatesReprocessed": false,
+      "provenOnlyWhen": "every-file-reconciliado",
+      "provenCoveredUntilRequiresProvenHistory": true,
+      "statuses": ["nao-se-aplica", "nao-comprovada", "reconciliada", "reconciliada-com-ressalva"],
+      "states": ["pendente", "em-recuperacao", "reconciliado", "reconciliado-com-ressalva", "arquivado", "fonte-ausente", "inacessivel"],
+      "exit": ["reconciled", "reconciled-with-reservation", "archived-with-reason"]
     },
     "gapPersistence": {
       "states": ["aberta", "fonte-ausente", "inacessivel"],

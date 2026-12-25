@@ -122,8 +122,14 @@ function coberturaDoIntervaloVazia() {
 }
 
 export const ESTADOS_DA_LACUNA = Object.freeze(['aberta', 'fonte-ausente', 'inacessivel'])
-export const ESTADOS_DO_HISTORICO = Object.freeze(['pendente', 'em-recuperacao', 'reconciliado', 'fonte-ausente', 'inacessivel'])
-export const SITUACOES_DO_HISTORICO = Object.freeze(['nao-se-aplica', 'nao-comprovada', 'reconciliada'])
+// EN5.12c: três estados finais e estáveis (não reprocessam): `reconciliado` (relido de fato, sem
+// linha ilegível), `reconciliado-com-ressalva` (relido, mas com linha ilegível: o conteúdo dela não
+// tem prova) e `arquivado` (irrecuperável, com motivo). Só `reconciliado` prova cobertura.
+export const ESTADOS_DO_HISTORICO = Object.freeze(['pendente', 'em-recuperacao', 'reconciliado', 'reconciliado-com-ressalva', 'arquivado', 'fonte-ausente', 'inacessivel'])
+export const SITUACOES_DO_HISTORICO = Object.freeze(['nao-se-aplica', 'nao-comprovada', 'reconciliada', 'reconciliada-com-ressalva'])
+const ESTADOS_FINAIS_DO_HISTORICO = new Set(['reconciliado', 'reconciliado-com-ressalva', 'arquivado'])
+// Comprovada: nada herdado, ou tudo relido de fato. Ressalva encerra a pendência sem provar.
+const SITUACOES_COMPROVADAS = new Set(['nao-se-aplica', 'reconciliada'])
 
 function chaveDoHistorico(pathFingerprint) {
   return hash(`${SOURCE}|historico|${pathFingerprint}`)
@@ -158,7 +164,8 @@ function recuperacaoHistorica(cursores, origin, at) {
 
 function situacaoDoHistorico(entry) {
   if (!entry || (!entry.files.length && entry.status === 'nao-se-aplica')) return 'nao-se-aplica'
-  return entry.files.every((file) => file.state === 'reconciliado') ? 'reconciliada' : 'nao-comprovada'
+  if (!entry.files.every((file) => ESTADOS_FINAIS_DO_HISTORICO.has(file.state))) return 'nao-comprovada'
+  return entry.files.every((file) => file.state === 'reconciliado') ? 'reconciliada' : 'reconciliada-com-ressalva'
 }
 
 function vazio(at = agora()) {
@@ -885,7 +892,7 @@ async function extrairAtividades(files, { cutMs, floorMs, settleMinutes, now, in
     let stopKey = null
     let stopIsPrompt = false
     let lastInstant = null
-    let fileInvalid = 0
+    const fileInvalidOffsets = []
     for await (const line of linhasJsonl(file.path, file.start, file.readEnd)) {
       lineNumber += 1
       // Leitura cortada pelo orçamento: a linha pela metade fica para a próxima varredura.
@@ -899,7 +906,7 @@ async function extrairAtividades(files, { cutMs, floorMs, settleMinutes, now, in
         record = JSON.parse(line.text)
       } catch {
         invalidLines += 1
-        fileInvalid += 1
+        fileInvalidOffsets.push(line.startOffset)
         invalidOffset = invalidOffset === null ? line.startOffset : Math.min(invalidOffset, line.startOffset)
         if (line.terminated && corruptOffset === null) corruptOffset = line.startOffset
         continue
@@ -962,7 +969,7 @@ async function extrairAtividades(files, { cutMs, floorMs, settleMinutes, now, in
       gaps.push({ reason: 'linha-invalida', pathFingerprint: file.pathFingerprint, unreadBytes: file.size - corruptOffset })
     }
     cursorUpdates.push({ pathFingerprint: file.pathFingerprint, offset: safeOffset, size: file.size })
-    fileResults.push({ pathFingerprint: file.pathFingerprint, offset: safeOffset, invalidLines: fileInvalid })
+    fileResults.push({ pathFingerprint: file.pathFingerprint, offset: safeOffset, invalidOffsets: fileInvalidOffsets })
     if (safeOffset > file.start) {
       intervals.push({
         key: chaveDoIntervalo(file.pathFingerprint, file.start, safeOffset),
@@ -1263,7 +1270,7 @@ function planejarRecuperacao(entry, listed, budget, floorMs, at) {
     const candidate = listed.byFingerprint.get(file.pathFingerprint)
     return candidate ? -Date.parse(candidate.modifiedAt) : Number.POSITIVE_INFINITY
   }
-  const abertos = entry.files.filter((file) => file.state !== 'reconciliado').sort((a, b) => ordem(a) - ordem(b))
+  const abertos = entry.files.filter((file) => !ESTADOS_FINAIS_DO_HISTORICO.has(file.state)).sort((a, b) => ordem(a) - ordem(b))
   for (const file of abertos) {
     if (listed.unavailable) {
       mudarEstado(file, estadoDaFonteFora(listed), at, listed.unavailable.reason)
@@ -1282,12 +1289,8 @@ function planejarRecuperacao(entry, listed, budget, floorMs, at) {
       mudarEstado(file, 'fonte-ausente', at, 'arquivo-menor-que-o-trecho-herdado')
       continue
     }
-    // Arquivo parado desde antes do piso só tem linhas fora do escopo: nada a recuperar nele.
-    if (floorMs !== null && Date.parse(candidate.modifiedAt) < floorMs) {
-      file.next = file.until
-      mudarEstado(file, 'reconciliado', at, 'antes-do-piso')
-      continue
-    }
+    // EN5.12c: mtime não é prova. Arquivo parado desde antes do piso também é relido; o piso é aplicado
+    // linha a linha (beforeFloor), pelo instante de cada registro.
     const unreadBytes = file.until - file.next
     const aguardando = file.next > 0 ? 'em-recuperacao' : 'pendente'
     if (unreadBytes === 0) {
@@ -1333,7 +1336,8 @@ function concluirRecuperacao(entry, segments, fileResults, cursors, scanId, at) 
     const file = segment.historical
     const lido = porArquivo.get(segment.pathFingerprint)
     const offset = lido?.offset ?? segment.start
-    file.invalidLines += lido?.invalidLines ?? 0
+    const limite = segment.partial ? Math.max(file.next, offset) : file.until
+    file.invalidLines += (lido?.invalidOffsets ?? []).filter((item) => item < limite).length
     file.lastScanId = scanId
     if (offset > segment.start) intervals.push({ pathFingerprint: segment.pathFingerprint, from: segment.start, to: offset })
     if (segment.partial) {
@@ -1350,11 +1354,12 @@ function concluirRecuperacao(entry, segments, fileResults, cursors, scanId, at) 
       handedOver += 1
     }
     file.next = file.until
-    mudarEstado(file, 'reconciliado', at, offset < file.until ? 'atividade-aberta-passou-a-cobertura-nova' : null)
+    if (file.invalidLines > 0) mudarEstado(file, 'reconciliado-com-ressalva', at, 'linhas-invalidas')
+    else mudarEstado(file, 'reconciliado', at, offset < file.until ? 'atividade-aberta-passou-a-cobertura-nova' : null)
   }
   if (entry && entry.status !== 'nao-se-aplica') {
     entry.status = situacaoDoHistorico(entry)
-    entry.reconciledAt = entry.status === 'reconciliada' ? entry.reconciledAt ?? at : null
+    entry.reconciledAt = entry.status !== 'nao-comprovada' ? entry.reconciledAt ?? at : null
   }
   return { intervals, handedOver }
 }
@@ -1446,14 +1451,20 @@ export function resumoDaCobertura(store) {
   const source = (Array.isArray(coverage.sources) ? coverage.sources : []).find((item) => item?.source === SOURCE) ?? null
   const entry = (Array.isArray(coverage.historical) ? coverage.historical : []).find((item) => item?.source === SOURCE) ?? null
   const files = Array.isArray(entry?.files) ? entry.files : []
-  const abertos = files.filter((file) => file?.state !== 'reconciliado')
+  const abertos = files.filter((file) => !ESTADOS_FINAIS_DO_HISTORICO.has(file?.state))
   const gaps = Array.isArray(coverage.openGaps) ? coverage.openGaps : []
   const status = entry ? situacaoDoHistorico(entry) : 'nao-se-aplica'
+  const proven = SITUACOES_COMPROVADAS.has(status)
+  const comLinhaInvalida = files.filter((file) => (file?.invalidLines ?? 0) > 0)
   return {
     source: SOURCE,
+    // EN5.12c: o fim coberto só aparece como comprovado quando o histórico está comprovado. Sem isso
+    // (pendente, com ressalva, ou v3 legado com fronteira anterior ao replay), ele sai como alegado.
     provenCoverage: {
-      coveredUntil: source?.coveredUntil ?? null,
-      lagMs: source?.lagMs ?? null,
+      proven,
+      coveredUntil: proven ? source?.coveredUntil ?? null : null,
+      lagMs: proven ? source?.lagMs ?? null : null,
+      claimedCoveredUntil: source?.coveredUntil ?? null,
       lastResult: source?.lastResult ?? null
     },
     newCoverage: {
@@ -1463,7 +1474,12 @@ export function resumoDaCobertura(store) {
     },
     historicalRecovery: {
       status,
-      proven: status !== 'nao-comprovada',
+      proven,
+      reservation: {
+        archivedFiles: files.filter((file) => file?.state === 'arquivado').length,
+        filesWithInvalidLines: comLinhaInvalida.length,
+        invalidLines: comLinhaInvalida.reduce((total, file) => total + file.invalidLines, 0)
+      },
       origin: entry?.origin ?? null,
       since: entry?.since ?? null,
       reconciledAt: entry?.reconciledAt ?? null,
@@ -1498,12 +1514,17 @@ export async function arquivarLacunaDaVarredura(casa, { key, motivo, now = new D
       archived = { kind: 'lacuna', ...gap, archivedAt, archiveReason }
     } else {
       for (const entry of coverage.historical) {
-        const file = entry.files.find((item) => item?.key === key)
+        const file = entry.files.find((item) => item?.key === key && item.state !== 'arquivado')
         if (!file) continue
-        entry.files = entry.files.filter((item) => item !== file)
-        entry.status = situacaoDoHistorico(entry)
-        entry.reconciledAt = entry.status === 'reconciliada' ? entry.reconciledAt ?? archivedAt : null
+        // EN5.12c: arquivar encerra a pendência com justificativa, não prova cobertura. O arquivo fica
+        // na lista, em estado final `arquivado`, e a situação vira reconciliada-com-ressalva.
         archived = { kind: 'historico', source: entry.source, ...file, archivedAt, archiveReason }
+        file.stateBeforeArchive = file.state
+        file.archivedAt = archivedAt
+        file.archiveReason = archiveReason
+        mudarEstado(file, 'arquivado', archivedAt, 'irrecuperavel')
+        entry.status = situacaoDoHistorico(entry)
+        entry.reconciledAt = entry.status !== 'nao-comprovada' ? entry.reconciledAt ?? archivedAt : null
         break
       }
     }

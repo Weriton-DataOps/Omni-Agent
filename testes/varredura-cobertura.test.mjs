@@ -541,7 +541,9 @@ test('[EN5.12b] enquanto o historico nao reconcilia o resultado nao e completo e
     const fechada = await varrer(home, { date: D1, projectsRoot: projects, now: local(D1, 11, 50) })
     assert.equal(fechada.result, 'no-new-work')
     const final = await lerEstadoVarredura(home)
-    assert.equal(final.coverageSummary.historicalRecovery.status, 'reconciliada')
+    // EN5.12c: arquivar encerra a pendência com justificativa, não prova cobertura.
+    assert.equal(final.coverageSummary.historicalRecovery.status, 'reconciliada-com-ressalva')
+    assert.equal(final.coverageSummary.historicalRecovery.proven, false)
     assert.equal(final.coverage.archivedGaps[0].kind, 'historico')
     assert.equal(final.coverage.archivedGaps[0].archiveReason, 'transcricao apagada pela limpeza do Claude Code')
     assert.equal(final.coverage.sources[0].coveredUntil, local(D1, 11, 50).toISOString())
@@ -745,6 +747,128 @@ test('[EN5.12b] atividade aberta na fronteira do offset herdado passa a cobertur
     assert.equal(primeira.scan.activitiesProcessed + segunda.scan.activitiesProcessed, 1)
     assert.equal(segunda.result, 'completed')
     assert.equal(await memoriasCom(home, 'exemplo concreto'), 1)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+// ---------------------------------------------------------------------------------------------
+// EN5.12c: comprovado só quando tudo foi relido de fato. Arquivar (fonte extinta) e linha ilegível
+// encerram a pendência com ressalva, em estado final estável que não reprocessa; mtime não prova
+// nada; a fronteira antiga de um v3 legado não aparece como comprovada antes do replay.
+
+test('[EN5.12c] arquivar a unica fonte ausente encerra com ressalva, nao prova, e o estado e estavel', async () => {
+  const { root, home, projects } = await casaTemporaria('historico-arquivado')
+  try {
+    const fantasma = impressao(join(projects, 'sumiu.jsonl'))
+    await gravarV2(home, v2Com({
+      cursores: [{ pathFingerprint: fantasma, offset: 900, size: 900, date: D }],
+      processadas: [],
+      varreduras: [{ date: D, completedAt: local(D, 8).toISOString() }]
+    }))
+    const antes = await varrer(home, { date: D, projectsRoot: projects, now: local(D, 12) })
+    assert.equal(antes.result, 'partial', antes.erro)
+    const chave = (await lerEstadoVarredura(home)).coverage.historical[0].files[0].key
+    assert.equal((await arquivarLacunaDaVarredura(home, { key: chave, motivo: 'transcricao apagada', now: local(D, 12, 5) })).result, 'archived')
+
+    const depois = await varrer(home, { date: D, projectsRoot: projects, now: local(D, 12, 10) })
+    assert.equal(depois.result, 'no-new-work', 'a ressalva virou pendencia eterna')
+    assert.equal(depois.scan.coverage.historical.status, 'reconciliada-com-ressalva', 'arquivar foi tratado como prova de cobertura')
+    const estado = await lerEstadoVarredura(home)
+    const resumo = estado.coverageSummary
+    assert.equal(resumo.historicalRecovery.status, 'reconciliada-com-ressalva')
+    assert.equal(resumo.historicalRecovery.proven, false)
+    assert.equal(resumo.historicalRecovery.reservation?.archivedFiles, 1)
+    assert.equal(resumo.provenCoverage.proven, false)
+    assert.equal(resumo.provenCoverage.coveredUntil, null, 'fim coberto apresentado como comprovado com fonte arquivada')
+    assert.equal(resumo.provenCoverage.claimedCoveredUntil, local(D, 12, 10).toISOString())
+    const arquivado = estado.coverage.historical[0].files[0]
+    assert.deepEqual([arquivado.state, arquivado.archiveReason, arquivado.stateSince], ['arquivado', 'transcricao apagada', local(D, 12, 5).toISOString()])
+
+    // Estável: não volta a pendente, não relê, não muda a data.
+    const outra = await varrer(home, { date: D, projectsRoot: projects, now: local(D, 12, 20) })
+    assert.equal(outra.result, 'no-new-work')
+    assert.equal(outra.scan.coverage.historical.files, 0)
+    assert.deepEqual(outra.scan.coverage.historical.deferred, [])
+    const ainda = (await lerEstadoVarredura(home)).coverage.historical[0].files[0]
+    assert.deepEqual([ainda.state, ainda.stateSince], ['arquivado', local(D, 12, 5).toISOString()])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('[EN5.12c] linha invalida no historico reconcilia com ressalva, nao como comprovada; mtime nao prova', async () => {
+  const { root, home, projects } = await casaTemporaria('historico-linha-invalida')
+  const path = join(projects, 'invalida.jsonl')
+  const s = 'sessao-invalida'
+  try {
+    await writeFile(path, linhas([
+      ativacao(s, local(D, 8)),
+      '{"isto nao e json',
+      pedido(s, 'p1', local(D, 9), 'Prefiro codigo comentado em portugues.'),
+      resposta(s, 'r1', local(D, 9, 1))
+    ]), 'utf8')
+    const tamanho = (await stat(path)).size
+    // mtime anterior ao piso: não pode servir de prova para dar o arquivo por reconciliado sem reler.
+    await utimes(path, local('2026-09-01', 8), local('2026-09-01', 8))
+    await gravarV2(home, v2Com({
+      cursores: [{ pathFingerprint: impressao(path), offset: tamanho, size: tamanho, date: D1 }],
+      processadas: [],
+      ativadas: [sha(s)],
+      varreduras: [{ date: D, completedAt: local(D, 8, 30).toISOString() }]
+    }))
+    const primeira = await varrer(home, { date: D, projectsRoot: projects, now: local(D, 12) })
+    assert.equal(primeira.scan?.coverage?.historical?.activitiesProcessed, 1, 'o arquivo foi dado por reconciliado pelo mtime, sem reler')
+    assert.equal(await memoriasCom(home, 'comentado em portugues'), 1)
+    assert.equal(primeira.scan.coverage.historical.status, 'reconciliada-com-ressalva', 'linha ilegivel reconciliou como comprovada')
+    assert.equal(primeira.result, 'completed')
+    const estado = await lerEstadoVarredura(home)
+    const arquivo = estado.coverage.historical[0].files[0]
+    assert.deepEqual([arquivo.state, arquivo.invalidLines, arquivo.detail], ['reconciliado-com-ressalva', 1, 'linhas-invalidas'])
+    assert.equal(estado.coverageSummary.historicalRecovery.proven, false)
+    assert.deepEqual(estado.coverageSummary.historicalRecovery.reservation, { archivedFiles: 0, filesWithInvalidLines: 1, invalidLines: 1 })
+    assert.equal(estado.coverageSummary.provenCoverage.coveredUntil, null)
+
+    // Ressalva é estado final: não relê nem conta de novo.
+    const segunda = await varrer(home, { date: D, projectsRoot: projects, now: local(D, 12, 10) })
+    assert.equal(segunda.result, 'no-new-work')
+    assert.equal(segunda.scan.coverage.historical.files, 0)
+    assert.equal((await lerEstadoVarredura(home)).coverage.historical[0].files[0].invalidLines, 1)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('[EN5.12c] v3 legado com coveredUntil: o resumo nao mostra a fronteira antiga como comprovada antes do replay', async () => {
+  const { root, home, projects } = await casaTemporaria('historico-legado-coberto')
+  try {
+    await janelaPerdidaDaV2(projects, home)
+    const v2 = JSON.parse(await readFile(caminhoDaVarredura(home), 'utf8'))
+    const fronteiraAntiga = local(D1, 10).toISOString()
+    await writeFile(caminhoDaVarredura(home), JSON.stringify({
+      ...v2,
+      schemaVersion: 3,
+      fileCursors: v2.fileCursors.map(({ pathFingerprint, offset, size }) => ({ pathFingerprint, offset, size })),
+      coverage: {
+        method: 'interval-v1',
+        floor: local(D, 0).toISOString(),
+        migratedFrom: { schemaVersion: 2, at: local(D1, 10, 5).toISOString() },
+        sources: [{ source: 'claude-code-jsonl', coveredUntil: fronteiraAntiga, lagMs: 0, lastResult: 'completed', lastScanId: 'daily-scan-legado', unavailableSince: null, unavailableReason: null }],
+        openGaps: []
+      }
+    }), 'utf8')
+    const lido = (await lerEstadoVarredura(home)).coverageSummary
+    assert.equal(lido.historicalRecovery.status, 'nao-comprovada')
+    assert.equal(lido.provenCoverage.coveredUntil, null, 'a fronteira antiga apareceu como comprovada antes do replay')
+    assert.equal(lido.provenCoverage.claimedCoveredUntil, fronteiraAntiga)
+    assert.equal(lido.provenCoverage.proven, false)
+
+    const replay = await varrer(home, { date: D1, projectsRoot: projects, now: local(D1, 10, 30) })
+    assert.equal(replay.result, 'completed', replay.erro)
+    const depois = (await lerEstadoVarredura(home)).coverageSummary
+    assert.equal(depois.historicalRecovery.status, 'reconciliada')
+    assert.equal(depois.provenCoverage.proven, true)
+    assert.equal(depois.provenCoverage.coveredUntil, local(D1, 10, 30).toISOString())
   } finally {
     await rm(root, { recursive: true, force: true })
   }
