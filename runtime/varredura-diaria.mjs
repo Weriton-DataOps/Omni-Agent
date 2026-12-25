@@ -13,11 +13,17 @@ import { analisarExperiencias } from './pipeline-memoria.mjs'
 import { materializarMelhoriaComBaselineConfigurada } from './automacao-melhorias.mjs'
 import { fingerprintObjetivo } from './passe.mjs'
 import { auditarDesktop } from './auditoria-desktop.mjs'
-import { registrarDegradacao } from './casa/banco.mjs'
+import { motivoDaMigracaoRecusada, registrarDegradacao } from './casa/banco.mjs'
 import { reconciliarDocumentosMd } from './documentos-md.mjs'
 import { reconciliarEstados } from './estados.mjs'
 
-export const DAILY_SCAN_SCHEMA_VERSION = 2
+// EN5.12 · RF.2 (AC37; V36): v3 cobre por intervalo. O cursor é por arquivo e por offset, sem data;
+// o que fica de fora vira lacuna registrada e o resultado diz completo, parcial, sem trabalho novo ou
+// indisponível. Completo nunca convive com lacuna.
+export const DAILY_SCAN_SCHEMA_VERSION = 3
+export const COVERAGE_METHOD = 'interval-v1'
+export const RESULTADOS_DA_COBERTURA = Object.freeze(['completed', 'partial', 'no-new-work', 'unavailable'])
+const SOURCE = 'claude-code-jsonl'
 const CONTRACT_PATH = new URL('../contratos/aprendizado/varredura-diaria.json', import.meta.url)
 
 function agora(value) {
@@ -43,6 +49,15 @@ function validarData(value) {
   return value
 }
 
+// Fronteiras do dia na hora local da máquina (a mesma de dataLocal).
+function inicioDoDiaLocal(date) {
+  return new Date(`${date}T00:00:00`)
+}
+
+function fimDoDiaLocal(date) {
+  return new Date(`${date}T23:59:59.999`)
+}
+
 function textoSeguro(value, maximum = 1000) {
   const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
   if (!text || pareceConterSegredo(text)) return null
@@ -56,6 +71,13 @@ async function contrato() {
     value.contract !== 'omni-daily-activity-scan-v1' ||
     !Number.isInteger(value.automaticIntervalMinutes) ||
     !Number.isInteger(value.maximumFilesPerScan) ||
+    !Number.isInteger(value.maximumBytesPerScan) ||
+    !Number.isInteger(value.settleMinutes) ||
+    value.coverage?.method !== COVERAGE_METHOD ||
+    value.coverage.storeSchemaVersion !== DAILY_SCAN_SCHEMA_VERSION ||
+    value.coverage.completedNeverWithGaps !== true ||
+    JSON.stringify(value.coverage.results) !== JSON.stringify(RESULTADOS_DA_COBERTURA) ||
+    !Array.isArray(value.coverage.gapReasons) ||
     value.requestedWorkflow?.publishOnlyPortableArtifacts !== true ||
     value.requestedWorkflow?.requireGreenGatesBeforeCommit !== true ||
     value.requestedWorkflow?.requireOriginMainConfirmation !== true ||
@@ -83,6 +105,13 @@ export function caminhoDaCoberturaAoVivo(casa) {
   return join(casa, 'learning', 'live-coverage.json')
 }
 
+// Registro de cobertura do store v3. `floor` é o piso declarado do escopo (antes dele nada vira
+// atividade, e isso é contado em cada varredura); `sources` guarda, por fonte, até onde está coberto,
+// o atraso e desde quando está fora; `openGaps` são as lacunas da última varredura, retomadas na próxima.
+function coberturaDoIntervaloVazia() {
+  return { method: COVERAGE_METHOD, floor: null, migratedFrom: null, sources: [], openGaps: [] }
+}
+
 function vazio(at = agora()) {
   return {
     schemaVersion: DAILY_SCAN_SCHEMA_VERSION,
@@ -92,6 +121,7 @@ function vazio(at = agora()) {
     fileCursors: [],
     capturedLiveEvidence: [],
     processedEvidence: [],
+    coverage: coberturaDoIntervaloVazia(),
     scans: []
   }
 }
@@ -99,9 +129,79 @@ function vazio(at = agora()) {
 function migrarV1(store) {
   return {
     ...structuredClone(store),
-    schemaVersion: DAILY_SCAN_SCHEMA_VERSION,
+    schemaVersion: 2,
     activatedSessionFingerprints: [],
     fileCursors: []
+  }
+}
+
+function inicioValido(date) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date ?? '')) return null
+  const inicio = inicioDoDiaLocal(date)
+  return Number.isFinite(inicio.getTime()) && dataLocal(inicio) === date ? inicio : null
+}
+
+// Piso do v2 migrado: o primeiro dia que a v2 varreu. Sem varredura gravada mas com cursores, o dia
+// em que o estado nasceu. Sem nada, fica para a primeira varredura v3 definir.
+function pisoDoV2(store) {
+  const inicios = (Array.isArray(store.scans) ? store.scans : [])
+    .map((scan) => inicioValido(scan?.date))
+    .filter(Boolean)
+    .sort((a, b) => a - b)
+  if (inicios.length) return inicios[0].toISOString()
+  const criado = Date.parse(store.store?.createdAt)
+  if (Array.isArray(store.fileCursors) && store.fileCursors.length && Number.isFinite(criado)) {
+    return inicioDoDiaLocal(dataLocal(new Date(criado))).toISOString()
+  }
+  return null
+}
+
+// v2 → v3: o cursor perde a data e fica só o offset por arquivo (o que a v2 leu continua lido); as
+// varreduras gravadas ficam como estão, para quem mede a janela perdida da v2.
+function migrarV2(store, at) {
+  const { fileCursors, ...resto } = structuredClone(store)
+  return {
+    ...resto,
+    schemaVersion: DAILY_SCAN_SCHEMA_VERSION,
+    fileCursors: (Array.isArray(fileCursors) ? fileCursors : []).map((item) => ({
+      pathFingerprint: item?.pathFingerprint,
+      offset: item?.offset,
+      size: item?.size
+    })),
+    coverage: { ...coberturaDoIntervaloVazia(), floor: pisoDoV2(store), migratedFrom: { schemaVersion: 2, at } }
+  }
+}
+
+function cursorValido(item) {
+  return /^[a-f0-9]{64}$/.test(item?.pathFingerprint ?? '') &&
+    Number.isInteger(item?.offset) && item.offset >= 0 &&
+    Number.isInteger(item?.size) && item.size >= 0
+}
+
+// Cursor fora do formato não derruba a varredura: sai da lista e o arquivo volta ao último intervalo
+// gravado (resolverCursor). Devolve quantos saíram.
+function descartarCursoresInvalidos(store) {
+  if (!Array.isArray(store.fileCursors)) return 0
+  const validos = store.fileCursors.filter(cursorValido)
+  const descartados = store.fileCursors.length - validos.length
+  store.fileCursors = validos
+  return descartados
+}
+
+// Leitura de um estado mais novo que este código (POLITICA.estadoMaisNovoQueOCodigo:
+// ler-degradado-sem-gravar): só as listas que os leitores usam, nunca gravada.
+function leituraDegradada(raw) {
+  const lista = (value) => (Array.isArray(value) ? value : [])
+  return {
+    schemaVersion: raw?.schemaVersion ?? null,
+    store: raw?.store ?? null,
+    lastAutomaticCheckAt: raw?.lastAutomaticCheckAt ?? null,
+    activatedSessionFingerprints: lista(raw?.activatedSessionFingerprints),
+    fileCursors: lista(raw?.fileCursors),
+    capturedLiveEvidence: lista(raw?.capturedLiveEvidence),
+    processedEvidence: lista(raw?.processedEvidence),
+    coverage: raw?.coverage ?? null,
+    scans: lista(raw?.scans)
   }
 }
 
@@ -124,18 +224,17 @@ function validarStore(store, path) {
     !Array.isArray(store.activatedSessionFingerprints) ||
     !store.activatedSessionFingerprints.every((item) => /^[a-f0-9]{64}$/.test(item)) ||
     !Array.isArray(store.fileCursors) ||
-    !store.fileCursors.every((item) =>
-      /^[a-f0-9]{64}$/.test(item?.pathFingerprint ?? '') &&
-      Number.isInteger(item?.offset) && item.offset >= 0 &&
-      Number.isInteger(item?.size) && item.size >= 0 &&
-      typeof item?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.date)
-    ) ||
+    !store.fileCursors.every(cursorValido) ||
     !Array.isArray(store.capturedLiveEvidence) ||
     !store.capturedLiveEvidence.every((item) => /^[a-f0-9]{64}$/.test(item)) ||
     !Array.isArray(store.processedEvidence) ||
     !store.processedEvidence.every((item) => /^[a-f0-9]{64}$/.test(item)) ||
+    store.coverage?.method !== COVERAGE_METHOD ||
+    !(store.coverage.floor === null || Number.isFinite(Date.parse(store.coverage.floor))) ||
+    !Array.isArray(store.coverage.sources) ||
+    !Array.isArray(store.coverage.openGaps) ||
     !Array.isArray(store.scans)
-  ) throw new Error(`Estado da varredura diaria fora do contrato v1: ${path}`)
+  ) throw new Error(`Estado da varredura diaria fora do contrato v${DAILY_SCAN_SCHEMA_VERSION}: ${path}`)
 }
 
 async function travar(casa) {
@@ -159,23 +258,43 @@ async function travar(casa) {
   throw new Error('A varredura diaria ja esta em execucao.')
 }
 
+// Devolve { store, discardedCursors, degraded }. `degraded` não nulo quer dizer leitura explícita e
+// só de leitura: quem chama não grava. Dois casos: estado mais novo que o código (lê sem gravar, em
+// vez de lançar) e migração recusada (raiz carregada divergente da instalada, EN1.7): o v1/v2 da
+// raiz instalada fica intacto, sem backup nem conversão no disco.
 async function carregar(casa) {
   const path = caminhoDaVarredura(casa)
+  let raw
   try {
-    const raw = await readFile(path, 'utf8')
-    let store = JSON.parse(raw)
-    if (store.schemaVersion > DAILY_SCAN_SCHEMA_VERSION) {
-      throw new Error(`Varredura diaria v${store.schemaVersion} e mais nova que este plugin.`)
-    }
-    if (store.schemaVersion === 1) {
-      await backupAntesDaMigracao(path, raw, 1)
-      store = migrarV1(store)
-    }
-    validarStore(store, path)
-    return store
+    raw = await readFile(path, 'utf8')
   } catch (error) {
-    if (error?.code === 'ENOENT') return vazio()
+    if (error?.code === 'ENOENT') return { store: vazio(), discardedCursors: 0, degraded: null }
     throw error
+  }
+  let store = JSON.parse(raw)
+  const noDisco = store?.schemaVersion
+  if (noDisco > DAILY_SCAN_SCHEMA_VERSION) {
+    return {
+      store: leituraDegradada(store),
+      discardedCursors: 0,
+      degraded: { reason: 'estado-mais-novo-que-o-codigo', readOnly: true, schemaVersion: noDisco }
+    }
+  }
+  const recusa = noDisco < DAILY_SCAN_SCHEMA_VERSION ? motivoDaMigracaoRecusada() : null
+  if (store.schemaVersion === 1) {
+    if (!recusa) await backupAntesDaMigracao(path, raw, 1)
+    store = migrarV1(store)
+  }
+  if (store.schemaVersion === 2) {
+    if (!recusa && noDisco === 2) await backupAntesDaMigracao(path, raw, 2)
+    store = migrarV2(store, agora())
+  }
+  const discardedCursors = descartarCursoresInvalidos(store)
+  validarStore(store, path)
+  return {
+    store,
+    discardedCursors,
+    degraded: recusa ? { reason: 'migracao-recusada', readOnly: true, schemaVersion: noDisco, motivo: recusa } : null
   }
 }
 
@@ -316,7 +435,8 @@ async function lerCoberturaAoVivo(casa) {
 export async function lerEstadoVarredura(casa) {
   const release = await travar(casa)
   try {
-    const store = await carregar(casa)
+    const { store, degraded } = await carregar(casa)
+    if (degraded) return { ...store, degraded }
     await salvar(casa, store)
     return store
   } finally {
@@ -344,24 +464,85 @@ export async function registrarCoberturaAoVivo(casa, { sessionId, prompt, toolUs
   }
 }
 
-function cursorInicial(file, cursors, targetDate) {
-  const pathFingerprint = hash(file.path.toLowerCase())
-  const previous = cursors.find((item) => item.pathFingerprint === pathFingerprint)
-  const reusable = previous && previous.date <= targetDate && file.size >= previous.offset
-  return {
-    pathFingerprint,
-    start: reusable ? previous.offset : 0
+// O cursor só pode estar no começo do arquivo, logo depois de um fim de linha ou no tamanho que o
+// arquivo tinha quando foi gravado (última linha sem quebra, já lida).
+async function emFronteira(path, offset, recordedSize = -1) {
+  if (offset === 0 || offset === recordedSize) return true
+  let handle
+  try {
+    handle = await open(path, 'r')
+    const byte = Buffer.alloc(1)
+    const { bytesRead } = await handle.read(byte, 0, 1, offset - 1)
+    return bytesRead === 1 && byte[0] === 0x0a
+  } catch {
+    return false
+  } finally {
+    await handle?.close().catch(() => undefined)
   }
 }
 
-async function listarJsonl(root, policy, cursors, targetDate) {
+// Último intervalo gravado de cada arquivo, nas varreduras guardadas (a mais recente vence).
+function ultimosIntervalos(scans) {
+  const intervalos = new Map()
+  for (const scan of Array.isArray(scans) ? scans : []) {
+    for (const item of Array.isArray(scan?.coverage?.intervals) ? scan.coverage.intervals : []) {
+      if (/^[a-f0-9]{64}$/.test(item?.pathFingerprint ?? '') && Number.isInteger(item?.from) && item.from >= 0) {
+        intervalos.set(item.pathFingerprint, item)
+      }
+    }
+  }
+  return intervalos
+}
+
+// Cursor por arquivo, sem data. Arquivo menor que o cursor foi trocado: relê do começo. Cursor fora
+// da fronteira de linha (corrompido) ou ausente com intervalo gravado: volta ao começo do último
+// intervalo gravado e relê; a evidência processada impede duplicar.
+async function resolverCursor(file, cursors, intervalos) {
+  const pathFingerprint = hash(file.path.toLowerCase())
+  const previous = cursors.get(pathFingerprint)
+  if (previous) {
+    if (previous.offset > file.size) return { pathFingerprint, start: 0 }
+    if (await emFronteira(file.path, previous.offset, previous.size)) return { pathFingerprint, start: previous.offset }
+  }
+  const ultimo = intervalos.get(pathFingerprint)
+  if (!previous && !ultimo) return { pathFingerprint, start: 0 }
+  const start = ultimo && ultimo.from <= file.size && await emFronteira(file.path, ultimo.from) ? ultimo.from : 0
+  return {
+    pathFingerprint,
+    start,
+    recovered: { pathFingerprint, reason: previous ? 'fora-da-fronteira' : 'cursor-ausente', start }
+  }
+}
+
+function negado(error) {
+  return error?.code === 'EACCES' || error?.code === 'EPERM'
+}
+
+// Lista os .jsonl e decide quanto de cada um esta varredura lê. Nada fica de fora em silêncio:
+// arquivo além do limite de quantidade, bytes além do orçamento e pasta sem acesso viram lacuna com
+// motivo. Raiz ausente ou sem acesso: a fonte está indisponível.
+async function listarJsonl(root, limits, cursors, intervalos) {
   const candidates = []
-  async function visit(directory) {
+  const gaps = []
+  let unavailable = null
+  async function visit(directory, isRoot = false) {
     let entries
     try {
       entries = await readdir(directory, { withFileTypes: true })
     } catch (error) {
-      if (error?.code === 'ENOENT' || error?.code === 'EACCES') return
+      if (isRoot && (error?.code === 'ENOENT' || error?.code === 'ENOTDIR')) {
+        unavailable = { reason: 'fonte-ausente' }
+        return
+      }
+      if (isRoot && negado(error)) {
+        unavailable = { reason: 'fonte-sem-acesso' }
+        return
+      }
+      if (error?.code === 'ENOENT') return
+      if (negado(error)) {
+        gaps.push({ reason: 'sem-acesso', pathFingerprint: hash(directory.toLowerCase()), unreadBytes: null })
+        return
+      }
       throw error
     }
     for (const entry of entries) {
@@ -371,28 +552,61 @@ async function listarJsonl(root, policy, cursors, targetDate) {
         continue
       }
       if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue
-      const info = await stat(path)
+      let info
+      try {
+        info = await stat(path)
+      } catch (error) {
+        if (error?.code === 'ENOENT') continue
+        if (negado(error)) {
+          gaps.push({ reason: 'sem-acesso', pathFingerprint: hash(path.toLowerCase()), unreadBytes: null })
+          continue
+        }
+        throw error
+      }
       candidates.push({ path, size: info.size, modifiedAt: info.mtime.toISOString() })
     }
   }
-  await visit(root)
+  await visit(root, true)
+  if (unavailable) return { files: [], totalBytes: 0, gaps: [], unavailable, recovered: [] }
   candidates.sort((left, right) => Date.parse(right.modifiedAt) - Date.parse(left.modifiedAt))
   const files = []
+  const recovered = []
   let totalBytes = 0
   for (const file of candidates) {
-    if (files.length >= policy.maximumFilesPerScan) break
-    const cursor = cursorInicial(file, cursors, targetDate)
+    const cursor = await resolverCursor(file, cursors, intervalos)
+    if (cursor.recovered) recovered.push(cursor.recovered)
     const unreadBytes = file.size - cursor.start
     if (unreadBytes === 0) continue
-    if (totalBytes + unreadBytes > policy.maximumBytesPerScan) continue
-    files.push({ ...file, ...cursor, unreadBytes })
-    totalBytes += unreadBytes
+    const base = { pathFingerprint: cursor.pathFingerprint }
+    if (files.length >= limits.maximumFilesPerScan) {
+      gaps.push({ reason: 'limite-de-arquivos', ...base, unreadBytes })
+      continue
+    }
+    const remaining = limits.maximumBytesPerScan - totalBytes
+    if (remaining <= 0) {
+      gaps.push({ reason: 'limite-de-bytes', ...base, unreadBytes })
+      continue
+    }
+    // Arquivo maior que o orçamento que resta é lido até ele (só linhas inteiras) e o resto é lacuna.
+    const allotted = Math.min(unreadBytes, remaining)
+    files.push({
+      ...file,
+      ...base,
+      start: cursor.start,
+      readEnd: cursor.start + allotted,
+      partial: allotted < unreadBytes,
+      unreadBytes
+    })
+    totalBytes += allotted
+    if (allotted < unreadBytes) gaps.push({ reason: 'limite-de-bytes', ...base, unreadBytes: unreadBytes - allotted })
   }
-  return { files, totalBytes }
+  return { files, totalBytes, gaps, unavailable: null, recovered }
 }
 
-async function* linhasJsonl(path, start = 0) {
-  const stream = createReadStream(path, { start })
+// Linhas de [start, end). A última linha sem quebra sai com terminated: false.
+async function* linhasJsonl(path, start = 0, end = undefined) {
+  if (end !== undefined && end <= start) return
+  const stream = createReadStream(path, end === undefined ? { start } : { start, end: end - 1 })
   let pending = Buffer.alloc(0)
   let pendingStart = start
   let nextOffset = start
@@ -409,7 +623,8 @@ async function* linhasJsonl(path, start = 0) {
       yield {
         text: line.toString('utf8'),
         startOffset: pendingStart + lineStart,
-        endOffset: pendingStart + index + 1
+        endOffset: pendingStart + index + 1,
+        terminated: true
       }
       lineStart = index + 1
     }
@@ -417,7 +632,7 @@ async function* linhasJsonl(path, start = 0) {
     pendingStart += lineStart
   }
   if (pending.length) {
-    yield { text: pending.toString('utf8'), startOffset: pendingStart, endOffset: nextOffset }
+    yield { text: pending.toString('utf8'), startOffset: pendingStart, endOffset: nextOffset, terminated: false }
   }
 }
 
@@ -534,43 +749,84 @@ function aplicarLinha(activity, record) {
   }
 }
 
-async function extrairAtividades(files, targetDate, settleMinutes, now, initialActivated = []) {
+function instanteDaLinha(record) {
+  const value = record?.timestamp
+  const parsed = typeof value === 'string' ? Date.parse(value) : Number.NaN
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+function chaveDoIntervalo(pathFingerprint, from, to) {
+  return hash(`${SOURCE}|${pathFingerprint}|${from}|${to}|${COVERAGE_METHOD}`)
+}
+
+// Lê cada arquivo do cursor em diante, qualquer que seja a data da linha. Para na primeira linha
+// depois do corte (o cursor fica antes dela, para a varredura do dia dela). Linha anterior ao piso do
+// escopo não vira atividade e é contada. Atividade aberta no fim do que foi lido recua o cursor até o
+// pedido; linha inválida já terminada vira lacuna e segura o cursor nela.
+async function extrairAtividades(files, { cutMs, floorMs, settleMinutes, now, initialActivated = [] }) {
   const activities = []
   const activatedSessions = new Set(initialActivated)
   const cursorUpdates = []
+  const intervals = []
+  const gaps = []
+  const pending = []
   let parsedLines = 0
   let invalidLines = 0
+  let beforeFloor = 0
   const settledBefore = now.getTime() - settleMinutes * 60_000
   for (const file of files) {
     const current = new Map()
     let lineNumber = 0
     let invalidOffset = null
-    for await (const line of linhasJsonl(file.path, file.start)) {
+    let corruptOffset = null
+    let stopOffset = null
+    let stopKey = null
+    let stopIsPrompt = false
+    let lastInstant = null
+    for await (const line of linhasJsonl(file.path, file.start, file.readEnd)) {
       lineNumber += 1
+      // Leitura cortada pelo orçamento: a linha pela metade fica para a próxima varredura.
+      if (file.partial && !line.terminated) {
+        stopOffset = line.startOffset
+        break
+      }
       if (!line.text.trim()) continue
       let record
       try {
         record = JSON.parse(line.text)
-        parsedLines += 1
       } catch {
         invalidLines += 1
         invalidOffset = invalidOffset === null ? line.startOffset : Math.min(invalidOffset, line.startOffset)
+        if (line.terminated && corruptOffset === null) corruptOffset = line.startOffset
         continue
       }
-      const timestamp = timestampDaLinha(record, file.modifiedAt)
+      const own = instanteDaLinha(record)
+      const instant = own ?? lastInstant
       const sessionId = String(record.sessionId ?? record.session_id ?? hash(file.path))
       const activityKey = `${file.path}:${sessionId}`
       const userTexts = conteudos(record.message).filter(
         (content) => record.message?.role === 'user' && content.type === 'text' && typeof content.text === 'string'
       )
+      if (instant !== null && instant > cutMs) {
+        stopOffset = line.startOffset
+        stopKey = activityKey
+        stopIsPrompt = userTexts.some((content) => !ativaOmni(content.text))
+        break
+      }
+      parsedLines += 1
+      if (own !== null) lastInstant = own
+      const inScope = floorMs === null || instant === null || instant >= floorMs
       for (const content of userTexts) {
         if (ativaOmni(content.text)) {
           if (!registroEhSubagente(record, file.path)) activatedSessions.add(hash(sessionId))
           continue
         }
-        if (dataLocal(timestamp) !== targetDate) continue
         const activity = novaAtividade(record, content, file.path, lineNumber, line.startOffset)
         if (!activity) continue
+        if (!inScope) {
+          beforeFloor += 1
+          continue
+        }
         const previous = current.get(activityKey)
         if (previous) {
           previous.complete = previous.finalAnswerLength > 0
@@ -578,30 +834,56 @@ async function extrairAtividades(files, targetDate, settleMinutes, now, initialA
         }
         current.set(activityKey, activity)
       }
-      if (dataLocal(timestamp) !== targetDate) continue
+      if (!inScope) continue
       aplicarLinha(current.get(activityKey), record)
     }
-    let safeOffset = file.size
-    for (const activity of current.values()) {
-      activity.complete = activity.finalAnswerLength > 0 && Date.parse(activity.updatedAt) <= settledBefore
+    let safeOffset = stopOffset ?? file.readEnd
+    for (const [key, activity] of current) {
+      if (file.partial) activity.complete = false
+      else if (stopOffset !== null && key === stopKey) {
+        // A linha depois do corte é um pedido novo: esta atividade terminou antes do corte.
+        // É continuação (ferramenta, resposta): a atividade ainda não acabou.
+        activity.complete = stopIsPrompt && activity.finalAnswerLength > 0
+      } else {
+        activity.complete = activity.finalAnswerLength > 0 && Date.parse(activity.updatedAt) <= settledBefore
+      }
       if (activity.complete) activities.push(activity)
-      else safeOffset = Math.min(safeOffset, activity.startOffset)
+      else {
+        safeOffset = Math.min(safeOffset, activity.startOffset)
+        pending.push(activity)
+      }
     }
     if (invalidOffset !== null) safeOffset = Math.min(safeOffset, invalidOffset)
-    cursorUpdates.push({
-      pathFingerprint: file.pathFingerprint,
-      offset: safeOffset,
-      size: file.size,
-      date: targetDate
-    })
+    if (corruptOffset !== null) {
+      gaps.push({ reason: 'linha-invalida', pathFingerprint: file.pathFingerprint, unreadBytes: file.size - corruptOffset })
+    }
+    cursorUpdates.push({ pathFingerprint: file.pathFingerprint, offset: safeOffset, size: file.size })
+    if (safeOffset > file.start) {
+      intervals.push({
+        key: chaveDoIntervalo(file.pathFingerprint, file.start, safeOffset),
+        pathFingerprint: file.pathFingerprint,
+        from: file.start,
+        to: safeOffset
+      })
+    }
   }
+  const activated = activities.filter((activity) => activatedSessions.has(hash(activity.sessionId)))
+  // O cursor recua por toda atividade aberta; o fim coberto recua junto, ativada ou não.
   return {
-    activities: activities.filter((activity) => activatedSessions.has(hash(activity.sessionId))),
+    activities: activated,
     parsedLines,
     invalidLines,
     activatedSessions: activatedSessions.size,
     activatedSessionFingerprints: [...activatedSessions],
-    cursorUpdates
+    cursorUpdates,
+    intervals,
+    gaps,
+    pendingActivities: pending.length,
+    pendingSince: pending.reduce(
+      (oldest, activity) => Math.min(oldest, Date.parse(activity.startedAt)),
+      Number.POSITIVE_INFINITY
+    ),
+    beforeFloor
   }
 }
 
@@ -820,19 +1102,84 @@ async function processarAtividade(casa, activity, cobertura) {
   return results
 }
 
+// Quem chama só pode baixar os limites do contrato, nunca subir (diagnóstico e testes).
+function limitesEfetivos(policy, limits = {}) {
+  const menor = (doContrato, pedido) => (Number.isInteger(pedido) && pedido > 0 ? Math.min(doContrato, pedido) : doContrato)
+  return {
+    maximumFilesPerScan: menor(policy.maximumFilesPerScan, limits?.maximumFilesPerScan),
+    maximumBytesPerScan: menor(policy.maximumBytesPerScan, limits?.maximumBytesPerScan)
+  }
+}
+
+function resultadoDaCobertura(listed, gaps) {
+  if (listed.unavailable) return 'unavailable'
+  if (gaps.length) return 'partial'
+  if (listed.totalBytes === 0) return 'no-new-work'
+  return 'completed'
+}
+
+function atividadesPorDia(activities) {
+  const porDia = {}
+  for (const activity of activities) {
+    const day = dataLocal(activity.startedAt)
+    porDia[day] = (porDia[day] ?? 0) + 1
+  }
+  return Object.fromEntries(Object.entries(porDia).sort(([a], [b]) => a.localeCompare(b)))
+}
+
+// Atualiza, por fonte, o fim coberto (só avança com resultado sem lacuna), o atraso, a
+// indisponibilidade (desde a primeira falta) e as lacunas abertas (cada uma com a primeira vez vista).
+function registrarCobertura(store, { result, scanId, coveredUntilRun, listed, gaps, now }) {
+  const at = now.toISOString()
+  let source = store.coverage.sources.find((item) => item?.source === SOURCE)
+  if (!source) {
+    source = { source: SOURCE, coveredUntil: null, lagMs: null, lastResult: null, lastScanId: null, unavailableSince: null, unavailableReason: null }
+    store.coverage.sources.push(source)
+  }
+  if (result === 'unavailable') {
+    source.unavailableSince ??= at
+    source.unavailableReason = listed.unavailable.reason
+  } else {
+    source.unavailableSince = null
+    source.unavailableReason = null
+  }
+  if (coveredUntilRun !== null) {
+    const anterior = Date.parse(source.coveredUntil ?? '')
+    source.coveredUntil = new Date(Number.isFinite(anterior) ? Math.max(anterior, coveredUntilRun) : coveredUntilRun).toISOString()
+  }
+  source.lastResult = result
+  source.lastScanId = scanId
+  source.lagMs = source.coveredUntil ? Math.max(0, now.getTime() - Date.parse(source.coveredUntil)) : null
+  const conhecidas = new Map(store.coverage.openGaps.map((gap) => [gap?.key, gap]))
+  const abertas = result === 'unavailable'
+    ? [{ reason: listed.unavailable.reason, pathFingerprint: null, unreadBytes: null }]
+    : gaps
+  store.coverage.openGaps = abertas.map((gap) => {
+    const key = hash(`${SOURCE}|${gap.reason}|${gap.pathFingerprint ?? ''}`)
+    return { key, source: SOURCE, ...gap, firstSeenAt: conhecidas.get(key)?.firstSeenAt ?? at, lastSeenAt: at }
+  })
+  return source
+}
+
 export async function varrerAtividadesDoDia(casa, {
   date = dataLocal(),
   projectsRoot = join(homedir(), '.claude', 'projects'),
   force = false,
   automatic = false,
-  now = new Date()
+  now = new Date(),
+  limits = {}
 } = {}) {
   const targetDate = validarData(date)
   const root = resolve(projectsRoot)
   const policy = await contrato()
   const release = await travar(casa)
   try {
-    const store = await carregar(casa)
+    const { store, discardedCursors, degraded } = await carregar(casa)
+    // Leitura explícita e degradada: nada é varrido nem gravado (cursor e estado da raiz instalada
+    // ficam como estão). A próxima execução na raiz certa cobre desde o cursor.
+    if (degraded) {
+      return { result: 'unavailable', date: targetDate, reason: degraded.reason, storeSchemaVersion: degraded.schemaVersion }
+    }
     if (automatic && !force && store.lastAutomaticCheckAt) {
       const elapsed = now.getTime() - Date.parse(store.lastAutomaticCheckAt)
       if (elapsed < policy.automaticIntervalMinutes * 60_000) {
@@ -840,6 +1187,11 @@ export async function varrerAtividadesDoDia(casa, {
       }
     }
     if (automatic) store.lastAutomaticCheckAt = now.toISOString()
+    // Corte: o fim do dia pedido, nunca depois de agora. Piso: definido uma vez (primeiro dia varrido
+    // ou primeiro dia que a v2 varreu) e registrado em cada varredura.
+    const cutMs = Math.min(now.getTime(), fimDoDiaLocal(targetDate).getTime())
+    if (store.coverage.floor === null) store.coverage.floor = inicioDoDiaLocal(targetDate).toISOString()
+    const floorMs = Date.parse(store.coverage.floor)
     const before = await contadores(casa, now)
     const desktopAudit = await auditarDesktop(casa)
     const cycle = await lerCicloOperacional(casa)
@@ -847,14 +1199,15 @@ export async function varrerAtividadesDoDia(casa, {
       ...store.activatedSessionFingerprints,
       ...cycle.sessions.map((session) => session.sessionFingerprint)
     ])
-    const listed = await listarJsonl(root, policy, store.fileCursors, targetDate)
-    const extracted = await extrairAtividades(
-      listed.files,
-      targetDate,
-      policy.settleMinutes,
+    const cursors = new Map(store.fileCursors.map((item) => [item.pathFingerprint, item]))
+    const listed = await listarJsonl(root, limitesEfetivos(policy, limits), cursors, ultimosIntervalos(store.scans))
+    const extracted = await extrairAtividades(listed.files, {
+      cutMs,
+      floorMs,
+      settleMinutes: policy.settleMinutes,
       now,
-      activated
-    )
+      initialActivated: activated
+    })
     const processed = new Set(store.processedEvidence)
     const pendingByEvidence = new Map()
     for (const activity of extracted.activities) {
@@ -883,9 +1236,16 @@ export async function varrerAtividadesDoDia(casa, {
     }
     store.processedEvidence = [...processed].slice(-policy.maximumProcessedEvidence)
     store.activatedSessionFingerprints = extracted.activatedSessionFingerprints.slice(-policy.maximumProcessedEvidence)
-    const cursors = new Map(store.fileCursors.map((item) => [item.pathFingerprint, item]))
+    // O cursor avança no mesmo arquivo e na mesma escrita atômica do resultado (salvar abaixo).
     for (const cursor of extracted.cursorUpdates) cursors.set(cursor.pathFingerprint, cursor)
     store.fileCursors = [...cursors.values()].slice(-policy.maximumProcessedEvidence)
+    const gaps = [...listed.gaps, ...extracted.gaps]
+    const result = resultadoDaCobertura(listed, gaps)
+    const scanId = `daily-scan-${randomUUID()}`
+    const coveredUntilRun = result === 'completed' || result === 'no-new-work'
+      ? Math.min(cutMs, extracted.pendingSince)
+      : null
+    const source = registrarCobertura(store, { result, scanId, coveredUntilRun, listed, gaps, now })
     const after = await contadores(casa, now)
     const materializationByResult = {}
     for (const item of observationTotals.materializations) {
@@ -904,9 +1264,10 @@ export async function varrerAtividadesDoDia(casa, {
       }
     }
     const scan = {
-      id: `daily-scan-${randomUUID()}`,
+      id: scanId,
       date: targetDate,
-      source: 'claude-code-jsonl',
+      source: SOURCE,
+      result,
       files: listed.files.length,
       bytes: listed.totalBytes,
       parsedLines: extracted.parsedLines,
@@ -920,6 +1281,23 @@ export async function varrerAtividadesDoDia(casa, {
       before,
       after,
       changes: mudancas(before, after),
+      // V36: por execução e por fonte, o escopo (corte e piso), o intervalo lido de cada arquivo, as
+      // lacunas com motivo, a indisponibilidade, o fim coberto e o atraso. Sem texto bruto.
+      coverage: {
+        method: COVERAGE_METHOD,
+        cut: new Date(cutMs).toISOString(),
+        floor: store.coverage.floor,
+        coveredUntil: coveredUntilRun === null ? null : new Date(coveredUntilRun).toISOString(),
+        lagMs: source.lagMs,
+        intervals: extracted.intervals,
+        gaps,
+        unavailable: listed.unavailable,
+        recoveredCursors: listed.recovered,
+        discardedCursors,
+        pendingActivities: extracted.pendingActivities,
+        beforeFloor: extracted.beforeFloor,
+        activitiesByDay: atividadesPorDia(extracted.activities)
+      },
       rawConversationStored: false,
       completedAt: now.toISOString()
     }
@@ -940,7 +1318,7 @@ export async function varrerAtividadesDoDia(casa, {
     // a varredura importa os p2 que nenhum dono carregou e acompanha os dois espelhos. Sem
     // try/catch: reconciliarEstados degrada cada estado no próprio try e não rejeita.
     const estados = await reconciliarEstados(casa)
-    return { result: 'completed', scan, documentos, estados }
+    return { result, scan, documentos, estados }
   } finally {
     await release()
   }

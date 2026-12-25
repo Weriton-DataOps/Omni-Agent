@@ -41,6 +41,12 @@ export function comMigracaoRecusada(motivo, trabalho) {
   return recusaDeMigracao.run({ motivo }, trabalho)
 }
 
+// EN5.12: os estados JSON que migram (learning/daily-scan.json) também respeitam a recusa. Devolve o
+// motivo quando a operação corre dentro de comMigracaoRecusada; senão null.
+export function motivoDaMigracaoRecusada() {
+  return recusaDeMigracao.getStore()?.motivo ?? null
+}
+
 let moduloSqlite
 
 // Node 22 emite ExperimentalWarning ao carregar node:sqlite (como string + tipo, objeto de

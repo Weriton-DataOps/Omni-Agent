@@ -6,6 +6,7 @@ import test, { after } from 'node:test'
 
 import { compatibilidadeNaPropriaRaiz } from '../runtime/compatibilidade-raiz.mjs'
 import { tratarHookVarredura } from '../runtime/hook-varredura.mjs'
+import { varrerAtividadesDoDia } from '../runtime/varredura-diaria.mjs'
 import {
   caminhoDaTelemetriaAutocorrecao,
   caminhoDaTelemetriaAutocorrecaoV3,
@@ -224,6 +225,43 @@ test('falha de manutencao no Stop fica em telemetria e nunca prolonga a conversa
   assert.equal(result.telemetry, 'rejected')
   assert.equal(result.suppressOutput, true)
   assert.equal(result.hookSpecificOutput, undefined)
+})
+
+// EN5.12 [G4]: com a raiz carregada divergente da instalada, a migração é recusada; a varredura real
+// não converte o estado v2 que a raiz instalada ainda lê e diz "indisponível" na etapa.
+test('raiz divergente: a varredura real nao migra o estado v2 da raiz instalada e diz indisponivel', async () => {
+  const casa = mkdtempSync(join(tmpdir(), 'omni-hook-varredura-g4-'))
+  const projects = mkdtempSync(join(tmpdir(), 'omni-hook-varredura-g4-projetos-'))
+  try {
+    const caminho = join(casa, 'learning', 'daily-scan.json')
+    mkdirSync(dirname(caminho), { recursive: true })
+    const at = '2026-09-09T10:00:00.000Z'
+    const raw = `${JSON.stringify({
+      schemaVersion: 2,
+      store: { id: 'omni-local-daily-scan', createdAt: at, updatedAt: at },
+      lastAutomaticCheckAt: null,
+      activatedSessionFingerprints: [],
+      fileCursors: [],
+      capturedLiveEvidence: [],
+      processedEvidence: [],
+      scans: []
+    }, null, 2)}\n`
+    writeFileSync(caminho, raw)
+    const { carregado } = compatibilidadeNaPropriaRaiz()
+    const result = await tratarHookVarredura({ hook_event_name: 'Stop' }, {}, {
+      ...dependencies({ casa }),
+      compatibilidade: { carregado, atual: { versao: '0.0.1', sha: null }, identidade: null },
+      varrerAtividadesDoDia: (c, opcoes) => varrerAtividadesDoDia(c, { ...opcoes, projectsRoot: projects })
+    })
+    const etapa = result.stages.find((item) => item.stage === 'daily-scan')
+    assert.equal(etapa?.status, 'fulfilled')
+    assert.equal(etapa.coverage, 'unavailable', 'a etapa nao disse que a cobertura ficou indisponivel')
+    assert.equal(readFileSync(caminho, 'utf8'), raw)
+    assert.equal(existsSync(`${caminho}.v2.backup`), false)
+  } finally {
+    rmSync(casa, { recursive: true, force: true })
+    rmSync(projects, { recursive: true, force: true })
+  }
 })
 
 test('evento alheio nao resolve casa nem executa qualquer etapa', async () => {
