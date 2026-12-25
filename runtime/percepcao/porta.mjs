@@ -11,10 +11,10 @@
 // que o adaptador declarar; sem nenhum dos dois é declarado incerto e único, nunca sessão + hash do texto.
 // A semelhança de conteúdo fica na digital, à parte.
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { lerIdentidadeDaRaiz } from '../identidade-raiz.mjs'
 import { CONTRATO_ENVELOPE_V2, VERSAO_ENVELOPE_V2, validarEnvelopeV2 } from '../fundacao/envelope.mjs'
 import { detectarOrigem } from './origem.mjs'
 import { classificarEvento, idOpaco, maquinaDoContrato, normalizarClaudeCode } from './normalizar.mjs'
@@ -29,10 +29,10 @@ let identidadeDaRelease = null
 function release() {
   if (identidadeDaRelease) return identidadeDaRelease
   try {
-    const contrato = JSON.parse(readFileSync(join(RAIZ_DO_PLUGIN, 'contratos', 'atualizacao', 'integridade.json'), 'utf8'))
+    const { version, fingerprint } = lerIdentidadeDaRaiz(RAIZ_DO_PLUGIN)
     identidadeDaRelease = {
-      versao: String(contrato?.identity?.version ?? '0.0.0'),
-      raiz: /^[a-f0-9]{64}$/.test(contrato?.identity?.releaseFingerprint ?? '') ? contrato.identity.releaseFingerprint : RAIZ_DESCONHECIDA
+      versao: String(version ?? '0.0.0'),
+      raiz: /^[a-f0-9]{64}$/.test(fingerprint ?? '') ? fingerprint : RAIZ_DESCONHECIDA
     }
   } catch {
     identidadeDaRelease = { versao: '0.0.0', raiz: RAIZ_DESCONHECIDA }
