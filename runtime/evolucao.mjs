@@ -23,7 +23,33 @@ import {
   lerChaveIsolamento
 } from './ramo-isolado.mjs'
 import { registrarRecibo } from './recibos-evolucao.mjs'
-import { registrarArtefatoDaEntidade, registrarEntidadeDaCandidata } from './registro-entidades.mjs'
+import {
+  ESTADOS_DECISAO_DONO,
+  chaveDaCandidata,
+  decisaoDoDonoDaCandidata,
+  idDaEntidade,
+  registrarArtefatoDaEntidade,
+  registrarEntidadeDaCandidata
+} from './registro-entidades.mjs'
+
+/**
+ * EN5.10 (V8): portão único da decisão do dono para todo caminho que materializa artefato de melhoria
+ * (configurado, CLI, isolado e a manutenção com baseline). Lê o registro de entidades e o ledger (o veto
+ * que chegou só pelo pacote também segura). Devolve null quando nada segura; senão a recusa, que quem
+ * chama devolve antes do primeiro efeito. Sem conseguir ler a decisão, recusa (falha fechada). Cada
+ * caminho consulta de novo sob a trava, imediatamente antes de gravar, para o veto concorrente.
+ */
+export async function portaoDecisaoDoDono(casa, candidate) {
+  const candidateId = candidate?.id ?? null
+  let decisao
+  try {
+    decisao = await decisaoDoDonoDaCandidata(casa, candidate)
+  } catch {
+    return { result: 'owner-decision-unverified', candidateId }
+  }
+  if (!decisao) return null
+  return { result: 'owner-decision', candidateId, entityId: decisao.entityId, decision: decisao }
+}
 
 // Materializações que viram conhecimento ativo local (regra, procedimento, caso de eval) entram
 // no ledger recibo-com-veto. Personalidade fica de fora aqui: ela tem o próprio fluxo revisado.
@@ -258,6 +284,9 @@ export async function materializarMelhoriaOperacional(casa, id, repoRoot) {
   if (!candidate) throw new Error(`Melhoria operacional inexistente: ${id}`)
   if (candidate.status !== 'ready') return { result: 'not-ready', candidate }
   if (pareceConterSegredo(candidate.statement)) throw new Error('Melhoria contem material sensivel.')
+  // Antes do primeiro efeito (marcar implementação, travar, gravar): decisão do dono segura a candidata.
+  const bloqueio = await portaoDecisaoDoDono(casa, candidate)
+  if (bloqueio) return bloqueio
   const sourceTarget = SOURCE_CHANGE_DESTINATIONS[candidate.destination]
   if (sourceTarget) return marcarImplementacaoNecessaria(casa, id, candidate, sourceTarget)
   const destination = DESTINATIONS[candidate.destination]
@@ -275,6 +304,9 @@ export async function materializarMelhoriaOperacional(casa, id, repoRoot) {
     const existing = document[collection].find((item) =>
       item.id === candidate.id || mesmoArtefato(item, candidate)
     )
+    // Rechecagem sob a trava, imediatamente antes de gravar: o veto pode ter chegado durante a espera.
+    const vetoTardio = await portaoDecisaoDoDono(casa, candidate)
+    if (vetoTardio) return vetoTardio
     let materialized = existing
     if (!existing) {
       materialized = artefato(candidate, canonicalCaseIds)
@@ -321,6 +353,7 @@ export async function materializarMelhoriaOperacional(casa, id, repoRoot) {
           summary: `Incorporei localmente ${candidate.destination}: "${String(candidate.statement ?? '').slice(0, 180)}"`,
           reason: `Melhoria operacional ${id} materializada em ${portablePath} após evidência repetida.`,
           subjectId: id,
+          entityId: idDaEntidade(chaveDaCandidata(candidate)),
           revert: { strategy: 'contract-revert', ref: `${portablePath}#${id}` }
         })
       } catch {
@@ -375,6 +408,9 @@ export async function materializarMelhoriaIsolada(casa, id, { baseline, at, git 
   if (!candidate) throw new Error(`Melhoria operacional inexistente: ${id}`)
   if (candidate.status !== 'ready') return { result: 'not-ready', candidate }
   if (pareceConterSegredo(candidate.statement)) throw new Error('Melhoria contem material sensivel.')
+  // Antes do primeiro efeito (registro da entidade, trava, objeto, ref): o mesmo portão do dono.
+  const bloqueio = await portaoDecisaoDoDono(casa, candidate)
+  if (bloqueio) return bloqueio
   const sourceTarget = SOURCE_CHANGE_DESTINATIONS[candidate.destination]
   if (sourceTarget) return marcarImplementacaoNecessaria(casa, id, candidate, sourceTarget)
   const destination = DESTINATIONS[candidate.destination]
@@ -384,6 +420,10 @@ export async function materializarMelhoriaIsolada(casa, id, { baseline, at, git 
   }
   // V2: colisão de chave deixa a entidade ambígua e pendente; nada é fundido por texto.
   const entidade = await registrarEntidadeDaCandidata(casa, candidate, { at })
+  // EN5.10 (V8): entidade vetada ou rejeitada pelo dono não materializa de novo.
+  if (ESTADOS_DECISAO_DONO.includes(entidade.status)) {
+    return { result: 'owner-decision', candidateId: id, entityId: entidade.id, decision: entidade.status }
+  }
   if (entidade.status === 'ambiguous-pending') {
     return { result: 'ambiguous-entity', candidateId: id, entityId: entidade.id }
   }
@@ -404,6 +444,9 @@ export async function materializarMelhoriaIsolada(casa, id, { baseline, at, git 
       const canonicalCaseIds = candidate.destination === 'personality' || candidate.destination === 'eval'
         ? casosCanonicosDoCommit(root, baseline.commitSha, git)
         : new Set()
+      // Rechecagem sob a trava, imediatamente antes do objeto e da ref: o veto pode ter chegado agora.
+      const vetoTardio = await portaoDecisaoDoDono(casa, candidate)
+      if (vetoTardio) return vetoTardio
       commit = await commitarEntradaIsolada({
         root,
         baseCommitSha: baseline.commitSha,
@@ -438,7 +481,7 @@ export async function materializarMelhoriaIsolada(casa, id, { baseline, at, git 
     entryFingerprint: commit.entryFingerprint
   }, { at })
   if (registrado.result !== 'recorded') {
-    return { result: 'ambiguous-entity', candidateId: id, entityId: entidade.id }
+    return { result: registrado.result === 'owner-decision' ? 'owner-decision' : 'ambiguous-entity', candidateId: id, entityId: entidade.id }
   }
   const reference = referenciaDaEntrada(portablePath, collection, { id: candidate.id }, candidate)
   const marked = await marcarMelhoriaOperacional(casa, id, {
@@ -453,6 +496,7 @@ export async function materializarMelhoriaIsolada(casa, id, { baseline, at, git 
         summary: `Incorporei no ramo isolado ${candidate.destination}: "${String(candidate.statement ?? '').slice(0, 180)}"`,
         reason: `Melhoria operacional ${id} materializada em ${portablePath} no ramo omni/evolucao (commit ${commit.commitSha.slice(0, 12)}), sem tocar o checkout e sem push.`,
         subjectId: id,
+        entityId: entidade.id,
         revert: { strategy: 'contract-revert', ref: `${portablePath}#${id}` }
       })
     } catch {
