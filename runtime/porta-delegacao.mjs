@@ -394,7 +394,10 @@ export async function criarSolicitacaoDelegacao(casa, value, { at } = {}) {
   }
 }
 
-export async function receberEventoDelegacao(casa, value, { reportAudit, at } = {}) {
+// startCorrelation: o adaptador que provou a correlação positiva do executor (campo explícito
+// ou vínculo do briefing no prompt dele) a declara; o `started` fica gravado como
+// `correlated-start`. Sem ela o `started` segue como transição explícita, como antes.
+export async function receberEventoDelegacao(casa, value, { reportAudit, startCorrelation, at } = {}) {
   const event = validarEvento(value)
   const cycle = await lerCicloOperacional(casa)
   const delegation = cycle.delegations.find((item) => item.id === event.delegationId)
@@ -407,7 +410,9 @@ export async function receberEventoDelegacao(casa, value, { reportAudit, at } = 
       delegation.agentFingerprint !== null &&
       delegation.agentFingerprint !== hash(event.executorRef)
     ) {
-      throw new Error('Evento duplicado pertence a outro executor da delegacao.')
+      throw Object.assign(new Error('Evento duplicado pertence a outro executor da delegacao.'), {
+        code: 'OMNI_DELEGACAO_OUTRO_EXECUTOR'
+      })
     }
     if (
       target === 'reported' &&
@@ -456,6 +461,7 @@ export async function receberEventoDelegacao(casa, value, { reportAudit, at } = 
     checkpoint,
     rollback,
     auditActionId: audit?.actionId,
-    auditEvidenceId: audit?.evidenceId
+    auditEvidenceId: audit?.evidenceId,
+    correlatedStart: event.kind === 'started' && typeof startCorrelation === 'string' && startCorrelation.length > 0
   }, { at })
 }
