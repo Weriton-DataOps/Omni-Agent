@@ -13,6 +13,7 @@ import {
 import {
   lerRepositorioCanonico,
   materializarMelhoriaIsolada,
+  portaoDecisaoDoDono,
   registrarImplementacaoOperacional,
   registrarReadbackOperacionalCarregado,
   registrarReadbackOperacionalInstalado
@@ -486,6 +487,10 @@ export async function materializarMelhoriaComBaselineConfigurada(casa, candidate
   const learned = await ativarAprendizadosOperacionais(casa, { candidateId, at: timestamp })
   const lesson = learned.memoryIds.length ? { memoryIds: learned.memoryIds } : null
   const responder = (resposta) => (lesson ? { ...resposta, lesson } : resposta)
+  // EN5.10 (V8): o portão do dono vem antes do baseline e do job: candidata vetada (inclusive só no
+  // ledger) não prende a fila serial nem dispara captura. A lição acima é fluxo próprio (EN5.11).
+  const bloqueio = await portaoDecisaoDoDono(casa, candidate)
+  if (bloqueio) return responder(bloqueio)
   // Árvore isolada que vazou desliga a materialização até o dono corrigir: nada é capturado.
   if (materialize === materializarMelhoriaIsolada) {
     const chave = await lerChaveIsolamento(casa)

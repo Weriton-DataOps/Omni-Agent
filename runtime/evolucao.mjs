@@ -26,10 +26,30 @@ import { registrarRecibo } from './recibos-evolucao.mjs'
 import {
   ESTADOS_DECISAO_DONO,
   chaveDaCandidata,
+  decisaoDoDonoDaCandidata,
   idDaEntidade,
   registrarArtefatoDaEntidade,
   registrarEntidadeDaCandidata
 } from './registro-entidades.mjs'
+
+/**
+ * EN5.10 (V8): portão único da decisão do dono para todo caminho que materializa artefato de melhoria
+ * (configurado, CLI, isolado e a manutenção com baseline). Lê o registro de entidades e o ledger (o veto
+ * que chegou só pelo pacote também segura). Devolve null quando nada segura; senão a recusa, que quem
+ * chama devolve antes do primeiro efeito. Sem conseguir ler a decisão, recusa (falha fechada). Cada
+ * caminho consulta de novo sob a trava, imediatamente antes de gravar, para o veto concorrente.
+ */
+export async function portaoDecisaoDoDono(casa, candidate) {
+  const candidateId = candidate?.id ?? null
+  let decisao
+  try {
+    decisao = await decisaoDoDonoDaCandidata(casa, candidate)
+  } catch {
+    return { result: 'owner-decision-unverified', candidateId }
+  }
+  if (!decisao) return null
+  return { result: 'owner-decision', candidateId, entityId: decisao.entityId, decision: decisao }
+}
 
 // Materializações que viram conhecimento ativo local (regra, procedimento, caso de eval) entram
 // no ledger recibo-com-veto. Personalidade fica de fora aqui: ela tem o próprio fluxo revisado.
@@ -264,6 +284,9 @@ export async function materializarMelhoriaOperacional(casa, id, repoRoot) {
   if (!candidate) throw new Error(`Melhoria operacional inexistente: ${id}`)
   if (candidate.status !== 'ready') return { result: 'not-ready', candidate }
   if (pareceConterSegredo(candidate.statement)) throw new Error('Melhoria contem material sensivel.')
+  // Antes do primeiro efeito (marcar implementação, travar, gravar): decisão do dono segura a candidata.
+  const bloqueio = await portaoDecisaoDoDono(casa, candidate)
+  if (bloqueio) return bloqueio
   const sourceTarget = SOURCE_CHANGE_DESTINATIONS[candidate.destination]
   if (sourceTarget) return marcarImplementacaoNecessaria(casa, id, candidate, sourceTarget)
   const destination = DESTINATIONS[candidate.destination]
@@ -281,6 +304,9 @@ export async function materializarMelhoriaOperacional(casa, id, repoRoot) {
     const existing = document[collection].find((item) =>
       item.id === candidate.id || mesmoArtefato(item, candidate)
     )
+    // Rechecagem sob a trava, imediatamente antes de gravar: o veto pode ter chegado durante a espera.
+    const vetoTardio = await portaoDecisaoDoDono(casa, candidate)
+    if (vetoTardio) return vetoTardio
     let materialized = existing
     if (!existing) {
       materialized = artefato(candidate, canonicalCaseIds)
@@ -382,6 +408,9 @@ export async function materializarMelhoriaIsolada(casa, id, { baseline, at, git 
   if (!candidate) throw new Error(`Melhoria operacional inexistente: ${id}`)
   if (candidate.status !== 'ready') return { result: 'not-ready', candidate }
   if (pareceConterSegredo(candidate.statement)) throw new Error('Melhoria contem material sensivel.')
+  // Antes do primeiro efeito (registro da entidade, trava, objeto, ref): o mesmo portão do dono.
+  const bloqueio = await portaoDecisaoDoDono(casa, candidate)
+  if (bloqueio) return bloqueio
   const sourceTarget = SOURCE_CHANGE_DESTINATIONS[candidate.destination]
   if (sourceTarget) return marcarImplementacaoNecessaria(casa, id, candidate, sourceTarget)
   const destination = DESTINATIONS[candidate.destination]
@@ -415,6 +444,9 @@ export async function materializarMelhoriaIsolada(casa, id, { baseline, at, git 
       const canonicalCaseIds = candidate.destination === 'personality' || candidate.destination === 'eval'
         ? casosCanonicosDoCommit(root, baseline.commitSha, git)
         : new Set()
+      // Rechecagem sob a trava, imediatamente antes do objeto e da ref: o veto pode ter chegado agora.
+      const vetoTardio = await portaoDecisaoDoDono(casa, candidate)
+      if (vetoTardio) return vetoTardio
       commit = await commitarEntradaIsolada({
         root,
         baseCommitSha: baseline.commitSha,

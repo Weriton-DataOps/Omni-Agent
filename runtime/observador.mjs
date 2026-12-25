@@ -9,7 +9,7 @@ import {
   adaptarInicioSubagenteClaude
 } from './adaptador-claude-delegacao.mjs'
 import { registrarFalha } from './falhas.mjs'
-import { enfileirarItemDaFila } from './registro-entidades.mjs'
+import { enfileirarItemDaFila, sanitizarTextoLivre } from './registro-entidades.mjs'
 import { pareceConterSegredo } from './memoria.mjs'
 import { materializarMelhoriaComBaselineConfigurada } from './automacao-melhorias.mjs'
 import { extrairPrazo, extrairProximaAcao } from './tempo-linguagem.mjs'
@@ -451,9 +451,11 @@ export async function observarPrompt(casa, input) {
 // da fila, com o motivo, para o dono decidir. Nenhuma nova tentativa é pedida (retry sempre false).
 const MOTIVO_SEM_TEXTO = 'recusa de permissao sem motivo legivel'
 
+// O motivo vem do host (reason/error) e é texto livre: sai sem controle nem quebra de linha, curto e, se
+// parecer segredo em qualquer ponto do texto, como a marcação de redigido. A fila sanitiza de novo.
 function motivoDaRecusa(input) {
   const bruto = typeof input?.reason === 'string' && input.reason.trim() ? input.reason : String(input?.error ?? '')
-  return texto(bruto.split(/\r?\n/)[0], 240) ?? MOTIVO_SEM_TEXTO
+  return sanitizarTextoLivre(bruto, 240) || MOTIVO_SEM_TEXTO
 }
 
 export async function observarRecusaDePermissao(casa, input, { event = undefined } = {}) {

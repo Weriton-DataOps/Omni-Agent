@@ -14,6 +14,7 @@ import { mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/
 import { dirname, isAbsolute, join } from 'node:path'
 
 import { fingerprintSemanticoMelhoria, lerCicloOperacionalSemGravar } from './ciclo-operacional.mjs'
+import { pareceConterSegredo } from './memoria.mjs'
 
 export const REGISTRO_ENTIDADES_SCHEMA_VERSION = 2
 export const CONTRATO_REGISTRO_ENTIDADES = 'omni-improvement-entity-registry-v2'
@@ -26,10 +27,19 @@ export const ESTADOS_ENTIDADE = Object.freeze([...ESTADOS_IDENTIDADE, ...ESTADOS
 export const ORIGENS_DECISAO_DONO = Object.freeze(['owner-veto', 'owner-decision'])
 /** Itens da fila que esperam decisão e não são melhoria (V28). */
 export const TIPOS_ITEM_FILA = Object.freeze(['permission-denied'])
-const ESTADOS_ITEM_FILA = Object.freeze(['pending'])
+// pending espera o dono; closed já foi decidido/encerrado e é o único que o teto pode descartar.
+const ESTADOS_ITEM_FILA = Object.freeze(['pending', 'closed'])
+// Teto da fila ativa. No excesso, sai primeiro o encerrado (com trilha); pendência nunca some: vai para o
+// arquivo, que a consulta continua mostrando.
 const MAXIMO_ITENS_FILA = 500
 const MAXIMO_EVIDENCIAS_ITEM = 20
+const MAXIMO_TRILHA_FILA = 500
+const ACOES_TRILHA_FILA = Object.freeze(['archived', 'restored', 'closed', 'discarded-closed'])
 const ITEM_FILA = /^queue-[a-f0-9]{40}$/
+/** Marcação gravada no lugar de um campo livre que parece segredo. */
+export const MOTIVO_REDIGIDO = '[redigido: parece segredo]'
+// Controles C0/C1, separadores de linha/parágrafo, larguras zero e controles bidirecionais.
+const CONTROLES = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2069\ufeff]/g
 export const TIPOS_APELIDO = Object.freeze(['candidate', 'job', 'proposal', 'receipt', 'round', 'pattern'])
 // O candidato operacional mantém o prefixo improvement- (o espelho do omni.db exige
 // `id GLOB 'improvement-?*'` em aprendizado_achados); quem muda é a proposta do autoaperfeiçoamento.
@@ -298,16 +308,40 @@ function decisaoValida(item) {
   )
 }
 
-function itemFilaValido(item) {
+const textoCurtoValido = (valor, maximo) => typeof valor === 'string' && valor.length > 0 && valor.length <= maximo
+
+function itemFilaValido(item, { arquivado = false } = {}) {
+  const encerrado = item?.state === 'closed'
   return Boolean(
     item && ITEM_FILA.test(item.id ?? '') && TIPOS_ITEM_FILA.includes(item.kind) &&
-    ESTADOS_ITEM_FILA.includes(item.state) && typeof item.reason === 'string' && item.reason.length > 0 &&
-    item.reason.length <= 300 && (item.toolName === null || typeof item.toolName === 'string') &&
+    ESTADOS_ITEM_FILA.includes(item.state) && textoCurtoValido(item.reason, 300) &&
+    (item.toolName === null || textoCurtoValido(item.toolName, 100)) &&
     HASH.test(item.signature ?? '') && Number.isSafeInteger(item.occurrences) && item.occurrences >= 1 &&
     Number.isSafeInteger(item.version) && item.version >= 1 && Array.isArray(item.evidence) &&
     item.evidence.length <= MAXIMO_EVIDENCIAS_ITEM && item.evidence.every((valor) => HASH.test(valor ?? '')) &&
-    dataValida(item.firstSeenAt) && dataValida(item.lastSeenAt)
+    dataValida(item.firstSeenAt) && dataValida(item.lastSeenAt) &&
+    (encerrado
+      ? dataValida(item.closedAt) && textoCurtoValido(item.closeReason, 300)
+      : item.closedAt === undefined && item.closeReason === undefined) &&
+    // O arquivo só guarda pendência (o encerrado fica na fila ativa até o teto descartá-lo, com trilha).
+    (arquivado ? !encerrado && dataValida(item.archivedAt) : item.archivedAt === undefined)
   )
+}
+
+function arquivoDaFilaValido(arquivo) {
+  if (arquivo === undefined) return true
+  const contador = (valor) => Number.isSafeInteger(valor) && valor >= 0
+  return Boolean(
+    arquivo && Array.isArray(arquivo.items) && arquivo.items.every((item) => itemFilaValido(item, { arquivado: true })) &&
+    contador(arquivo.archivedTotal) && contador(arquivo.restoredTotal) && contador(arquivo.discardedClosedTotal) &&
+    Array.isArray(arquivo.trail) && arquivo.trail.length <= MAXIMO_TRILHA_FILA &&
+    arquivo.trail.every((passo) => ACOES_TRILHA_FILA.includes(passo?.action) && ITEM_FILA.test(passo.itemId ?? '') && dataValida(passo.at))
+  )
+}
+
+function filaSemRepeticao(registro) {
+  const ids = [...registro.queue, ...(registro.queueArchive?.items ?? [])].map((item) => item.id)
+  return new Set(ids).size === ids.length
 }
 
 function licaoValida(valor) {
@@ -348,9 +382,11 @@ function entidadeValida(item, versao = REGISTRO_ENTIDADES_SCHEMA_VERSION) {
 }
 
 function validar(registro, caminho) {
-  const v1 = registro?.schemaVersion === 1 && registro.contract === CONTRATO_REGISTRO_ENTIDADES_V1 && !Object.hasOwn(registro, 'queue')
+  const v1 = registro?.schemaVersion === 1 && registro.contract === CONTRATO_REGISTRO_ENTIDADES_V1 &&
+    !Object.hasOwn(registro, 'queue') && !Object.hasOwn(registro, 'queueArchive')
   const v2 = registro?.schemaVersion === 2 && registro.contract === CONTRATO_REGISTRO_ENTIDADES &&
-    Array.isArray(registro.queue) && registro.queue.length <= MAXIMO_ITENS_FILA && registro.queue.every(itemFilaValido)
+    Array.isArray(registro.queue) && registro.queue.length <= MAXIMO_ITENS_FILA &&
+    registro.queue.every((item) => itemFilaValido(item)) && arquivoDaFilaValido(registro.queueArchive) && filaSemRepeticao(registro)
   if (
     !(v1 || v2) ||
     registro.store?.id !== 'omni-local-improvement-entities' ||
@@ -371,9 +407,10 @@ function emMemoriaV2(registro) {
   }
 }
 
-// Forma em disco: v1 enquanto nada do v2 existe (decisão do dono ou fila), para a raiz antiga seguir lendo.
+// Forma em disco: v1 enquanto nada do v2 existe (decisão do dono, fila ou arquivo da fila), para a raiz
+// antiga seguir lendo.
 function formaEmDisco(registro) {
-  if (registro.queue.length > 0 || registro.entities.some(decidida)) return registro
+  if (registro.queue.length > 0 || registro.queueArchive !== undefined || registro.entities.some(decidida)) return registro
   return {
     schemaVersion: 1,
     contract: CONTRATO_REGISTRO_ENTIDADES_V1,
@@ -590,10 +627,24 @@ export async function marcarArtefatoAusente(casa, candidate, { motivo, at } = {}
 
 // ----- EN5.10: decisão do dono (V8, V27) e fila (V28) -----
 
+/**
+ * Campo livre antes de persistir (motivo do host, ferramenta, motivo do dono): sem controle nem quebra de
+ * linha, espaço colapsado, tamanho limitado e, se parecer segredo (no texto inteiro, antes do corte e
+ * também com os controles retirados, que poderiam partir um token), a marcação de redigido no lugar.
+ * Devolve '' quando não sobra texto.
+ */
+export function sanitizarTextoLivre(valor, maximo = 300) {
+  if (typeof valor !== 'string') return ''
+  const limpo = valor.replace(CONTROLES, ' ').replace(/\s+/g, ' ').trim()
+  if (!limpo) return ''
+  if (pareceConterSegredo(limpo) || pareceConterSegredo(valor.replace(CONTROLES, ''))) return MOTIVO_REDIGIDO
+  return limpo.length > maximo ? `${limpo.slice(0, maximo - 1).trimEnd()}…` : limpo
+}
+
 function textoDoMotivo(valor, rotulo) {
-  const limpo = typeof valor === 'string' ? valor.replace(/\s+/g, ' ').trim() : ''
-  if (!limpo || limpo.length > 300) throw new Error(`${rotulo} exige motivo de 1 a 300 caracteres.`)
-  return limpo
+  const bruto = typeof valor === 'string' ? valor.replace(CONTROLES, ' ').replace(/\s+/g, ' ').trim() : ''
+  if (!bruto || bruto.length > 300) throw new Error(`${rotulo} exige motivo de 1 a 300 caracteres.`)
+  return sanitizarTextoLivre(bruto, 300)
 }
 
 // Grava a decisão do dono uma vez: decisão existente não é rebaixada nem trocada (devolve false).
@@ -653,9 +704,13 @@ export async function rejeitarEntidade(casa, entityId, { motivo, at } = {}) {
   })
 }
 
+const VETO_NO_LEDGER = Object.freeze(['vetoed', 'reverted'])
+
 /**
  * Decisão do dono que segura uma melhoria (só leitura): a da entidade no registro ou, para o veto que
- * chegou só pelo ledger (pacote de outra máquina), o recibo vetado com o mesmo entityId. Null sem decisão.
+ * chegou só pelo ledger (pacote de outra máquina), o recibo vetado da mesma entidade: pelo entityId, pelo
+ * apelido de recibo da entidade ou, no recibo sem entityId, pelo sujeito (o ID da candidata). Null sem
+ * decisão. Registro ou ledger ilegível lança: quem chama recusa (sem leitura, nada segue).
  */
 export async function decisaoDoDonoDaCandidata(casa, candidate) {
   const entityId = idDaEntidade(chaveDaCandidata(candidate))
@@ -665,39 +720,96 @@ export async function decisaoDoDonoDaCandidata(casa, candidate) {
     return { entityId, state: entidade.status, origin: entidade.decision.origin, receiptId: entidade.decision.receiptId, source: 'registry' }
   }
   const ledger = await lerJsonSeExistir(join(casa, 'learning', 'evolution-receipts.json'))
-  const vetado = (Array.isArray(ledger?.receipts) ? ledger.receipts : [])
-    .find((item) => item?.entityId === entityId && ['vetoed', 'reverted'].includes(item.status))
+  if (ledger !== null && !Array.isArray(ledger?.receipts)) throw new Error('Ledger de recibos ilegível para conferir a decisão do dono.')
+  const recibosDaEntidade = new Set((entidade?.aliases ?? []).filter((item) => item.kind === 'receipt').map((item) => item.id))
+  const candidateId = typeof candidate?.id === 'string' && candidate.id ? candidate.id : null
+  const vetado = (ledger?.receipts ?? []).find((item) => VETO_NO_LEDGER.includes(item?.status) && (
+    item.entityId === entityId ||
+    recibosDaEntidade.has(item.id) ||
+    (candidateId !== null && item.subjectId === candidateId)
+  ))
   return vetado ? { entityId, state: 'vetada', origin: 'owner-veto', receiptId: vetado.id, source: 'ledger' } : null
+}
+
+function arquivoDaFila(registro) {
+  registro.queueArchive ??= { items: [], archivedTotal: 0, restoredTotal: 0, discardedClosedTotal: 0, trail: [] }
+  return registro.queueArchive
+}
+
+function anotarTrilha(registro, action, itemId, instante) {
+  const arquivo = arquivoDaFila(registro)
+  arquivo.trail = [...arquivo.trail, { action, itemId, at: instante }].slice(-MAXIMO_TRILHA_FILA)
+}
+
+const maisAntigo = (lista, campo) => lista.reduce((atual, item) => (Date.parse(item[campo]) < Date.parse(atual[campo]) ? item : atual))
+
+/**
+ * Teto da fila ativa: no excesso sai primeiro o item já encerrado (descartado, com contador e trilha);
+ * sem encerrado, a pendência mais antiga vai para o arquivo (com contador e trilha), nunca some.
+ */
+function aplicarTetoDaFila(registro, instante) {
+  while (registro.queue.length > MAXIMO_ITENS_FILA) {
+    const encerrados = registro.queue.filter((item) => item.state === 'closed')
+    if (encerrados.length > 0) {
+      const sai = maisAntigo(encerrados, 'closedAt')
+      registro.queue = registro.queue.filter((item) => item !== sai)
+      arquivoDaFila(registro).discardedClosedTotal += 1
+      anotarTrilha(registro, 'discarded-closed', sai.id, instante)
+      continue
+    }
+    const sai = maisAntigo(registro.queue, 'lastSeenAt')
+    registro.queue = registro.queue.filter((item) => item !== sai)
+    const arquivo = arquivoDaFila(registro)
+    arquivo.items.push({ ...sai, archivedAt: instante })
+    arquivo.archivedTotal += 1
+    anotarTrilha(registro, 'archived', sai.id, instante)
+  }
+}
+
+// Tira a pendência do arquivo e a devolve à fila ativa (o teto é reaplicado por quem chama).
+function restaurarDoArquivo(registro, id, instante) {
+  const arquivo = registro.queueArchive
+  const indice = arquivo ? arquivo.items.findIndex((item) => item.id === id) : -1
+  if (indice === -1) return null
+  const [item] = arquivo.items.splice(indice, 1)
+  delete item.archivedAt
+  registro.queue.push(item)
+  arquivo.restoredTotal += 1
+  anotarTrilha(registro, 'restored', id, instante)
+  return item
 }
 
 /**
  * Item da fila (V28), consolidado por tipo e assinatura: a mesma recusa soma ocorrência; motivo novo sobe
  * a versão. A mesma evidência (tool_use_id) não conta duas vezes. Nunca vira candidata nem procedimento.
+ * Pendência arquivada pelo teto que recorre volta à fila ativa (restored). Motivo e ferramenta passam
+ * pela sanitização antes de persistir.
  */
 export async function enfileirarItemDaFila(casa, { kind, signature, reason, toolName = null, evidenceId = null } = {}, { at } = {}) {
   if (!TIPOS_ITEM_FILA.includes(kind)) throw new Error(`Tipo de item de fila desconhecido: ${kind}.`)
   if (typeof signature !== 'string' || !signature) throw new Error('Item de fila sem assinatura.')
-  const motivo = textoDoMotivo(reason, 'O item de fila')
+  const motivo = sanitizarTextoLivre(reason, 300)
+  if (!motivo) throw new Error('O item de fila exige motivo de 1 a 300 caracteres.')
   const instante = agora(at)
   const assinatura = sha256(signature)
   const id = `queue-${sha256(`${kind}:${assinatura}`).slice(0, 40)}`
   const evidencia = evidenceId ? sha256(evidenceId) : null
-  const ferramenta = typeof toolName === 'string' && toolName.trim() ? toolName.trim().slice(0, 100) : null
+  const ferramenta = sanitizarTextoLivre(toolName, 100) || null
   return alterar(casa, (registro) => {
-    let item = registro.queue.find((atual) => atual.id === id)
-    if (!item) {
-      item = {
+    const ativo = registro.queue.find((atual) => atual.id === id)
+    const arquivado = ativo ? null : registro.queueArchive?.items.find((atual) => atual.id === id) ?? null
+    const existente = ativo ?? arquivado
+    if (!existente) {
+      const item = {
         id, kind, state: 'pending', reason: motivo, toolName: ferramenta, signature: assinatura,
         occurrences: 1, version: 1, evidence: evidencia ? [evidencia] : [], firstSeenAt: instante, lastSeenAt: instante
       }
       registro.queue.push(item)
-      if (registro.queue.length > MAXIMO_ITENS_FILA) {
-        registro.queue.sort((a, b) => Date.parse(a.lastSeenAt) - Date.parse(b.lastSeenAt))
-        registro.queue.splice(0, registro.queue.length - MAXIMO_ITENS_FILA)
-      }
+      aplicarTetoDaFila(registro, instante)
       return { result: 'queued', item: structuredClone(item) }
     }
-    if (evidencia && item.evidence.includes(evidencia)) return { result: 'duplicate-evidence', item: structuredClone(item) }
+    if (evidencia && existente.evidence.includes(evidencia)) return { result: 'duplicate-evidence', item: structuredClone(existente) }
+    const item = arquivado ? restaurarDoArquivo(registro, id, instante) : ativo
     item.occurrences += 1
     item.lastSeenAt = instante
     if (evidencia) item.evidence = [...item.evidence, evidencia].slice(-MAXIMO_EVIDENCIAS_ITEM)
@@ -705,12 +817,58 @@ export async function enfileirarItemDaFila(casa, { kind, signature, reason, tool
       item.reason = motivo
       item.version += 1
     }
-    return { result: 'reinforced', item: structuredClone(item) }
+    aplicarTetoDaFila(registro, instante)
+    return { result: arquivado ? 'restored' : 'reinforced', item: structuredClone(item) }
   })
 }
 
-/** A fila que espera decisão (só leitura), da mais antiga para a mais nova. */
+/**
+ * Encerra um item da fila (o dono decidiu), com motivo. O encerrado sai da consulta de pendências e é o
+ * único que o teto pode descartar, com trilha. Recorrência depois do encerramento soma ocorrência sem
+ * reabrir a decisão.
+ */
+export async function encerrarItemDaFila(casa, id, { motivo, at } = {}) {
+  const reason = textoDoMotivo(motivo, 'O encerramento do item da fila')
+  const instante = agora(at)
+  return alterar(casa, (registro) => {
+    const item = registro.queue.find((atual) => atual.id === id) ?? restaurarDoArquivo(registro, id, instante)
+    if (!item) return { result: 'not-found', id }
+    if (item.state === 'closed') return { result: 'already-closed', item: structuredClone(item) }
+    item.state = 'closed'
+    item.closedAt = instante
+    item.closeReason = reason
+    anotarTrilha(registro, 'closed', id, instante)
+    aplicarTetoDaFila(registro, instante)
+    return { result: 'closed', item: structuredClone(item) }
+  })
+}
+
+/**
+ * A fila que espera decisão (só leitura), da mais antiga para a mais nova: as pendências da fila ativa e
+ * as arquivadas pelo teto (archived: true). O encerrado não espera decisão e fica de fora.
+ */
 export async function lerFilaDeDecisoes(casa) {
   const registro = await lerRegistroEntidades(casa)
-  return [...registro.queue].sort((a, b) => Date.parse(a.firstSeenAt) - Date.parse(b.firstSeenAt)).map((item) => structuredClone(item))
+  return [
+    ...registro.queue.filter((item) => item.state === 'pending').map((item) => ({ ...structuredClone(item), archived: false })),
+    ...(registro.queueArchive?.items ?? []).map((item) => ({ ...structuredClone(item), archived: true }))
+  ].sort((a, b) => Date.parse(a.firstSeenAt) - Date.parse(b.firstSeenAt))
+}
+
+/** Contagem da fila (só leitura): pendências ativas e arquivadas, encerrados, contadores e trilha. */
+export async function resumoDaFilaDeDecisoes(casa) {
+  const registro = await lerRegistroEntidades(casa)
+  const arquivo = registro.queueArchive
+  const active = registro.queue.filter((item) => item.state === 'pending').length
+  const archived = arquivo?.items.length ?? 0
+  return {
+    pending: active + archived,
+    active,
+    archived,
+    closed: registro.queue.filter((item) => item.state === 'closed').length,
+    archivedTotal: arquivo?.archivedTotal ?? 0,
+    restoredTotal: arquivo?.restoredTotal ?? 0,
+    discardedClosedTotal: arquivo?.discardedClosedTotal ?? 0,
+    trail: structuredClone(arquivo?.trail ?? [])
+  }
 }
