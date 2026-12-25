@@ -1056,6 +1056,9 @@ function aplicarTransicao(item, state, input, policy, timestamp) {
   if (!allowed.includes(state)) {
     throw new Error(`Transicao de delegacao invalida: ${item.state} -> ${state}`)
   }
+  // O relato só vale do executor que iniciou a delegação (EN3.1): outro executor é recusado antes
+  // de qualquer gravação, como o segundo início.
+  if (state === 'reported') recusarOutroExecutor(item, input)
 
   let evidenceFingerprint = null
   let reason = null

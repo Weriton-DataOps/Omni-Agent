@@ -576,19 +576,24 @@ async function delegacaoDoFim(casa, input, executorRef, { at } = {}) {
   return { delegationId: executorDaDelegacao(start.delegation, executorRef) ? binding.delegationId : null, start }
 }
 
+async function relatoSemCorrelacao(casa, input, executorRef, summary, { at } = {}) {
+  await observarEvento(casa, {
+    eventType: 'delegation-report-uncorrelated',
+    sessionId: input?.session_id,
+    evidenceId: `claude-uncorrelated-report:${executorRef ?? 'unknown'}`,
+    cwd: input?.cwd,
+    status: 'rejected',
+    summary
+  }, { at })
+  return { result: 'uncorrelated', delegation: null }
+}
+
 export async function adaptarFimSubagenteClaude(casa, input, { at } = {}) {
   const executorRef = texto(input?.agent_id, 500)
   const { delegationId, start } = await delegacaoDoFim(casa, input, executorRef, { at })
   if (!executorRef || !delegationId) {
-    await observarEvento(casa, {
-      eventType: 'delegation-report-uncorrelated',
-      sessionId: input?.session_id,
-      evidenceId: `claude-uncorrelated-report:${executorRef ?? 'unknown'}`,
-      cwd: input?.cwd,
-      status: 'rejected',
-      summary: 'Relato recusado sem correlacao explicita com uma delegacao iniciada.'
-    }, { at })
-    return { result: 'uncorrelated', delegation: null }
+    return relatoSemCorrelacao(casa, input, executorRef,
+      'Relato recusado sem correlacao explicita com uma delegacao iniciada.', { at })
   }
 
   const cycle = await lerCicloOperacional(casa)
@@ -600,6 +605,12 @@ export async function adaptarFimSubagenteClaude(casa, input, { at } = {}) {
   // vira anotação, como o de delegação terminal (EN3.1, X9).
   if (TERMINAL_DELEGATION_STATES.has(delegation.state) || delegation.state === 'blocked') {
     return { result: 'ignored-stale', delegation, audit: null, automation: null }
+  }
+  // O campo explícito aponta a delegação, mas não prova o executor: o relato só vale de quem a
+  // iniciou, conferido antes de gravar auditoria e relato (EN3.1).
+  if (delegation.agentFingerprint !== hash(executorRef)) {
+    return relatoSemCorrelacao(casa, input, executorRef,
+      'Relato recusado: o executor nao e o que iniciou a delegacao.', { at })
   }
 
   const audit = await registrarDelegacaoAuditoria(casa, input, 'reported', { at })

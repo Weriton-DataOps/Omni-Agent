@@ -618,3 +618,124 @@ test('códigos estáveis das travas do ciclo e das melhorias e do executor dupli
     await rm(casa)
   }
 })
+
+// Relato de outro executor com delegation_id explícito (revisão da Trama, 25/12): o campo
+// explícito não basta. O executor é conferido antes de gravar a auditoria e o relato; recusa
+// é `uncorrelated` no adaptador e OMNI_DELEGACAO_OUTRO_EXECUTOR na porta. Quem iniciou relata.
+function fimOuRecusa(promessa) {
+  return promessa.then(
+    (saida) => ({ result: saida.result, delegation: saida.delegation ?? null, code: null }),
+    (erro) => ({ result: 'rejected', delegation: null, code: erro?.code ?? null })
+  )
+}
+
+async function evidenciasDeRelato(casa) {
+  const store = await lerAuditoriaAutocorrecao(casa)
+  return store.turns.flatMap((turn) => turn.evidence ?? []).filter((item) => item.kind === 'delegation-report')
+}
+
+test('(e) SubagentStop de outro executor com delegation_id explícito é recusado antes da auditoria e do relato', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-relato-outro-executor-'))
+  try {
+    await candidatoFalha(casa, 'relato-alheio')
+    const sessionId = 'sessao-relato-outro-executor'
+    const { context, job } = await despachoFalha(casa, sessionId, '2099-03-09T10:00:00.000Z')
+    const dono = eventos(casa, sessionId, 'executor-x')
+    const intruso = eventos(casa, sessionId, 'executor-y')
+    await gravarTranscritoSubagente(casa, { sessionId, agentId: 'executor-x', prompt: briefingDoContexto(context) })
+    assert.equal((await adaptarInicioSubagenteClaude(casa, dono.inicio, { at: '2099-03-09T10:00:05.000Z' })).result, 'running')
+    const antes = await delegacao(casa, job.delegationId)
+    assert.equal(antes.agentFingerprint, sha('executor-x'))
+    const jobAntes = (await lerAutomacaoFalhas(casa)).jobs[0]
+    assert.equal(jobAntes.state, 'running')
+
+    const intacta = async () => {
+      const atual = await delegacao(casa, job.delegationId)
+      assert.equal(atual.state, 'running')
+      assert.equal(atual.agentFingerprint, sha('executor-x'))
+      assert.equal(atual.reportEvidenceFingerprint, null)
+      assert.equal(atual.reportAuditActionId, null)
+      assert.equal(atual.reportAuditEvidenceId, null)
+      assert.equal(atual.resultSummary, null)
+      assert.equal(atual.transitionHistory.length, antes.transitionHistory.length)
+      assert.deepEqual((await lerAutomacaoFalhas(casa)).jobs[0], jobAntes)
+      assert.deepEqual(await acoesDoExecutor(casa, 'executor-y'), [])
+      assert.deepEqual(await evidenciasDeRelato(casa), [])
+    }
+
+    // 1. Y com o delegation_id explícito da delegação de X.
+    const explicito = await fimOuRecusa(adaptarFimSubagenteClaude(casa, {
+      ...intruso.fim('Relato sintetico do executor errado.'),
+      delegation_id: job.delegationId
+    }, { at: '2099-03-09T10:00:06.000Z' }))
+    assert.deepEqual(explicito, { result: 'uncorrelated', delegation: null, code: null })
+    await intacta()
+
+    // 2. O mesmo Y sem o campo explícito continua recusado.
+    const semCampo = await fimOuRecusa(adaptarFimSubagenteClaude(casa, intruso.fim('Relato sintetico do executor errado.'),
+      { at: '2099-03-09T10:00:07.000Z' }))
+    assert.deepEqual(semCampo, { result: 'uncorrelated', delegation: null, code: null })
+    await intacta()
+
+    // A porta também confere o executor na passagem para reported, sem depender do adaptador.
+    await assert.rejects(
+      atualizarDelegacao(casa, job.delegationId, 'reported', {
+        executorRef: 'executor-y',
+        evidence: 'relato-sintetico-y',
+        summary: 'Relato sintetico do executor errado.'
+      }, { at: '2099-03-09T10:00:08.000Z' }),
+      { code: 'OMNI_DELEGACAO_OUTRO_EXECUTOR' }
+    )
+    await intacta()
+
+    // O executor que iniciou relata com o mesmo campo explícito.
+    const legitimo = await adaptarFimSubagenteClaude(casa, {
+      ...dono.fim('Relato sintetico do executor certo.'),
+      delegation_id: job.delegationId
+    }, { at: '2099-03-09T10:00:09.000Z' })
+    assert.equal(legitimo.result, 'reported')
+    const relatada = await delegacao(casa, job.delegationId)
+    assert.equal(relatada.state, 'reported')
+    assert.notEqual(relatada.reportAuditActionId, null)
+    assert.equal((await evidenciasDeRelato(casa)).length, 1)
+    assert.deepEqual(await acoesDoExecutor(casa, 'executor-y'), [])
+  } finally {
+    await rm(casa)
+  }
+})
+
+test('(e) melhoria: relato de outro executor com delegation_id explícito não chega ao job', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-relato-outro-executor-melhoria-'))
+  const repo = await mkdtemp(join(tmpdir(), 'omni-relato-outro-executor-repo-'))
+  try {
+    const sessionId = 'sessao-relato-outro-executor-melhoria'
+    const { context, job } = await despachoMelhoria(casa, repo, sessionId)
+    await abrirTurnoAuditoria(casa, { session_id: sessionId, prompt: 'corrija a melhoria operacional pendente' })
+    const dono = eventos(casa, sessionId, 'executor-melhoria-x')
+    const intruso = eventos(casa, sessionId, 'executor-melhoria-y')
+    await gravarTranscritoSubagente(casa, {
+      sessionId,
+      agentId: 'executor-melhoria-x',
+      prompt: briefingDoContexto(context, 'operational-improvement-dispatch-briefing')
+    })
+    assert.equal((await adaptarInicioSubagenteClaude(casa, dono.inicio)).result, 'running')
+    assert.equal((await lerAutomacaoMelhorias(casa)).jobs[0].state, 'running')
+    const storeAntes = await readFile(caminhoDaAutomacaoMelhorias(casa), 'utf8')
+
+    const recibo = `OMNI_IMPLEMENTATION_RECEIPT {"candidateId":"${job.candidateId}","artifact":"runtime/fix.mjs"}`
+    const fim = await fimOuRecusa(adaptarFimSubagenteClaude(casa, {
+      ...intruso.fim(`Feito.\n${recibo}`),
+      delegation_id: job.delegationId
+    }))
+    assert.deepEqual(fim, { result: 'uncorrelated', delegation: null, code: null })
+    assert.equal(await readFile(caminhoDaAutomacaoMelhorias(casa), 'utf8'), storeAntes, 'o job de melhoria recebeu relato de outro executor')
+    const atual = await delegacao(casa, job.delegationId)
+    assert.equal(atual.state, 'running')
+    assert.equal(atual.reportAuditActionId, null)
+    assert.deepEqual(await acoesDoExecutor(casa, 'executor-melhoria-y'), [])
+    assert.deepEqual(await evidenciasDeRelato(casa), [])
+  } finally {
+    await rm(casa)
+    await rm(repo)
+  }
+})
