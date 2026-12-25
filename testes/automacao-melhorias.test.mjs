@@ -580,6 +580,46 @@ test('baseline divergente recaptura o novo HEAD quando resta somente o artefato 
   }
 })
 
+// EN4.1: a raiz instalada mudou no meio e a trava da release recusou. Não é falha da release: o job
+// não gasta tentativa nem ganha espera, e a próxima varredura na raiz certa retoma.
+test('release recusada dentro da trava pela compatibilidade nao gasta tentativa nem agenda espera', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-en41-melhoria-home-'))
+  const repo = await mkdtemp(join(tmpdir(), 'omni-en41-melhoria-repo-'))
+  try {
+    await mkdir(join(repo, 'contratos', 'operacao'), { recursive: true })
+    await writeFile(join(repo, 'package.json'), `${JSON.stringify({ name: 'omni-agent', version: '1.0.0' })}\n`, 'utf8')
+    await writeFile(
+      join(repo, 'contratos', 'operacao', 'regras-aprendidas.json'),
+      `${JSON.stringify({ schemaVersion: 1, rules: [] })}\n`,
+      'utf8'
+    )
+    inicializarGit(repo)
+    await configurarRepositorioCanonico(casa, repo)
+    const input = {
+      category: 'compatibility-refusal',
+      destination: 'operational-rule',
+      statement: 'Release recusada pela troca de raiz espera a sessao na raiz certa.'
+    }
+    await proporMelhoriaOperacional(casa, input)
+    const ready = await proporMelhoriaOperacional(casa, input)
+    await materializarMelhoriaComBaselineConfigurada(casa, ready.candidate.id, {
+      materialize: materializarNaArvoreDeTrabalho
+    })
+    const antes = (await lerAutomacaoMelhorias(casa)).jobs[0]
+    const recusada = await processarReleasePendenteMelhoria(casa, {
+      releaseOperational: async () => ({ result: 'recusado-pela-compatibilidade', compatibilidade: { momento: 'antes-do-commit' } })
+    })
+    assert.equal(recusada.result, 'recusado-pela-compatibilidade')
+    const depois = (await lerAutomacaoMelhorias(casa)).jobs[0]
+    assert.equal(depois.state, 'awaiting-release')
+    assert.equal(depois.releaseAttempts, antes.releaseAttempts, 'nenhuma tentativa gasta')
+    assert.equal(depois.releaseRetryAt, antes.releaseRetryAt, 'nenhuma espera agendada')
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+    await rm(repo, { recursive: true, force: true })
+  }
+})
+
 test('arbitro expoe uma unica fila por hook e deixa a melhoria para o ciclo seguinte', async () => {
   const { casa, repo } = await fixture()
   const sessionId = 'automation-arbiter-session'

@@ -52,20 +52,7 @@
       "depois": "estado explícito de não corrigível automaticamente, sem job de implementação"
     }
   ],
-  "coberturaFaltante": [
-    {
-      "id": "C01",
-      "arquivo": "testes/release-session.test.mjs",
-      "ancora": "readback por sessão identifica o hook executado, inclusive retomada sem transação de release",
-      "linhas": "9-28",
-      "afirmaHoje": "nada defeituoso; não compara a versão carregada com a instalada",
-      "refs": ["Q17", "P1-1"],
-      "acDaCorrecao": "AC24",
-      "acao": "ganhar-caso",
-      "inverteEm": "EN4.1",
-      "depois": "ganha o caso do Q17: divergência instalada × carregada vira aviso único por sessão, sem bloquear operação segura"
-    }
-  ],
+  "coberturaFaltante": [],
   "validosQueFicam": [
     { "arquivo": "testes/release-autonoma.test.mjs", "linhas": [281, 497, 734, 763], "motivo": "readback, store adulterado, falha antes do commit e repositório sujo; regressão do EN1.5, EN1.10, EN3.5 e EN4.2" },
     { "arquivo": "testes/release-autonoma.test.mjs", "linhas": [635, 668, 701], "motivo": "mantidos como caminho C com autorização (EN1.5)" },
@@ -79,7 +66,7 @@
     { "arquivo": "testes/varredura-diaria.test.mjs", "linhas": [296], "motivo": "retomada do cursor sem revarrer é comportamento certo do V36; vigiar no EN5.12 a linha de ativação de 27/08 lida no dia 28" },
     { "arquivo": "testes/adaptador-claude-delegacao.test.mjs", "linhas": [46], "motivo": "contrato da correlação explícita por delegation_id (ramo válido)" },
     { "arquivo": "testes/porta-delegacao.test.mjs", "linhas": [196], "motivo": "correlação explícita e recusa de evento sem id conhecido" },
-    { "arquivo": "testes/release-session.test.mjs", "linhas": [9], "motivo": "válido como está; ganha o caso do Q17 (C01)" },
+    { "arquivo": "testes/release-session.test.mjs", "linhas": [9], "motivo": "válido como está; a cobertura faltante C01 ganhou o caso do Q17 no EN4.1 (teste próprio no mesmo arquivo: divergência instalada × carregada vira aviso único por sessão, sem bloquear a observação segura) e saiu do registro" },
     { "arquivo": "testes/self-repair-run.typescript.test.ts", "linhas": [41, 68], "motivo": "recusa de etapa ausente, extra, duplicada ou desconhecida e de perfil forjado; as contagens de :29-38 eram o fixador F14, invertido no EN3.4 (perfil de 6 etapas). Linhas da base" },
     { "arquivo": "testes/telemetria-autocorrecao.test.mjs", "linhas": [248], "motivo": "o cenário future-schema afirmava quarentena e substituição do store mais novo; não estava no registro e foi invertido no EN3.4 (r35 l.374, NM21): contrato futuro é lido com aviso, nada é gravado e o registro lança OMNI_TELEMETRIA_CONTRATO_FUTURO. O cenário invalid-v2 fica" },
     { "arquivo": "testes/auditoria-sistema.test.mjs", "linhas": [775], "motivo": "a rodada de manutenção com 4 etapas fixava o contrato antigo da telemetria (P1-6, 08 R5: o hook roda 6); não estava no registro e foi invertida no EN3.4 (r35 l.372): a rodada tem as 6 etapas e vai para o arquivo v3. As asserções ficam iguais: falha de manutenção não é mascarada pela reconciliação saudável, contagens da rodada degradada e nenhum erro bruto vazado" },

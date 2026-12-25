@@ -13,6 +13,7 @@ import {
 import { exigirDiretivaSemAutoridade, validarAjustesAprendidos } from './ajustes-personalidade.mjs'
 import { atualizarPlugin } from './atualizacao.mjs'
 import { lerCicloOperacional } from './ciclo-operacional.mjs'
+import { RESULTADO_RECUSADO, conferirNaTrava } from './conferencia-raiz.mjs'
 import {
   lerRepositorioCanonico,
   registrarReadbackOperacionalCarregado,
@@ -734,6 +735,20 @@ export async function confirmarReleasesCarregadas({
   if (verified.length > 0) {
     const applyLock = await adquirirLockDoEstado(casa)
     try {
+      // EN4.1 (na volta): confirmar grava o estado da release; dentro de um hook, a raiz instalada é
+      // conferida de novo aqui, com a trava do estado na mão. Recusada, nada é gravado.
+      const recusaNaVolta = conferirNaTrava('antes-de-confirmar-carregada')
+      if (recusaNaVolta) {
+        return {
+          result: RESULTADO_RECUSADO,
+          confirmed: 0,
+          rejected,
+          concurrentSkipped: 0,
+          compatibilidade: { ...recusaNaVolta },
+          loadedRootFingerprint: fingerprintDaRaiz(loadedRoot),
+          rawPathsStoredInResult: false
+        }
+      }
       const currentState = await lerEstado(casa)
       for (const item of verified) {
         const current = currentState.releases[item.key] ?? null
@@ -1167,6 +1182,25 @@ function resultadoPreparado({ identityFingerprint, prepared, gates, decisao, aut
 // EN2.1 (106.1 B1): sem autoridade vigente para preparar, nada é escrito (nem a transação). A volta é
 // de quem chama: hoje o job de melhoria (EN3.8) e a fila do eval reagendam pelo ramo genérico, como
 // prendem os testes de costura (testes/autoridade-costuras.test.mjs). Destrava pelo registro.
+// EN4.1 (V21): chamada de dentro de um hook, a release confere a raiz instalada de novo com a trava na
+// mão, antes de cada efeito (preparo, commit, push, instalação). Recusada, nada mais é escrito: o que já
+// estava gravado (commit, push) fica para a sessão aberta na raiz instalada retomar. Fora de hook não
+// há conferente e nada muda.
+function resultadoRecusadoNaTrava(recusa, transaction, workingTree = 'untouched') {
+  return {
+    result: RESULTADO_RECUSADO,
+    stage: transaction?.stage ?? null,
+    compatibilidade: { ...recusa },
+    publication: ['pushed', 'installed-verified', 'awaiting-reload', 'loaded-verified'].includes(transaction?.stage)
+      ? 'remote-commit-verified'
+      : 'not-confirmed',
+    workingTree,
+    installedReadback: false,
+    loadedReadback: false,
+    rawResponsesStored: false
+  }
+}
+
 function resultadoAguardandoAutoridade({ identityFingerprint, decisao, authority }) {
   return {
     result: RESULTADO_AGUARDANDO_AUTORIDADE,
@@ -1265,6 +1299,8 @@ async function publicarInstalarEConfirmar({
     // Revogada antes do push: o commit fica local, nada sai da máquina (volta a esperar o dono).
     const antesDoPush = await consultarPublicacao('antes-do-efeito')
     if (!antesDoPush.permitido) return resultadoAguardandoDono(transaction, antesDoPush, autoridade.bloco('preparado'))
+    const recusaDoPush = conferirNaTrava('antes-do-push')
+    if (recusaDoPush) return resultadoRecusadoNaTrava(recusaDoPush, transaction)
     transaction.attempts.push += 1
     let reciboDoPush = null
     try {
@@ -1317,6 +1353,8 @@ async function publicarInstalarEConfirmar({
     if (!antesDaInstalacao.permitido) {
       return resultadoAguardandoDono(transaction, antesDaInstalacao, autoridade.bloco('preparado'))
     }
+    const recusaDaInstalacao = conferirNaTrava('antes-da-instalacao')
+    if (recusaDaInstalacao) return resultadoRecusadoNaTrava(recusaDaInstalacao, transaction)
     transaction.attempts.install += 1
     let reciboDaInstalacao = null
     try {
@@ -1499,6 +1537,9 @@ export async function prepararReleaseAutonomaPersonalidade({
 
     if (transaction?.stage === 'loaded-verified') return resultadoCarregado(transaction, { already: true })
 
+    const recusaInicial = conferirNaTrava('antes-do-preparo')
+    if (recusaInicial) return resultadoRecusadoNaTrava(recusaInicial, transaction)
+
     const initialChanges = await repository.status(root)
     if (initialChanges.length > 0) {
       if (committed) throw new Error('Repositorio divergiu depois do commit controlado da release.')
@@ -1577,6 +1618,12 @@ export async function prepararReleaseAutonomaPersonalidade({
             return resultadoPreparado({
               identityFingerprint: runFingerprint, prepared, gates, decisao: antesDoCommit, authority: autoridade.bloco('preparado')
             })
+          }
+          const recusaDoCommit = conferirNaTrava('antes-do-commit')
+          if (recusaDoCommit) {
+            await restaurar(before)
+            before = null
+            return resultadoRecusadoNaTrava(recusaDoCommit, transaction, 'restored')
           }
           const commit = await repository.commit(root, {
             paths: changedPaths,
@@ -2262,6 +2309,8 @@ export async function prepararReleaseAutonomaOperacional({
     if (['installed-verified', 'loaded-verified'].includes(candidate.status) && !transaction) {
       return { result: 'not-awaiting-release', candidateFingerprint: candidate.fingerprint }
     }
+    const recusaInicial = conferirNaTrava('antes-do-preparo')
+    if (recusaInicial) return resultadoRecusadoNaTrava(recusaInicial, transaction)
 
     const changes = await repository.status(root)
     if (committed && changes.length > 0) {
@@ -2344,6 +2393,12 @@ export async function prepararReleaseAutonomaOperacional({
           return resultadoPreparado({
             identityFingerprint, prepared, gates, decisao: antesDoCommit, authority: autoridade.bloco('preparado')
           })
+        }
+        const recusaDoCommit = conferirNaTrava('antes-do-commit')
+        if (recusaDoCommit) {
+          await restaurar(before)
+          before = null
+          return resultadoRecusadoNaTrava(recusaDoCommit, transaction, 'restored')
         }
         const commit = await repository.commit(root, {
           paths: changedPaths,

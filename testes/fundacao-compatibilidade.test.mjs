@@ -164,13 +164,13 @@ test('paridade: esquema, documento da política e módulo do manifesto dizem a m
   for (const [chave, valor] of Object.entries(POLITICA)) assert.deepEqual(esquema.properties.politica.properties[chave].const, valor, chave)
   const documento = await lerJson('contratos', 'fundacao', 'compatibilidade.json')
   assert.deepEqual(documento, JSON.parse(JSON.stringify(documentoDoContrato())))
-  // Aplicador ligado (EN1.7) aponta para módulo real com a exportação; os demais seguem null até a EN dona.
+  // Aplicadores ligados (EN1.7, EN4.1) apontam para módulo real com a exportação; os demais seguem null até a EN dona.
   for (const [regra, aplicador] of Object.entries(documento.aplicacao)) {
     if (aplicador.modulo === null) continue
     const modulo = await import(new URL(`../${aplicador.modulo}`, import.meta.url))
     assert.equal(typeof modulo[aplicador.exportacao], 'function', regra)
   }
-  assert.deepEqual(Object.entries(documento.aplicacao).filter(([, a]) => a.modulo !== null).map(([r]) => r), ['hook-consulta-manifesto'])
+  assert.deepEqual(Object.entries(documento.aplicacao).filter(([, a]) => a.modulo !== null).map(([r]) => r), ['hook-consulta-manifesto', 'manifesto-aplicado-na-trava'])
 })
 
 test('hook de varredura na raiz antiga não roda eval nem release e avisa', async () => {
