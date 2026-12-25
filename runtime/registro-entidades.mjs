@@ -18,6 +18,10 @@ export const TIPOS_APELIDO = Object.freeze(['candidate', 'job', 'proposal', 'rec
 // `id GLOB 'improvement-?*'` em aprendizado_achados); quem muda é a proposta do autoaperfeiçoamento.
 export const PREFIXO_CANDIDATO = 'improvement-'
 export const PREFIXO_PROPOSTA = 'proposal-'
+// Estados terminais do job de melhoria no store (automacao-melhorias.mjs): concluído, aprendido do
+// legado, teto esgotado e irrecuperável. Só eles saem da checagem de jobs vivos duplicados; qualquer
+// outro estado, inclusive a release preparada que espera o dono, ainda ocupa a candidata.
+export const ESTADOS_TERMINAIS_JOB_MELHORIA = Object.freeze(['completed', 'learned', 'exhausted', 'unrecoverable'])
 const PADRAO_DE_FALHA = /^failure-pattern-[A-Za-z0-9-]{1,80}$/
 const HASH = /^[a-f0-9]{64}$/
 const ESTADOS_ARTEFATO = new Set(['materialized', 'missing'])
@@ -171,8 +175,8 @@ export function derivarEntidades({ candidatos = [], jobs = [], propostas = [], r
     const entidade = entidades.get(alvo)
     entidade.aliases = ordenarApelidos([...entidade.aliases, { kind: 'job', id: job.id }])
     indexar({ kind: 'job', id: job.id }, alvo)
-    // O próprio store só admite um job não concluído por candidata (sincronizarAutomacaoMelhorias).
-    if (job.state !== 'completed') {
+    // O próprio store só admite um job não terminal por candidata (sincronizarAutomacaoMelhorias).
+    if (!ESTADOS_TERMINAIS_JOB_MELHORIA.includes(job.state)) {
       const vivos = vivosPorCandidata.get(job.candidateId) ?? []
       vivos.push(job.id)
       vivosPorCandidata.set(job.candidateId, vivos)
