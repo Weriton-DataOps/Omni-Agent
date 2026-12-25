@@ -644,6 +644,13 @@
         "Inicio de delegacao so com correlacao positiva do destino: subagente sem o vinculo do briefing no proprio prompt nao inicia o trabalho, nao recebe acoes nem relato, e o teto de geracoes nao e zerado por inicio falso.",
         "Codigos estaveis nas travas dos stores de falhas, melhorias e ciclo e na recusa de segundo executor."
       ]
+    },
+    {
+      "version": "0.44.4",
+      "changes": [
+        "Início de delegação só com o bloco canônico do briefing no prompt do executor: linha de vínculo sozinha, abertura logo abaixo e, na falha, Trabalho do job; citar a etiqueta e os ids numa frase, lista, citação, linhas soltas ou dentro de cerca de código não inicia nem relata.",
+        "Preâmbulo da sessão-mãe antes do bloco continua aceito; o despacho segue decidindo por sessão, geração não vencida e casamento único."
+      ]
     }
   ]
 }

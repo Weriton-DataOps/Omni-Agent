@@ -27,17 +27,29 @@ import {
 const TERMINAL_DELEGATION_STATES = new Set(['verified', 'closed', 'failed', 'cancelled', 'archived'])
 
 // Correlação positiva do início (EN3.1, achado de 25/12): só o próprio subagente prova que
-// recebeu o briefing. O adaptador abre o bloco do briefing com a linha de vínculo da delegação;
-// o corpo do briefing já traz o id do trabalho (job de falha) ou da candidata (melhoria). O
-// início só é confirmado quando o prompt do subagente, lido do transcrito dele, traz os dois.
+// recebeu o briefing. O adaptador abre o bloco do briefing com a linha de vínculo da delegação
+// e logo abaixo vem a abertura fixa do briefing; no de falha, a linha `Trabalho: <job>` em
+// seguida. O início só é confirmado quando o prompt do subagente, lido do transcrito dele,
+// traz esse bloco canônico (revisão de 25/12: citar a etiqueta e os ids numa frase, lista,
+// citação ou em linhas soltas não é ter recebido o briefing). A sessão-mãe pode pôr um
+// preâmbulo antes do bloco (38 de 263 executores reais medidos). Quem decide continua sendo o
+// despacho: pendente nesta sessão, geração não vencida e um único casamento.
 // No SubagentStart o host ainda não criou esse transcrito (medido: 11 de 11 inícios reais, o
 // arquivo nasce 0,7 a 1,3 s depois), então a prova vem na primeira ferramenta ou no fim do
-// subagente. Subagente sem a linha não toca job nem delegação. A linha é curta de propósito:
+// subagente. Subagente sem o bloco não toca job nem delegação. A linha é curta de propósito:
 // o turno tem teto de 9.900 caracteres e o briefing de falha tinha 50 a 112 de folga.
 export const MARCA_VINCULO_DELEGACAO = 'omni-vinculo'
 const ETIQUETA_VINCULO = `[${MARCA_VINCULO_DELEGACAO}]`
 const LIMITE_LEITURA_TRANSCRITO = 512 * 1024
 const ID_DO_HOST = /^[A-Za-z0-9_-]{1,200}$/
+
+// Primeira linha de cada briefing, como o runtime a escreve logo abaixo do vínculo
+// (automacao-falhas.mjs promptFor; automacao-melhorias.mjs promptExecucao). Os testes positivos
+// usam o briefing gerado: mudar a abertura lá sem mudar aqui deixa o início vermelho.
+const ABERTURA_DO_BRIEFING = {
+  failure: () => 'Você é o executor temporário de validação de falhas do Omni. Conduza o ciclo no canal externo com a autoridade herdada da tarefa original.',
+  improvement: (workId) => `Implemente a autocorrecao operacional ${workId} no repositorio canonico configurado do Omni.`
+}
 
 export function linhaDeVinculoDelegacao(delegationId) {
   return `${ETIQUETA_VINCULO} ${delegationId}`
@@ -347,21 +359,42 @@ async function promptDoSubagente(caminho, agentId) {
   }
 }
 
-function idsDoTexto(texto) {
-  // Crase, aspas ou citação em volta não contam como separação dos ids.
-  return new Set(texto.split(/[^A-Za-z0-9_[\]-]+/))
+// Linhas dentro de cerca de código Markdown (``` ou ~~~ com até 3 espaços de recuo; sem o fechamento
+// a cerca vai até o fim do texto) viram null: briefing citado num bloco de código não é briefing
+// recebido. Nenhum dos 263 executores reais medidos em 25/12 recebeu o briefing em cerca.
+function linhasForaDeCerca(linhas) {
+  let aberta = null
+  return linhas.map((linha) => {
+    const cerca = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(linha)
+    if (aberta) {
+      if (cerca && cerca[1][0] === aberta[0] && cerca[1].length >= aberta.length && !cerca[2].trim()) aberta = null
+      return null
+    }
+    // Crase no texto depois da cerca de crases não abre cerca (CommonMark).
+    if (cerca && !(cerca[1][0] === '`' && cerca[2].includes('`'))) {
+      aberta = cerca[1]
+      return null
+    }
+    return linha
+  })
 }
 
-// Prova do despacho pendente: a linha de vínculo com o id da delegação e, no mesmo prompt, o
-// id do trabalho do briefing (job de falha ou candidata de melhoria).
+// Prova do despacho pendente: o bloco canônico do briefing no prompt do subagente, fora de cerca de
+// código. A linha de vínculo sozinha e sem recuo (recuo também é bloco de código no markdown), a
+// abertura do briefing na linha não vazia seguinte e, no de falha, `Trabalho: <job>` na próxima.
+// Linha em branco entre elas e espaço no fim da linha não contam; preâmbulo antes do bloco é aceito.
+// Cerca aberta no meio do bloco também é citação: a linha cercada entra como null e não casa.
 function promptTemVinculo(prompt, pendente) {
-  const linhaDeVinculo = prompt.split(/\r?\n/).some((linha) => {
-    const ids = idsDoTexto(linha)
-    return ids.has(ETIQUETA_VINCULO) && ids.has(pendente.delegationId)
+  const abertura = ABERTURA_DO_BRIEFING[pendente.automation]?.(pendente.workId)
+  if (!abertura) return false
+  const vinculo = linhaDeVinculoDelegacao(pendente.delegationId)
+  const linhas = linhasForaDeCerca(prompt.split(/\r?\n/u).map((linha) => linha.trimEnd()))
+  return linhas.some((linha, indice) => {
+    if (linha !== vinculo) return false
+    const [primeira, segunda] = linhas.slice(indice + 1).filter((proxima) => proxima !== '')
+    if (primeira !== abertura) return false
+    return pendente.automation !== 'failure' || segunda === `Trabalho: ${pendente.workId}`
   })
-  if (!linhaDeVinculo) return false
-  const ids = idsDoTexto(prompt)
-  return ids.has(pendente.workId)
 }
 
 // Despachos desta sessão que esperam o início. Leitura pura, sem trava e sem sincronizar:
