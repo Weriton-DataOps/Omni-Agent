@@ -103,12 +103,29 @@ function inicializarGit(repo) {
   }
 }
 
-function commitGit(repo, message) {
-  for (const args of [['add', '.'], ['commit', '-m', message]]) {
-    const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true })
-    assert.equal(result.status, 0, result.stderr || result.stdout)
-  }
+// EN3.5: o artefato aprendido mora no ramo isolado; a release do dono o integra (avanço rápido).
+function integrarRamoIsolado(repo) {
+  const result = spawnSync('git', ['merge', '--ff-only', 'refs/heads/omni/evolucao'], {
+    cwd: repo,
+    encoding: 'utf8',
+    windowsHide: true
+  })
+  assert.equal(result.status, 0, result.stderr || result.stdout)
 }
+
+function statusGit(repo) {
+  const result = spawnSync('git', ['status', '--porcelain', '--untracked-files=all'], {
+    cwd: repo,
+    encoding: 'utf8',
+    windowsHide: true
+  })
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  return result.stdout.trim()
+}
+
+// O caminho legado (artefato na árvore de trabalho) segue no código para os jobs de raízes antigas
+// e para a CLI; os testes da recuperação legada o pedem de forma explícita.
+const materializarNaArvoreDeTrabalho = (casa, candidateId) => materializarMelhoriaConfigurada(casa, candidateId)
 
 function tool(sessionId, id, name, filePath) {
   return {
@@ -351,9 +368,11 @@ test('pipeline serializa duas regras prontas ate a primeira release ficar instal
       'ready'
     )
 
+    // EN3.5: a manutenção materializou no ramo isolado; o checkout segue limpo até o dono integrar.
+    assert.equal(statusGit(repo), '')
     const released = await processarReleasePendenteMelhoria(casa, {
       releaseOperational: async () => {
-        commitGit(repo, 'release first learned rule')
+        integrarRamoIsolado(repo)
         await marcarMelhoriaCarregada(casa, ready[0].id, {
           root: repo,
           version: '1.0.1',
@@ -496,7 +515,10 @@ test('baseline divergente recaptura o novo HEAD quando resta somente o artefato 
     }
     await proporMelhoriaOperacional(casa, input)
     const ready = await proporMelhoriaOperacional(casa, input)
-    await materializarMelhoriaComBaselineConfigurada(casa, ready.candidate.id)
+    // Recuperação legada: o artefato na árvore de trabalho. O par isolado está em evolucao-isolada.test.mjs.
+    await materializarMelhoriaComBaselineConfigurada(casa, ready.candidate.id, {
+      materialize: materializarNaArvoreDeTrabalho
+    })
     const oldBaseline = (await lerAutomacaoMelhorias(casa)).jobs[0].baselineCommitSha
 
     await writeFile(join(repo, 'history.txt'), 'commit concorrente controlado\n', 'utf8')

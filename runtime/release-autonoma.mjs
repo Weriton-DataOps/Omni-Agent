@@ -26,6 +26,8 @@ import {
 } from './publicacao.mjs'
 import { criarEvidenciaPromocao } from './rodada-personalidade.mjs'
 import { RESULTADO_AGUARDANDO_AUTORIDADE, RESULTADO_AUTORIDADE_INCERTA, decidirPreparo } from './publicacao.mjs'
+import { verificarArtefatoIsolado } from './ramo-isolado.mjs'
+import { entidadeDaCandidata } from './registro-entidades.mjs'
 
 const STORE_SCHEMA_VERSION = 1
 const STORE_CONTRACT = 'omni-autonomous-release-state-v1'
@@ -1796,6 +1798,53 @@ export async function recuperarBaselineReleaseOperacionalLegado({
   }
 }
 
+/**
+ * EN3.5: recaptura do baseline de um artefato do ramo isolado quando o HEAD do dono avançou. É o
+ * análogo de 'recapture-only-when-single-audited-artifact-remains': o artefato auditado continua
+ * verificável no ramo isolado (V1) e o checkout do dono não tem mudança nenhuma (o mesmo portão de
+ * repositório limpo, sem exceção). A árvore de trabalho não é lida: o artefato isolado nunca está lá.
+ */
+export async function recapturarBaselineReleaseIsolada({
+  casa,
+  candidateId,
+  sourceRepository,
+  repository = REPOSITORIO_GIT_PADRAO,
+  verificarIsolado = verificarArtefatoIsolado,
+  at
+} = {}) {
+  const root = await raizOperacionalConfigurada(casa, sourceRepository)
+  if (!root) return { result: 'source-repository-unconfigured', baseline: null }
+  const cycle = await lerCicloOperacional(casa)
+  const candidate = cycle.improvementCandidates.find((item) =>
+    item.id === candidateId && item.status === 'materialized-pending-release' && item.artifactRef
+  )
+  if (!candidate) return { result: 'candidate-not-awaiting-release', baseline: null }
+  const entidade = await entidadeDaCandidata(casa, candidate)
+  if (entidade?.artifact?.kind !== 'isolated-branch') return { result: 'isolated-artifact-not-recorded', baseline: null }
+  const verificado = await verificarIsolado({
+    root,
+    artefato: entidade.artifact,
+    entryId: candidate.artifactRef.entryId,
+    colecao: candidate.artifactRef.collection,
+    candidateFingerprint: candidate.fingerprint
+  })
+  if (!verificado.ok) {
+    return { result: 'isolated-artifact-missing', reason: verificado.reason, baseline: null, observationFingerprint: sha256(verificado.reason) }
+  }
+  const captured = await capturarBaselineReleaseOperacional({ casa, sourceRepository: root, repository, at })
+  if (captured.result !== 'captured') return { ...captured, baseline: null }
+  return {
+    result: 'recaptured-isolated-artifact',
+    baseline: captured.baseline,
+    observationFingerprint: sha256(JSON.stringify({
+      repositoryFingerprint: captured.baseline.repositoryFingerprint,
+      commitSha: captured.baseline.commitSha,
+      isolatedCommitSha: entidade.artifact.commitSha,
+      contentFingerprint: entidade.artifact.contentFingerprint
+    }))
+  }
+}
+
 function validarBaselineOperacional(baseline, root) {
   if (
     baseline?.contract !== BASELINE_CONTRACT ||
@@ -1941,6 +1990,97 @@ async function confirmarCandidataOperacionalCarregada(casa, candidateId, candida
   ) throw new Error('Readback carregado nao confirmou a melhoria operacional especifica.')
 }
 
+// EN3.5 (AC21): artefato materializado no ramo isolado. A release automática só verifica o commit
+// isolado (V1), aplica o mesmo portão de hoje (HEAD no baseline e checkout limpo, sem exceção) e,
+// com B1 concedido, devolve preparado: nada é escrito na árvore do dono, nada é commitado no ramo
+// dele e não há push. Integrar o ramo isolado é decisão do dono (classe C fica com ele).
+async function prepararReleaseIsoladaOperacional({
+  casa,
+  root,
+  candidate,
+  artefato,
+  baseline,
+  repository,
+  publicacao,
+  verificarIsolado,
+  at
+}) {
+  const reference = candidate.artifactRef
+  const identityFingerprint = sha256(JSON.stringify({
+    kind: 'operational-improvement-isolated',
+    candidateFingerprint: candidate.fingerprint,
+    semanticFingerprint: reference.semanticFingerprint,
+    isolatedCommitSha: artefato.commitSha,
+    contentFingerprint: artefato.contentFingerprint,
+    baselineCommitSha: baseline.commitSha,
+    baselineBranchFingerprint: baseline.branchFingerprint
+  }))
+  const recusa = (result, motivo) => ({
+    result,
+    isolated: true,
+    reason: motivo,
+    identityFingerprint,
+    publication: 'not-confirmed',
+    installedReadback: false,
+    workingTree: 'untouched',
+    errorFingerprint: sha256(`${result}:${motivo}`),
+    rawResponsesStored: false
+  })
+  const verificado = await verificarIsolado({
+    root,
+    artefato,
+    entryId: reference.entryId,
+    colecao: reference.collection,
+    candidateFingerprint: candidate.fingerprint
+  })
+  if (!verificado.ok) return recusa('artifact-missing', verificado.reason)
+  const head = await repository.head(root)
+  if (head.commitSha !== baseline.commitSha || head.branchFingerprint !== baseline.branchFingerprint) {
+    return recusa('baseline-diverged', 'baseline-head-diverged')
+  }
+  if ((await repository.status(root)).length > 0) {
+    return recusa('uncontrolled-repository-changes', 'isolated-release-requires-clean-checkout')
+  }
+  const autoridade = rastroDeAutoridade()
+  const pedidoDaRelease = { caminho: 'operacional', identidade: identityFingerprint, publicacao }
+  const decisao = autoridade.anotar(await decidirPublicacao(pedidoDaRelease, { casa, at, momento: 'despacho' }))
+  const preparoNoDespacho = autoridade.anotar(await decidirPreparo(pedidoDaRelease, { casa, at, momento: 'despacho' }))
+  const preparo = preparoNoDespacho.permitido
+    ? autoridade.anotar(await decidirPreparo(pedidoDaRelease, { casa, at, momento: 'antes-do-efeito' }))
+    : preparoNoDespacho
+  if (!preparo.permitido) {
+    return {
+      ...resultadoAguardandoAutoridade({ identityFingerprint, decisao: preparo, authority: autoridade.bloco('preparado') }),
+      isolated: true
+    }
+  }
+  autoridade.anotar(await decidirPreparo(pedidoDaRelease, { casa, at, momento: 'recibo' }))
+  return {
+    result: RESULTADO_PREPARADO,
+    classe: 'B1',
+    stage: 'prepared',
+    nextClass: 'C',
+    isolated: true,
+    identityFingerprint,
+    version: null,
+    releaseFingerprint: null,
+    evidenceFingerprint: artefato.contentFingerprint,
+    gatesFingerprint: null,
+    isolatedArtifact: {
+      branch: artefato.branch,
+      commitSha: artefato.commitSha,
+      contentFingerprint: artefato.contentFingerprint
+    },
+    publication: 'not-requested',
+    publicationDecision: decisao.permitido ? 'ramo-isolado-exige-integracao-do-dono' : decisao.motivo,
+    authority: autoridade.bloco('preparado'),
+    workingTree: 'untouched',
+    installedReadback: false,
+    loadedReadback: false,
+    rawResponsesStored: false
+  }
+}
+
 function transacaoOperacionalInicial(identityFingerprint, repositoryFingerprint, previous) {
   return {
     stage: 'precommit-retry',
@@ -1973,6 +2113,7 @@ export async function prepararReleaseAutonomaOperacional({
   confirmOperationalReadback = confirmarCandidataOperacionalInstalada,
   confirmOperationalLoadedReadback = confirmarCandidataOperacionalCarregada,
   readLoaded = confirmarRuntimeCarregado,
+  verificarIsolado = verificarArtefatoIsolado,
   publicacao,
   at
 } = {}) {
@@ -1985,6 +2126,15 @@ export async function prepararReleaseAutonomaOperacional({
     !['materialized-pending-release', 'installed-verified', 'loaded-verified'].includes(candidate.status) ||
     !candidate.artifactRef) {
     return { result: 'not-awaiting-release', candidateFingerprint: candidate?.fingerprint ?? null }
+  }
+  // EN3.5: o artefato do ramo isolado (registro de entidades, EN3.3) não está na árvore de trabalho.
+  const entidade = candidate.artifactRef.kind === 'portable-entry' && candidate.status === 'materialized-pending-release'
+    ? await entidadeDaCandidata(casa, candidate)
+    : null
+  if (entidade?.artifact?.kind === 'isolated-branch') {
+    return prepararReleaseIsoladaOperacional({
+      casa, root, candidate, artefato: entidade.artifact, baseline, repository, publicacao, verificarIsolado, at
+    })
   }
   const artifactPath = await verificarArtefatoOperacional(root, candidate)
   const releaseArtifacts = derivarArtefatosReleaseOperacional(candidate.artifactRef)

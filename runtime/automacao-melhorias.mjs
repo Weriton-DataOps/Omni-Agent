@@ -11,11 +11,12 @@ import {
 } from './ciclo-operacional.mjs'
 import {
   lerRepositorioCanonico,
-  materializarMelhoriaConfigurada,
+  materializarMelhoriaIsolada,
   registrarImplementacaoOperacional,
   registrarReadbackOperacionalCarregado,
   registrarReadbackOperacionalInstalado
 } from './evolucao.mjs'
+import { lerChaveIsolamento } from './ramo-isolado.mjs'
 import { verificarIntegridadeRelease } from './integridade-release.mjs'
 import { criarSolicitacaoDelegacao } from './porta-delegacao.mjs'
 import { aprenderMelhoria } from './aprendizado-resultados.mjs'
@@ -23,6 +24,7 @@ import {
   capturarBaselineReleaseOperacional,
   confirmarRuntimeCarregado,
   prepararReleaseAutonomaOperacional,
+  recapturarBaselineReleaseIsolada,
   recuperarBaselineReleaseOperacionalLegado
 } from './release-autonoma.mjs'
 
@@ -64,6 +66,9 @@ const SERIAL_PIPELINE_STATES = new Set([
   'reported-unverified',
   'awaiting-release'
 ])
+// Baseline recuperado: o legado (só o artefato auditado na árvore) e o isolado (EN3.5: artefato
+// verificado no ramo isolado e checkout sem mudança nenhuma).
+const BASELINE_RECUPERADO = new Set(['recovered-single-audited-artifact', 'recaptured-isolated-artifact'])
 const TERMINAL_OR_COMPLETED_DELEGATION_STATES = new Set([
   'verified',
   'closed',
@@ -400,10 +405,22 @@ export async function sincronizarAutomacaoMelhorias(casa, { at } = {}) {
   })
 }
 
+// EN3.5: resultados da materialização isolada que deixam o job em preparado, esperando o dono:
+// vazamento no checkout (a materialização isolada se desliga), chave desligada e entidade ambígua.
+const MATERIALIZACAO_AGUARDA_DONO = new Set([
+  'isolated-tree-leaked',
+  'isolated-materialization-disabled',
+  'ambiguous-entity'
+])
+// Preparado que a chave do isolamento explica: com a chave religada pelo dono, a causa deixou de
+// valer e o job retoma a materialização. Entidade ambígua não retoma sozinha: espera o dono (V2).
+const PREPARADO_RETOMAVEL = new Set(['isolated-tree-leaked', 'isolated-materialization-disabled']
+  .map((motivo) => hash(`${PREPARED_STATE}:${motivo}`)))
+
 export async function materializarMelhoriaComBaselineConfigurada(casa, candidateId, {
   at,
   captureBaseline = capturarBaselineReleaseOperacional,
-  materialize = materializarMelhoriaConfigurada
+  materialize = materializarMelhoriaIsolada
 } = {}) {
   const timestamp = agora(at)
   const cycle = await lerCicloOperacional(casa)
@@ -413,7 +430,19 @@ export async function materializarMelhoriaComBaselineConfigurada(casa, candidate
   if (!candidate) return { result: 'not-ready', candidateId }
   const learned = await ativarAprendizadosOperacionais(casa, { candidateId, at: timestamp })
   if (learned.memoryIds.length) return { result: 'learned', candidateId, memoryIds: learned.memoryIds }
+  // Árvore isolada que vazou desliga a materialização até o dono corrigir: nada é capturado.
+  if (materialize === materializarMelhoriaIsolada) {
+    const chave = await lerChaveIsolamento(casa)
+    if (chave.state !== 'enabled') {
+      return { result: 'isolated-materialization-disabled', candidateId, reason: chave.reason }
+    }
+  }
   const automation = await lerAutomacaoMelhorias(casa)
+  // Terminal e preparado não reabrem com a mesma entrada (SEM_REABERTURA): nada é capturado de novo.
+  const existente = automation.jobs.find((item) => item.candidateId === candidateId && item.state !== 'completed')
+  if (existente && SEM_REABERTURA.has(existente.state) && !PREPARADO_RETOMAVEL.has(existente.reasonFingerprint)) {
+    return { result: existente.state, candidateId, jobFingerprint: hash(existente.id) }
+  }
   const pipelineOwner = automation.jobs
     .filter((item) => item.candidateId !== candidateId && SERIAL_PIPELINE_STATES.has(item.state))
     .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id))[0]
@@ -432,8 +461,15 @@ export async function materializarMelhoriaComBaselineConfigurada(casa, candidate
     at: timestamp
   })
   if (captured.result !== 'captured') return { ...captured, candidateId }
-  await alterar(casa, (store) => {
+  const preso = await alterar(casa, (store) => {
     let job = store.jobs.find((item) => item.candidateId === candidateId && item.state !== 'completed')
+    if (job && SEM_REABERTURA.has(job.state)) {
+      // Corrida com outra escrita: só o preparado retomável reabre, e volta ao início da série.
+      if (!PREPARADO_RETOMAVEL.has(job.reasonFingerprint)) return { job, bloqueado: true }
+      job.state = 'baseline-captured'
+      job.retryAt = null
+      job.releaseRetryAt = null
+    }
     if (!job) {
       job = {
         id: `improvement-job-${randomUUID()}`,
@@ -472,9 +508,23 @@ export async function materializarMelhoriaComBaselineConfigurada(casa, candidate
     job.baselineCapturedAt = captured.baseline.capturedAt
     job.reasonFingerprint = null
     job.updatedAt = timestamp
-    return job
+    return { job, bloqueado: false }
   })
-  const result = await materialize(casa, candidateId)
+  if (preso.bloqueado) return { result: preso.job.state, candidateId, jobFingerprint: hash(preso.job.id) }
+  const result = await materialize(casa, candidateId, { baseline: captured.baseline, at: timestamp })
+  if (MATERIALIZACAO_AGUARDA_DONO.has(result?.result)) {
+    // Não fica em baseline-captured (estado serial): o job sai da fila em preparado, com motivo.
+    await alterar(casa, (store) => {
+      const job = store.jobs.find((item) => item.candidateId === candidateId && item.state === 'baseline-captured')
+      if (!job) return null
+      job.state = PREPARED_STATE
+      job.reasonFingerprint = hash(`${PREPARED_STATE}:${result.result}`)
+      job.retryAt = null
+      job.releaseRetryAt = null
+      job.updatedAt = timestamp
+      return job
+    })
+  }
   await sincronizarAutomacaoMelhorias(casa, { at: timestamp })
   return result
 }
@@ -906,7 +956,8 @@ export async function processarReleasePendenteMelhoria(casa, {
   at,
   releaseOperational = prepararReleaseAutonomaOperacional,
   recoverInstalled = tentarReadbackDaReleaseCarregada,
-  recoverBaseline = recuperarBaselineReleaseOperacionalLegado
+  recoverBaseline = recuperarBaselineReleaseOperacionalLegado,
+  recaptureIsolated = recapturarBaselineReleaseIsolada
 } = {}) {
   const timestamp = agora(at)
   await sincronizarAutomacaoMelhorias(casa, { at: timestamp })
@@ -1008,19 +1059,25 @@ export async function processarReleasePendenteMelhoria(casa, {
     }
   }
   if (release.result === 'baseline-diverged') {
-    const recovered = await recoverBaseline({
+    // A recuperação legada lê a árvore de trabalho; o artefato isolado (EN3.5) nunca está lá: a
+    // recaptura dele confere o commit isolado e exige o checkout limpo (o mesmo portão, sem exceção).
+    // Quem diz onde o artefato mora é a própria release (`isolated`), lida do registro de entidades.
+    const recoveryInput = {
       casa,
       candidateId: candidate.id,
       sourceRepository: configuration.sourceRepository,
       at: timestamp
-    })
-    if (recovered.result === 'recovered-single-audited-artifact' && recovered.baseline) {
+    }
+    const recovered = release.isolated === true
+      ? await recaptureIsolated(recoveryInput)
+      : await recoverBaseline(recoveryInput)
+    if (BASELINE_RECUPERADO.has(recovered.result) && recovered.baseline) {
       const recaptured = await persistirBaselineRecuperado(
         casa,
         job.id,
         recovered.baseline,
         timestamp,
-        'baseline-diverged-recaptured'
+        release.isolated === true ? 'isolated-baseline-recaptured' : 'baseline-diverged-recaptured'
       )
       return {
         result: 'baseline-recaptured',
@@ -1044,7 +1101,8 @@ export async function processarReleasePendenteMelhoria(casa, {
       current.reasonFingerprint = null
     } else if (release.result === PREPARED_STATE) {
       current.state = PREPARED_STATE
-      current.reasonFingerprint = hash(`${PREPARED_STATE}:${release.releaseFingerprint ?? 'sem-impressao'}`)
+      current.reasonFingerprint = hash(`${PREPARED_STATE}:${release.releaseFingerprint ??
+        release.isolatedArtifact?.contentFingerprint ?? 'sem-impressao'}`)
       current.retryAt = null
       current.releaseRetryAt = null
     } else if (tetoAtingido(current, policy)) {
