@@ -356,7 +356,9 @@ async function lock(casa) {
       await new Promise((resolveWait) => setTimeout(resolveWait, 50))
     }
   }
-  throw new Error('A automação de falhas está ocupada por outra escrita.')
+  throw Object.assign(new Error('A automação de falhas está ocupada por outra escrita.'), {
+    code: 'OMNI_FALHAS_TRAVA_OCUPADA'
+  })
 }
 
 // Carga sob a trava (lock), pela ponte do omni.db; lerAutomacaoFalhas segue no arquivo (desvio 8).

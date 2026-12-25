@@ -91,20 +91,6 @@
       "depois": "o teste usa a telemetria real; a rodada com as 6 etapas grava"
     },
     {
-      "id": "F08",
-      "arquivo": "testes/automacao-falhas.test.mjs",
-      "ancora": "async function iniciarTrabalhoReal",
-      "linhas": "93-121 (campo em 108)",
-      "afirmaHoje": "o helper do início real manda delegation_id no SubagentStart; o Claude Code não manda esse campo",
-      "defeito": "os testes que usam o helper (:55, :173, :218, :281, :422, :460 e testarCorrecaoFalha) passam sem o caminho real do host",
-      "refs": ["X17", "X3", "caso C", "P1-13"],
-      "acDaCorrecao": "AC18",
-      "acao": "inverter",
-      "inverteEm": "EN3.1",
-      "depois": "o helper manda o payload que o host manda; a correlação vem da alternativa provada no X17 (por exemplo tool_use_id do Agent) ou a lacuna fica registrada",
-      "observacao": "nenhuma EN do G8 põe o X17 no campo corrigido; o EN3.1 diz que o X17 vira portão do G4"
-    },
-    {
       "id": "F10",
       "arquivo": "testes/automacao-falhas.test.mjs",
       "ancora": "eval concluido nao rouba do subagente o fechamento com evidencia",
@@ -116,19 +102,6 @@
       "acao": "inverter",
       "inverteEm": "EN3.1",
       "depois": "relatada, verificada pelo Omni, encerrada; o job conclui depois"
-    },
-    {
-      "id": "F11",
-      "arquivo": "testes/acao-subagente-hook-real.test.mjs",
-      "ancora": "executor despachado pelo job de falha grava suas ferramentas no ledger pelo hook real",
-      "linhas": "40-71 (asserção 59)",
-      "afirmaHoje": "SubagentStart sem delegation_id toma o job pendente da sessão (state running) pela heurística da única pendência",
-      "defeito": "caso C: subagente alheio na sessão com job pendente vira executor",
-      "refs": ["X3", "caso C", "P1-13"],
-      "acDaCorrecao": "AC18",
-      "acao": "inverter",
-      "inverteEm": "EN3.1",
-      "depois": "início sem correlação explícita fica sem vínculo e não toma o job de ninguém"
     },
     {
       "id": "F12",
@@ -195,7 +168,7 @@
     { "arquivo": "testes/automacao-melhorias.test.mjs", "linhas": [319], "motivo": "a serialização da release é regressão do EN5.6; só o bloqueio do preparo é fixador (F04)" },
     { "arquivo": "testes/executor-eval-personalidade.test.mjs", "linhas": [79, 109, 332, 389, 433, 513, 555, 611, 658], "motivo": "pontos válidos (EN2.3); o dublê releasePreparada devolve published-loaded-verified e muda de valor quando o contrato de publicação mudar (EN1.5, EN5.8), sem mudar a asserção de cada caso" },
     { "arquivo": "testes/hook-varredura.test.mjs", "linhas": [38, 54, 68, 93, 113, 141, 158, 172], "motivo": "ordem, isolamento de falha, sigilo e single-flight; só o dublê e a asserção :51 são fixadores (F07)" },
-    { "arquivo": "testes/automacao-falhas.test.mjs", "linhas": [35, 55, 173, 218, 232, 260, 281, 368, 403, 460], "motivo": "asserções válidas; os que usam iniciarTrabalhoReal mudam só pelo helper (F08)" },
+    { "arquivo": "testes/automacao-falhas.test.mjs", "linhas": [35, 55, 173, 218, 232, 260, 281, 368, 403, 460], "motivo": "asserções válidas; os que usam iniciarTrabalhoReal mudaram só pelo helper (F08, invertido no EN3.1)" },
     { "arquivo": "testes/ciclo-operacional.test.mjs", "linhas": [429, 626], "motivo": "regressão do EN3.1" },
     { "arquivo": "testes/varredura-diaria.test.mjs", "linhas": [296], "motivo": "retomada do cursor sem revarrer é comportamento certo do V36; vigiar no EN5.12 a linha de ativação de 27/08 lida no dia 28" },
     { "arquivo": "testes/adaptador-claude-delegacao.test.mjs", "linhas": [46], "motivo": "contrato da correlação explícita por delegation_id (ramo válido)" },
