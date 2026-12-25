@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 
 import { createBuildTurnContext } from '../dist/application/build-turn-context/build-turn-context.js'
 import { lerAtalhos, registrarUsoAtalhos, selecionarAtalhosRelevantes } from './atalhos.mjs'
-import { lerCicloOperacional } from './ciclo-operacional.mjs'
+import { lerCicloOperacionalSemGravar } from './ciclo-operacional.mjs'
 import { lerMemoria, registrarUsoMemorias } from './memoria.mjs'
 import { lerPersistenciaContexto } from './persistencia-contexto.mjs'
 import { lerPersonalidadeAtiva } from './personalidade.mjs'
@@ -33,8 +33,11 @@ const construirContexto = createBuildTurnContext({
   loadBudgetPolicy: () => lerJson(caminhos.budgetPolicy),
   loadArchitecture: () => lerJson(caminhos.architecture),
   loadStructuredContext: lerPersistenciaContexto,
+  // Ler não grava (EN3.2): o contexto do turno só lê o ciclo. Sem a trava, um gravador ocupado não soma
+  // espera ao UserPromptSubmit (limite de 10 s do host) nem derruba a projeção da memória; o gravador troca
+  // o arquivo inteiro por rename, então a leitura vê o ciclo anterior ou o novo, nunca meio.
   loadOperationalCycle: async (home) => {
-    const local = await lerCicloOperacional(home)
+    const { store: local } = await lerCicloOperacionalSemGravar(home)
     try {
       const missions = comBancoDaCasa(home, 'omni', (db) => listarMissoesAtivas(db))
       if (missions.length === 0) return local

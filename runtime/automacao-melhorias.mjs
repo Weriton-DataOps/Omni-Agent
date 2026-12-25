@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import {
   atualizarDelegacao,
   lerCicloOperacional,
+  lerCicloOperacionalSemGravar,
   renovarLeaseDelegacaoPendente,
   verificarEFecharDelegacaoImplementacao
 } from './ciclo-operacional.mjs'
@@ -639,7 +640,9 @@ function novoJob(candidate, state, timestamp) {
  * O registro canônico (EN3.3) guarda a lição separada do artefato.
  */
 export async function ativarAprendizadosOperacionais(casa, { candidateId, at } = {}) {
-  const cycle = await lerCicloOperacional(casa)
+  // Ler não grava (EN3.2): as candidatas só são lidas aqui, a cada UserPromptSubmit. A trava do ciclo fica
+  // para quem grava; um gravador ocupado não soma espera ao turno (limite de 10 s do host).
+  const { store: cycle } = await lerCicloOperacionalSemGravar(casa)
   const timestamp = agora(at)
   const receipts = []
   for (const candidate of cycle.improvementCandidates) {

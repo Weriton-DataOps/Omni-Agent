@@ -123,17 +123,20 @@ test('árbitro: trava da automação de falhas ocupada e store dela em contrato 
   }
 })
 
-test('observador de prompt: a trava do ciclo ocupada chega ao campo da observação com o código, como no aprendizado', async () => {
+test('observador de prompt: a trava do ciclo ocupada chega ao campo da observação com o código; o aprendizado e o contexto só leem e não esperam a trava', async () => {
   const ambiente = await sessaoAtiva('omni-codigo-observador-ciclo-')
   const trava = join(ambiente.casa, 'runs', 'operational-cycle.lock')
   try {
     await ocupar(trava)
     const saida = await tratarHook(pedido(ambiente, 'Revise o resumo sintetico do dia.'), ambiente.env)
     assert.match(texto(saida), /observador-prompt-operacional: Error\/OMNI_CICLO_TRAVA_OCUPADA/u)
-    assert.match(texto(saida), /aprendizado-operacional: Error\/OMNI_CICLO_TRAVA_OCUPADA/u)
     assert.doesNotMatch(texto(saida), ERRO_SEM_CODIGO('observador-prompt-operacional'))
-    assert.doesNotMatch(texto(saida), ERRO_SEM_CODIGO('aprendizado-operacional'))
     assert.doesNotMatch(texto(saida), TEXTO_DO_ERRO)
+    // Ler não grava (EN3.2; revisão do #43, latência perto do limite de 10 s): o aprendizado e o contexto
+    // da memória só leem o ciclo e não esperam a trava; o observador (grava) e o árbitro (lê no despacho)
+    // seguem degradando com o código. O do aprendizado segue provado com a trava do store de melhorias.
+    assert.doesNotMatch(texto(saida), /aprendizado-operacional:/u)
+    assert.doesNotMatch(texto(saida), /contexto-memoria:/u)
   } finally {
     await unlink(trava).catch(() => undefined)
     await rm(ambiente.raiz)
