@@ -21,7 +21,7 @@ import {
 import { recibosVetados, unirVetos } from '../recibos-evolucao.mjs'
 import { BANCOS } from './esquemas.mjs'
 import {
-  ESPERA_OCUPADO_MS, agoraIso, carregarSqlite, comBancoDaCasa, exigirQuiescencia, fotografarBanco, maquinaAtual, migrarBancosDaCasa, pastaDoBanco, sha256, transacao
+  ESPERA_OCUPADO_MS, QUIESCENCIA_NAO_PROVADA, agoraIso, carregarSqlite, comBancoDaCasa, exigirQuiescencia, fotografarBanco, maquinaAtual, migrarBancosDaCasa, pastaDoBanco, sha256, transacao
 } from './banco.mjs'
 import { escreverEstado, recomporEstado, shaDoEstado } from './loja-estados.mjs'
 import { PARAMETROS_PADRAO, PacoteCofreError, abrirPacote, conferirFrase, selarPacote } from './pacote-cofre.mjs'
@@ -347,6 +347,12 @@ function importarPastaDaCasa(casa, origem, manifesto, { substituir, env, agora, 
         exigirQuiescencia(para, env)
         dobrados.add(para)
       } catch (erro) {
+        // Fora de WAL a chamada não prova nada (a troca vinga com conexão aberta): sem outra prova, não é
+        // uso aprovado, e a importação devolve tudo em vez de presumir que ninguém segura o banco.
+        if (erro?.code === QUIESCENCIA_NAO_PROVADA) {
+          throw new PacoteCasaError('quiescencia-nao-provada',
+            `O ${basename(para)} antigo não está em WAL, e só em WAL a importação prova que nenhuma conexão o segura; sem essa prova ela não substitui e o banco anterior voltou ao lugar.`)
+        }
         if (erro?.code !== 'OMNI_BANCO_COM_CONEXAO') throw erro
         throw new PacoteCasaError('casa-ocupada',
           `Uma conexão ainda segura o ${basename(para)} antigo depois da troca; a importação não substitui o que pode estar sendo gravado. Feche o Omni (servir, ilha e sessões) e tente de novo.`)
