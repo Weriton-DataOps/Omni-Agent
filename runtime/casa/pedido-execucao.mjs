@@ -3,6 +3,8 @@
 // Actions (runtime/maos-actions.mjs), e a devolução também passa por elas.
 import { resolve, sep } from 'node:path'
 
+import { geracaoDaExecucao } from '../actions/vinculo-atualizacao.mjs'
+
 // O dono é a pasta, e só ela (Weriton, 10/12: "lens não é com você"). Sem dono, ou com o dono fechado, a
 // execução espera; nunca vai para a sessão de outro projeto, nem a do Actions, nem a do Omni.
 //   - com projeto: a pasta dele (projeto que o projetos.md não conhece, ou sem pasta, não tem dono);
@@ -140,7 +142,9 @@ export function montarPedido(ex, { projeto, ponto, maos, resposta, eventoRespost
   if (autoridade?.consultaId) {
     linhas.push(`- autoridade no despacho: consulta ${autoridade.consultaId} (${autoridade.resultado}, ${autoridade.motivo}); cite o ID no recibo.`)
   }
-  const cmd = `node "${maos}" execucao ${ex.id}`
+  // A geração vai em cada comando de recibo: o recibo tardio de um pedido anterior à reabertura chega
+  // dizendo a geração dele e só anota no servidor (revisão do #43).
+  const cmd = `node "${maos}" execucao ${ex.id} --geracao ${geracaoDaExecucao(ex)}`
   linhas.push(
     `- começou / marco no meio: ${cmd} --estado andando --nota "<uma linha>"`,
     ...(origem.de === 'conversa'

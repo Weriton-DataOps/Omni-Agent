@@ -118,7 +118,7 @@ test('fila com uma: sessão da pasta do projeto, assume, entrega o pedido gravad
   assert.deepEqual(assumir.corpo, { sessao: 'station-2' })
   assert.deepEqual(entregas, [{ nome: 'station-2', arquivo: `P:\\${ID}-1.md` }])
   const pedido = pedidos.get(`P:\\${ID}-1.md`)
-  for (const trecho of ['migra o card', '## Projeto: Station', 'Pasta: C:\\U\\Station', '- Fase 1 — 05/11/2026', '## Ponto do Actions: Card novo (card-novo)', `node "M.mjs" execucao ${ID} --estado concluida`]) {
+  for (const trecho of ['migra o card', '## Projeto: Station', 'Pasta: C:\\U\\Station', '- Fase 1 — 05/11/2026', '## Ponto do Actions: Card novo (card-novo)', `node "M.mjs" execucao ${ID} --geracao 1 --estado concluida`]) {
     assert.ok(pedido.includes(trecho), trecho)
   }
   const ex = o.fila.get(ID)

@@ -200,7 +200,15 @@ test('EN1.3 Q22: reabrir só pela tela, com a geração seguinte; comentário e 
   assert.equal(actions.atender('POST', `/v1/actions/execucoes/${id}/estado`, { estado: 'andando', geracao: 2 }, 'visita').corpo.dados.estado, 'andando')
 
   // a resposta dele pela tela numa concluída também reabre, com a geração seguinte
-  actions.atender('POST', `/v1/actions/execucoes/${id}/estado`, { estado: 'concluida', nota: 'feito de novo' }, 'visita')
+  // Inversão documentada (revisão do #43): antes, o relato sem geração valia como corrente mesmo depois
+  // da reabertura, e era assim que este passo concluía a geração 2. Agora o relato sem geração, depois de
+  // uma reabertura, não diz a que geração pertence: anota como incerto e o estado não se mexe. O recibo
+  // da sessão diz a geração do pedido (o montarPedido a escreve em cada comando).
+  const semGeracao = actions.atender('POST', `/v1/actions/execucoes/${id}/estado`, { estado: 'concluida', nota: 'feito de novo' }, 'visita')
+  assert.equal(semGeracao.corpo.dados.estado, 'andando', 'relato sem geração depois da reabertura não conclui')
+  assert.equal(ler().eventos.at(-1).motivo, 'relato-sem-geracao-apos-reabertura')
+  assert.equal(ler().eventos.at(-1).incerto, true)
+  actions.atender('POST', `/v1/actions/execucoes/${id}/estado`, { estado: 'concluida', nota: 'feito de novo', geracao: 2 }, 'visita')
   assert.equal(actions.atender('POST', `/v1/actions/execucoes/${id}/responder`, { texto: 'refaz com o número novo' }, 'tela').status, 200)
   ex = ler()
   assert.equal(ex.estado, 'na fila')

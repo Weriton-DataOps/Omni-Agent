@@ -174,8 +174,13 @@ const NOTA_ESPERA = 'sem sessão agora: segue na fila até abrir uma sessão'
 const esperaPorSessao = (ex, estado) => estado === 'sem sessão' && !ex.importada && Boolean(marcaDe(ex.instrucao))
 
 // muda o estado e acrescenta o evento. Concluída, bloqueada e falhou deixam rastro no ponto.
-// `geracao` (opcional, EN1.3): quem a diz escreve naquela geração. Relato de geração antiga vira anotação
-// e não muda o estado atual (Q22); geração futura ou inválida é recusada. Sem ela, vale a corrente.
+// `geracao` (EN1.3): quem a diz escreve naquela geração. Relato de geração antiga vira anotação e não muda
+// o estado atual (Q22); geração futura ou inválida é recusada. O pedido montado leva a geração em cada
+// comando de recibo (montarPedido), e o carteiro diz a que leu.
+// Sem ela (recibo legado, de pedido montado antes do vínculo): na geração 1 só existe uma geração e vale a
+// corrente; depois de uma reabertura o legado não diz a que geração pertence, então não vale como corrente
+// nem como geração nova: vira anotação incerta e o estado não se mexe (revisão do #43). O dono, pela tela,
+// segue sem precisar dela: a tela age sempre sobre a geração que ele vê.
 // O reenvio pela tela de uma execução terminal (concluída, falhou) é reabertura: abre a geração seguinte.
 export function atualizarExecucao(db, op, id, { estado, nota = '', destino, geracao } = {}) {
   const c = contexto(op)
@@ -192,6 +197,12 @@ export function atualizarExecucao(db, op, id, { estado, nota = '', destino, gera
           nota: `relato da geração ${geracao} anotado, sem mudar o estado (${estado}${nota ? `: ${limpo(nota, 1000)}` : ''})` })
         return
       }
+    } else if (c.ator !== 'tela' && geracaoDe(atual) > 1) {
+      anotada = true
+      atual.eventos.push({ em: c.agora, estado: atual.estado, geracao: geracaoDe(atual), anotacao: true, incerto: true,
+        motivo: 'relato-sem-geracao-apos-reabertura',
+        nota: `relato sem geração anotado como incerto, sem mudar o estado (${estado}${nota ? `: ${limpo(nota, 1000)}` : ''})` })
+      return
     }
     if (c.ator === 'tela' && estado === 'na fila' && terminalNoContrato(atual)) reabrir(atual, 'reenvio-tela', 'reenvio pela tela do Actions')
     else if (terminalNoContrato(atual)) {
