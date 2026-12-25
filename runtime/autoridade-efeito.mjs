@@ -12,6 +12,8 @@
 // próprio solicitante, configuração do host (autoMode). Origem indeterminada só lê.
 // EN2.2: o pedido do dono com origem verificada é uma das fontes que o avaliador lê e entra no registro
 // por uma porta só (registrarPedidoDoDono); a evidência é recusada nessa porta, sem gravar.
+// EN2.5: a concessão de política só entra no registro como proposta (registrarConcessaoProposta), e
+// proposta não vale. Nenhuma função deste módulo grava "vigente": a aprovação é do dono, na implantação.
 // A autorização permanente antiga de autocorreção (autoridade.json, standingSelfCorrection) e as
 // fontes legacy-unscoped e untracked-delegation são reconhecidas e nunca viram concessão: a decisão
 // D5 do dono ainda não saiu, e este módulo não cria, amplia nem extingue nenhuma delas.
@@ -37,6 +39,7 @@ import {
   CANAIS_ORIGEM,
   CLASSES_CONCEDIVEIS,
   CLASSES_EFEITO,
+  CONDICOES_CONCESSAO,
   CONTRATO_AVALIADOR,
   CONTRATO_CONCESSOES,
   FRONTEIRAS,
@@ -44,6 +47,7 @@ import {
   MOMENTOS,
   MOTIVOS_NEGAR,
   MOTIVOS_PERMITIR,
+  validarConcessao,
   validarConsulta,
   validarParConsultaDecisao,
   validarRegistroConcessoes
@@ -70,6 +74,7 @@ const SEM_ESPACO = /^\S+$/
 const MAQUINA = /^[a-z0-9][a-z0-9._-]{0,252}$/
 const INSTANTE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/
 const MAXIMO_COMANDOS = 2000
+const MAXIMO_CONCESSOES = 1000
 const MAXIMO_REVOGACOES = 2000
 const MAXIMO_CONSUMOS = 2000
 const MAXIMO_RECIBOS = 2000
@@ -586,6 +591,127 @@ export async function revogarAutoridade(casa, entrada) {
     if (registro.revogacoes.length >= MAXIMO_REVOGACOES) throw new Error('Registro de revogacoes cheio: compactacao ainda nao existe.')
     registro.revogacoes.push(revogacao)
     return { valor: structuredClone(revogacao) }
+  })
+}
+
+// EN2.5 · Concessão de política A/B1 preparada, não vigente (r34 AC17; D4 resolvida: preparo agora,
+// aprovação do dono na implantação; P1-8; AO.5; 65; 106.2b). O rascunho entra no registro de concessões
+// no formato que o EN2.1 já grava e lê (106.2b, mesmo validador da fundação), sempre como proposta, e
+// proposta não vale (julgarConcessao). Esta API não recebe estado: não há caminho de código que
+// promova a proposta; escopo errado vira nova versão (geração nova, também proposta), nunca edição.
+export const ESTADO_DA_PROPOSTA = 'proposta'
+// Nunca entram em concessão prévia (106.2b): push, PR, merge e publicação ficam com o dono.
+export const OPERACOES_FORA_DE_CONCESSAO = Object.freeze(['git.push', 'git.pr', 'git.merge', 'release.publicar'])
+const ENTRADA_PROPOSTA_OBRIGATORIA = Object.freeze(['id', 'escopo', 'limite', 'validade', 'canal'])
+const ENTRADA_PROPOSTA_OPCIONAL = Object.freeze(['maquina', 'outrasMaquinas'])
+
+function congelarFundo(valor) {
+  if (valor !== null && typeof valor === 'object') {
+    for (const item of Object.values(valor)) congelarFundo(item)
+    Object.freeze(valor)
+  }
+  return valor
+}
+
+/**
+ * Escopo do rascunho da rotina (linha do EN2.5 no plano): classes A e B1; alvo = ramo isolado, árvore
+ * isolada ou casa de teste; escrita de arquivo e commit local; nunca push. Uma vez por ciclo. A validade
+ * e o canal ficam para quem prepara (rascunhoDaConcessaoDaRotina); o estado não existe na entrada.
+ */
+export const RASCUNHO_CONCESSAO_ROTINA = congelarFundo({
+  id: 'politica-rotina-a-b1',
+  escopo: {
+    classes: ['A', 'B1'],
+    alvos: [
+      { recurso: 'omni-agent:ramo-isolado', operacoes: ['arquivo.escrever', 'git.commit-local'], ambiente: 'casa' },
+      { recurso: 'omni-agent:arvore-isolada', operacoes: ['arquivo.escrever', 'git.commit-local'], ambiente: 'casa' },
+      { recurso: 'omni:casa-de-teste', operacoes: ['arquivo.escrever'], ambiente: 'teste' }
+    ]
+  },
+  limite: { quantidadePorCiclo: 1, versoes: [] }
+})
+
+/** Entrada de registrarConcessaoProposta para o rascunho da rotina (cópia nova a cada chamada). */
+export function rascunhoDaConcessaoDaRotina({ validade, canal, maquina } = {}) {
+  return {
+    ...structuredClone(RASCUNHO_CONCESSAO_ROTINA),
+    validade: ehObjeto(validade) ? { ...validade } : validade,
+    canal,
+    ...(maquina === undefined ? {} : { maquina })
+  }
+}
+
+// Forma canônica do que a entrada decide (sem estado, geração nem instantes): compara versões.
+function conteudoDaProposta(concessao) {
+  return JSON.stringify({
+    canal: concessao.concedidaPor.canal,
+    classes: concessao.escopo.classes,
+    alvos: concessao.escopo.alvos.map((alvo) => ({ recurso: alvo.recurso, operacoes: alvo.operacoes, ambiente: alvo.ambiente })),
+    maquina: concessao.maquina,
+    outrasMaquinas: concessao.outrasMaquinas.map((item) => ({ maquina: item.maquina, frescorAte: item.frescorAte })),
+    limite: { quantidadePorCiclo: concessao.limite.quantidadePorCiclo, versoes: concessao.limite.versoes },
+    validade: { de: concessao.validade.de, ate: concessao.validade.ate }
+  })
+}
+
+/**
+ * Grava o rascunho de uma concessão de política, sempre como proposta (EN2.5). Entrada fechada: id,
+ * escopo, limite, validade e canal (do dono, por onde a aprovação virá), mais máquina e outras máquinas
+ * opcionais; estado, geração, instantes, condições e revogação não são da entrada. Operação de push,
+ * PR, merge ou publicação é recusada. O instante gravado é o real e as condições são as fixas de 106.2b.
+ * O mesmo conteúdo do rascunho mais recente devolve o que existe, sem gravar; conteúdo diferente vira
+ * geração nova, também proposta; nenhuma concessão já gravada é editada.
+ */
+export async function registrarConcessaoProposta(casa, entrada) {
+  const erros = []
+  if (!ehObjeto(entrada)) {
+    erros.push('entrada: precisa ser objeto')
+  } else {
+    for (const campo of ENTRADA_PROPOSTA_OBRIGATORIA) if (!Object.hasOwn(entrada, campo)) erros.push(`entrada.${campo}: ausente`)
+    for (const campo of Object.keys(entrada)) {
+      if (campo === 'estado') erros.push('entrada.estado: fora do contrato; esta API so grava proposta e quem aprova e o dono, na implantacao')
+      else if (![...ENTRADA_PROPOSTA_OBRIGATORIA, ...ENTRADA_PROPOSTA_OPCIONAL].includes(campo)) erros.push(`entrada.${campo}: fora do contrato`)
+    }
+  }
+  if (erros.length > 0) throw new Error(`Concessao proposta fora do contrato: ${erros.join('; ')}`)
+  const operacoes = Array.isArray(entrada.escopo?.alvos)
+    ? entrada.escopo.alvos.flatMap((alvo) => (Array.isArray(alvo?.operacoes) ? alvo.operacoes : []))
+    : []
+  const proibidas = [...new Set(operacoes.filter((operacao) => OPERACOES_FORA_DE_CONCESSAO.includes(operacao)))]
+  if (proibidas.length > 0) {
+    throw new Error(`Concessao proposta fora do contrato: ${proibidas.join(', ')} nunca entra em concessao previa (106.2b).`)
+  }
+  // Valida a forma que vai para o disco: o validador da fundação deixa passar campo undefined em memória,
+  // que some na serialização e deixaria o registro ilegível na leitura seguinte.
+  const proposta = JSON.parse(JSON.stringify({
+    id: entrada.id,
+    geracao: 1,
+    estado: ESTADO_DA_PROPOSTA,
+    concedidaPor: { canal: entrada.canal },
+    concedidaEm: agoraReal().toISOString(),
+    escopo: entrada.escopo,
+    maquina: entrada.maquina ?? maquinaAtual(),
+    outrasMaquinas: entrada.outrasMaquinas ?? [],
+    limite: entrada.limite,
+    validade: entrada.validade,
+    condicoes: [...CONDICOES_CONCESSAO],
+    revogacao: null
+  }))
+  const validacao = validarConcessao(proposta)
+  if (!validacao.ok) throw new Error(`Concessao proposta fora do contrato: ${validacao.erros.join('; ')}`)
+  const conteudo = conteudoDaProposta(proposta)
+  return alterarRegistro(casa, (registro) => {
+    const lista = registro.concessoes.concessoes
+    const ultima = lista
+      .filter((item) => item.id === proposta.id)
+      .reduce((maior, item) => (maior === null || item.geracao > maior.geracao ? item : maior), null)
+    if (ultima && ultima.estado === ESTADO_DA_PROPOSTA && conteudoDaProposta(ultima) === conteudo) {
+      return { semMudanca: true, valor: structuredClone(ultima) }
+    }
+    if (lista.length >= MAXIMO_CONCESSOES) throw new Error('Registro de concessoes cheio: compactacao ainda nao existe.')
+    const nova = { ...structuredClone(proposta), geracao: (ultima?.geracao ?? 0) + 1 }
+    lista.push(nova)
+    return { valor: structuredClone(nova) }
   })
 }
 

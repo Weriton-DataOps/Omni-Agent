@@ -50,7 +50,10 @@ export function concessaoDeTeste({
   }
 }
 
-/** Grava concessões no registro da casa de teste (o EN2.5 terá a API; aqui é fixture). */
+/**
+ * Grava concessões direto no registro da casa de teste. Concessão vigente só existe por aqui: a API do
+ * EN2.5 (registrarConcessaoProposta) grava só proposta e nenhum código de produção promove.
+ */
 export async function gravarConcessoes(casa, concessoes) {
   const registro = await lerRegistroAutoridade(casa)
   registro.concessoes.concessoes.push(...concessoes)
