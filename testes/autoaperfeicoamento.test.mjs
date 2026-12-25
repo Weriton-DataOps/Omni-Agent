@@ -161,6 +161,8 @@ test('atalho validado vira proposta, passa por eval e exige portabilidade explic
     const shortcut = await validatedShortcut(home)
     const draft = await proporMelhoriaDeAtalho(home, shortcut.id)
     assert.equal(draft.result, 'draft')
+    // EN3.3 (V2): proposta nova tem prefixo próprio, distinto da candidata operacional improvement-.
+    assert.match(draft.proposal.id, /^proposal-[0-9a-f]{8}-[0-9a-f]{4}-/)
     assert.equal(draft.proposal.destination, 'capability')
     assert.equal(draft.proposal.status, 'draft')
     assert.equal(draft.proposal.source.successCount, 4)

@@ -211,11 +211,15 @@ test('costura EN2.1×EN3.8: release pela varredura sem concessão cai no ramo ge
     assert.equal(turno.despacho, 'idle')
     assert.equal(reinjecoes, 0, 'EN1.9: reinjeção repetida = 0')
 
-    // Consultar não grava: o registro nem existe. A árvore fica como a materialização deixou.
+    // Consultar não grava: o registro nem existe. EN3.5: a materialização foi para o ramo isolado,
+    // então o checkout do dono segue limpo e o único commit novo é o do ramo omni/evolucao.
     await assert.rejects(readFile(caminhoRegistroAutoridade(casa)), { code: 'ENOENT' })
     assert.equal(git(repo, ['rev-parse', 'HEAD']).trim(), cabeca, 'commit = 0')
     assert.equal(git(repo, ['rev-list', '--count', 'HEAD']).trim(), '1')
-    assert.equal(git(repo, ['status', '--porcelain']).trim(), `M ${ARTEFATO}`)
+    assert.equal(git(repo, ['status', '--porcelain', '--untracked-files=all']).trim(), '')
+    assert.equal(git(repo, ['rev-parse', 'refs/heads/omni/evolucao^']).trim(), cabeca)
+    assert.equal(git(repo, ['rev-list', '--count', 'refs/heads/omni/evolucao']).trim(), '2')
+    assert.match(git(repo, ['show', `refs/heads/omni/evolucao:${ARTEFATO}`]), /"rules": \[\s*\{/)
   } finally {
     await rm(casa, { recursive: true, force: true })
     await rm(repo, { recursive: true, force: true })

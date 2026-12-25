@@ -1572,6 +1572,12 @@ export async function proporMelhoriaOperacional(casa, input, { at } = {}) {
   if (input?.sourceRef !== undefined && input?.sourceRef !== null && !sourceRef) {
     throw new Error('Referencia de origem da melhoria fora do contrato.')
   }
+  // EN3.3 (V2): a candidata nascida de falha grava o padrão de origem. Campo aditivo e opcional: a
+  // raiz antiga não o valida e o preserva ao regravar (migrarMelhoriaLegada espalha o item).
+  const patternId = input?.patternId === undefined || input?.patternId === null ? null : input.patternId
+  if (patternId !== null && !/^failure-pattern-[A-Za-z0-9-]{1,80}$/.test(String(patternId))) {
+    throw new Error('Padrao de falha de origem da melhoria fora do contrato.')
+  }
   const timestamp = agora(at)
   const fingerprint = hash(`${category}:${destination}:${statement.toLowerCase()}`)
   return alterar(casa, (store, policy) => {
@@ -1601,6 +1607,7 @@ export async function proporMelhoriaOperacional(casa, input, { at } = {}) {
       category,
       destination,
       statement,
+      ...(patternId !== null ? { patternId } : {}),
       sourceRefs: sourceRef ? [sourceRef] : [],
       status: 'observing',
       occurrences: 1,

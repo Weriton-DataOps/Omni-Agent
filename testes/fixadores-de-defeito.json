@@ -12,32 +12,6 @@
   },
   "fixadores": [
     {
-      "id": "F02",
-      "arquivo": "testes/aprendizado-resultados.test.mjs",
-      "ancora": "cinco lições ativadas não exigem Git limpo, release ou nova autorização; código não é promovido",
-      "linhas": "50-68 (asserção 65)",
-      "afirmaHoje": "todo job do funil vira state learned com learningReceipt; o aprendido engole o job",
-      "defeito": "aprendido como sumidouro: a release fica parada",
-      "refs": ["E1", "V3", "P1-13"],
-      "acDaCorrecao": "AC18, AC19, AC21",
-      "acao": "inverter",
-      "inverteEm": "EN3.8",
-      "depois": "lição e artefato com estados separados; o job segue na fila do 10; ficam as partes válidas do mesmo teste (lição local não exige Git limpo; runtime-fix não é promovido)"
-    },
-    {
-      "id": "F03",
-      "arquivo": "testes/automacao-melhorias.test.mjs",
-      "ancora": "job legado sem prova de prebaseline fica classificado sem retry cego",
-      "linhas": "427-473 (asserções 461-468)",
-      "afirmaHoje": "legacy-unrecoverable com releaseAttempts 0 e releaseRetryAt null, sem estado terminal",
-      "defeito": "inanição: o item que não anda não vai a terminal com motivo nem libera a fila",
-      "refs": ["E2", "V4", "P1-13"],
-      "acDaCorrecao": "AC18, AC19, AC21",
-      "acao": "inverter",
-      "inverteEm": "EN3.8",
-      "depois": "estado terminal com motivo; a fila é liberada; nenhuma exceção fora de tratamento"
-    },
-    {
       "id": "F04",
       "arquivo": "testes/automacao-melhorias.test.mjs",
       "ancora": "pipeline serializa duas regras prontas ate a primeira release ficar instalada",
