@@ -441,7 +441,7 @@ function Rodar-Claude([string]$claude, [string[]]$argumentos) {
   return $r
 }
 
-function Instalar-Plugin {
+function Instalar-Plugin([string]$raiz) {
   $claude = Achar-Claude
   if (-not $claude) { Passo 'plugin' $false 'claude não encontrado: instale o Claude Code e rode de novo'; return }
   $mercados = Rodar-Claude $claude @('plugin', 'marketplace', 'list', '--json')
@@ -450,11 +450,40 @@ function Instalar-Plugin {
   $plugins = Rodar-Claude $claude @('plugin', 'list', '--json')
   if (Listagem-Tem $plugins 'id' 'omni@omni-hub') {
     Rodar-Claude $claude @('plugin', 'update', 'omni@omni-hub', '--scope', 'user') | Out-Null
-    Passo 'plugin' $true 'omni@omni-hub atualizado'
+    $feito = 'atualizado'
   } else {
     Rodar-Claude $claude @('plugin', 'install', 'omni@omni-hub', '--scope', 'user') | Out-Null
-    Passo 'plugin' $true 'omni@omni-hub instalado'
+    $feito = 'instalado'
   }
+  $cache = Conferir-CacheDoPlugin $claude $raiz
+  Passo 'plugin' $true ('omni@omni-hub ' + $feito + '; o cache ' + $cache.versao + ' confere com a raiz instalada')
+}
+
+# EN4.6 · O marketplace serve o que estiver no main do repo, não o sha desta instalação, e o claude não
+# fixa versão. Então o passo lê de volta o cache que o claude deixou (installPath da listagem) e confere a
+# versão e a impressão digital dele contra a raiz instalada. Cache de outro commit falha o passo, e como o
+# ponteiro é o último passo o atual.json fica na versão de antes.
+function Conferir-CacheDoPlugin([string]$claude, [string]$raiz) {
+  $lista = Rodar-Claude $claude @('plugin', 'list', '--json')
+  $texto = (@($lista.saida) -join "`n").Trim()
+  $itens = $null
+  try { $itens = ConvertFrom-Json $texto } catch { Falhar 'plugin' 'a listagem do claude não veio em JSON' }
+  $item = $null
+  foreach ($i in @($itens)) { if ((Campo $i 'id') -eq 'omni@omni-hub') { $item = $i } }
+  if (-not $item) { Falhar 'plugin' 'omni@omni-hub não aparece na listagem depois do install' }
+  $cache = [string](Campo $item 'installPath')
+  if (-not $cache -or -not (Test-Path -LiteralPath (Join-Path $cache 'runtime\executor.mjs'))) {
+    Falhar 'plugin' ('o cache do plugin não está onde a listagem diz (' + $cache + ')')
+  }
+  $noCache = Conferir-Release $cache
+  if (-not $noCache.ok) { Falhar 'plugin' ('o cache do plugin não confere: ' + $noCache.estado) }
+  $naRaiz = Conferir-Release $raiz
+  if (-not $naRaiz.ok) { Falhar 'plugin' ('a raiz instalada não confere: ' + $naRaiz.estado) }
+  if ($noCache.versao -ne $naRaiz.versao -or $noCache.fingerprint -ne $naRaiz.fingerprint) {
+    Falhar 'plugin' ('o cache do plugin (' + $noCache.versao + ', ' + ([string]$noCache.fingerprint).Substring(0, 8) + ') não é a versão instalada (' +
+      $naRaiz.versao + ', ' + ([string]$naRaiz.fingerprint).Substring(0, 8) + '): o marketplace serve outro commit; o ponteiro fica na versão de antes')
+  }
+  return $noCache
 }
 
 function Pasta-DadosWhatsApp {
@@ -617,7 +646,7 @@ function Instalar-Comum([string]$raiz) {
   if (-not $SemIlha) { Preparar-Ilha $raiz }
   if (-not $SemWhatsApp) { Preparar-WhatsApp $raiz }
   if (-not $SemTarefas) { Registrar-Tarefas $raiz }
-  if (-not $SemPlugin) { Instalar-Plugin }
+  if (-not $SemPlugin) { Instalar-Plugin $raiz }
 }
 
 # A versão que o atual.json aponta, para os modos que não baixam nada.

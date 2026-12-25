@@ -71,11 +71,11 @@ function bancoNaV1(arquivo) {
   comBanco(arquivo, [V1], (db) => db.prepare('INSERT INTO notas (texto) VALUES (?)').run('antes'), ENV)
 }
 
-const bancosFalsos = (migracoes) => ({ omni: { arquivo: 'omni.db', migracoes } })
+const bancosFalsos = (migracoes, extra = {}) => ({ omni: { arquivo: 'omni.db', migracoes }, ...extra })
 
 // Versão falsa com payload mínimo, o esquema dela em runtime/casa/esquemas.mjs e o contrato de
 // integridade selado pela impressão digital real (a porta confere o artefato antes de qualquer efeito).
-async function versaoFalsa(base, sha, versao, migracoes = null) {
+async function versaoFalsa(base, sha, versao, migracoes = null, extra = {}) {
   const raiz = join(base, 'versoes', sha)
   const arquivos = {
     '.claude-plugin/plugin.json': JSON.stringify({ name: 'omni', version: versao }),
@@ -87,7 +87,7 @@ async function versaoFalsa(base, sha, versao, migracoes = null) {
     'skills/omni/SKILL.md': `# Omni ${versao}\n`
   }
   if (migracoes) {
-    arquivos['runtime/casa/esquemas.mjs'] = `export const BANCOS = Object.freeze(${JSON.stringify(bancosFalsos(migracoes))})\n`
+    arquivos['runtime/casa/esquemas.mjs'] = `export const BANCOS = Object.freeze(${JSON.stringify(bancosFalsos(migracoes, extra))})\n`
   }
   for (const [caminho, conteudo] of Object.entries(arquivos)) {
     await mkdir(dirname(join(raiz, caminho)), { recursive: true })
@@ -103,12 +103,12 @@ async function versaoFalsa(base, sha, versao, migracoes = null) {
   return raiz
 }
 
-async function instalacao(t, migracoesDaNova) {
+async function instalacao(t, migracoesDaNova, { extraVelha = {}, extraNova = {} } = {}) {
   const base = mkdtempSync(join(tmpdir(), 'omni-en44-base-'))
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const { casa, pastaBanco, arquivo } = casaIsolada(t)
-  await versaoFalsa(base, SHA_N, VERSAO_N, [V1])
-  await versaoFalsa(base, SHA_N1, VERSAO_N1, migracoesDaNova)
+  await versaoFalsa(base, SHA_N, VERSAO_N, [V1], extraVelha)
+  await versaoFalsa(base, SHA_N1, VERSAO_N1, migracoesDaNova, extraNova)
   await writeFile(join(base, 'versoes', 'atual.json'), JSON.stringify({
     sha: SHA_N, versao: VERSAO_N, anterior: null, instalada_em: '2026-12-25T00:00:00.000Z'
   }), 'utf8')
@@ -369,6 +369,64 @@ test('EN4.6: pela porta, banco ocupado é falha sem efeito: preparado, a linha d
   assert.equal(retomada.estado, 'aplicado', JSON.stringify(retomada.passos ?? retomada))
   assert.deepEqual(retrato(arquivo).versoes, [1, 2])
   assert.deepEqual(retrato(arquivo).notas, ['antes', 'do-escritor'])
+})
+
+// EN4.6 · Janela entre o preparo (volta guardada) e o DDL, pelo aplicador real: o commit feito nela volta
+// na reversão, porque a volta restaura a foto tirada dentro da trava e não a do preparo. O segundo banco
+// falha (a transação dele desfaz): ele não foi mudado pela ativação e fica como está, com o que foi
+// gravado nele na janela.
+const A1 = Object.freeze({ versao: 1, nome: 'fila', sql: 'CREATE TABLE fila (id INTEGER PRIMARY KEY, item TEXT NOT NULL)' })
+const A2_RUIM = Object.freeze({ versao: 2, nome: 'quebrada', sql: 'CREATE TABLE (' })
+const actionsFalso = (migracoes) => ({ actions: { arquivo: 'actions.db', migracoes } })
+function lerFila(arquivo) {
+  const { DatabaseSync } = carregarSqlite()
+  const db = new DatabaseSync(arquivo, { readOnly: true })
+  try {
+    return {
+      versoes: db.prepare('SELECT versao FROM _migracoes ORDER BY versao').all().map((l) => l.versao),
+      itens: db.prepare('SELECT item FROM fila ORDER BY id').all().map((l) => l.item)
+    }
+  } finally {
+    db.close()
+  }
+}
+
+test('EN4.6: pela porta, o commit entre o preparo e o DDL volta na reversão pela foto da trava, com falha do segundo banco', async (t) => {
+  const migrarPelaPorta = await aplicador()
+  assert.equal(migrarPelaPorta.fotografaNaTrava, true, 'o aplicador real declara que fotografa na trava')
+  const { base, casa, pastaBanco, arquivo } = await instalacao(t, [V1, V2], { extraVelha: actionsFalso([A1]), extraNova: actionsFalso([A1, A2_RUIM]) })
+  const arquivoActions = join(pastaBanco, 'actions.db')
+  comBanco(arquivoActions, [A1], () => {}, ENV)
+  // O migrar da porta é o aplicador real; antes dele, já com a volta guardada, outro processo confirma uma
+  // linha em cada banco.
+  const comEscritaNaJanela = Object.assign(async (args) => {
+    comBanco(arquivo, [V1], (db) => db.prepare("INSERT INTO notas (texto) VALUES ('na-janela')").run(), ENV)
+    comBanco(arquivoActions, [A1], (db) => db.prepare("INSERT INTO fila (item) VALUES ('na-janela')").run(), ENV)
+    return migrarPelaPorta(args)
+  }, { fotografaNaTrava: true })
+
+  const r = await ativarVersao({ base, casa, env: ENV, sha: SHA_N1, autoridade: AUTORIDADE, migrar: comEscritaNaJanela })
+  assert.equal(r.passos[0].passo, 'banco')
+  assert.equal(r.passos[0].falhou, true, 'o segundo banco falha no DDL')
+  assert.equal(r.passos[0].efeito, true, 'o primeiro banco migrou: efeito incerto, volta sozinha')
+  assert.equal(r.volta?.voltou, true, JSON.stringify(r.volta?.passos ?? r))
+  assert.equal(r.estado, 'preparado')
+  assert.equal(r.volta.banco.regra, 'foto-da-trava')
+  const omni = retrato(arquivo)
+  assert.deepEqual(omni.versoes, [1], 'o banco migrado voltou ao esquema de antes')
+  assert.deepEqual(omni.notas, ['antes', 'na-janela'], 'o commit da janela está na cópia usada na reversão')
+  assert.deepEqual(lerFila(arquivoActions), { versoes: [1], itens: ['na-janela'] }, 'o segundo banco não foi mudado e fica como está')
+  assert.equal(lerAtual(base).sha, SHA_N)
+})
+
+test('EN4.6: aplicador que diz fotografar e migra sem foto não deixa a volta calada na versão nova', async (t) => {
+  const migrarPelaPorta = await aplicador()
+  const { base, casa, pastaBanco, arquivo } = await instalacao(t, [V1, V2], { extraVelha: actionsFalso([A1]), extraNova: actionsFalso([A1, A2_RUIM]) })
+  comBanco(join(pastaBanco, 'actions.db'), [A1], () => {}, ENV)
+  const semFoto = Object.assign(async ({ fotoEm, ...resto }) => migrarPelaPorta(resto), { fotografaNaTrava: true })
+  const r = await ativarVersao({ base, casa, env: ENV, sha: SHA_N1, autoridade: AUTORIDADE, migrar: semFoto })
+  assert.equal(r.volta?.voltou, true, JSON.stringify(r.volta?.passos ?? r))
+  assert.deepEqual(retrato(arquivo).versoes, [1], 'sem foto, o banco migrado volta pela volta do preparo')
 })
 
 test('o instalador da casa (executor instalar) migra a casa antiga pelo caminho explícito, com backup antes', async (t) => {

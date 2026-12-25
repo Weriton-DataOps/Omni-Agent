@@ -11,7 +11,7 @@ import { after, before, test } from 'node:test'
 import { comBancoDaCasa } from '../runtime/casa/banco.mjs'
 import { listarInstalados } from '../runtime/casa/loja-nucleo.mjs'
 import { agenteFalso } from './fixtures/agente-instalavel.mjs'
-import { criarOrigem } from './fixtures/origem-selada.mjs'
+import { copiarPayloadSelado, criarOrigem, selar } from './fixtures/origem-selada.mjs'
 
 const RAIZ = resolve(import.meta.dirname, '..')
 const SCRIPT = join(RAIZ, 'scripts', 'omni-instalar.ps1')
@@ -359,9 +359,13 @@ test('instalar não religa tarefa desligada à mão, e o verificar mostra sem fi
 // claude falso com as listagens do claude de verdade: o JSON de --json e, sem ele, o desenho de lista
 // do terminal — cujo marcador muda com o shell (">" no PowerShell, "❯" no Git Bash). Vizinho de isca
 // em toda listagem, para ninguém acertar por sorte.
-const CLAUDE_FALSO = `import { appendFileSync } from 'node:fs'
+// Depois de um install/update do omni, a listagem traz o item com o installPath de FALSO_CLAUDE_CACHE (o
+// cache que o claude de verdade deixa em ~/.claude/plugins/cache), que o instalador lê de volta (EN4.6).
+const CLAUDE_FALSO = `import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 const args = process.argv.slice(2).join(' ')
-appendFileSync(new URL('./claude.log', import.meta.url), args + '\\n')
+const log = new URL('./claude.log', import.meta.url)
+const instalou = existsSync(log) && /plugin (install|update) omni@omni-hub/.test(readFileSync(log, 'utf8'))
+appendFileSync(log, args + '\\n')
 const tem = process.env.FALSO_CLAUDE_TEM ?? ''
 const marca = process.env.FALSO_CLAUDE_MARCA ?? '>'
 const json = process.argv.includes('--json')
@@ -373,7 +377,8 @@ if (args.startsWith('plugin marketplace list')) {
   process.stdout.write(json ? JSON.stringify(itens, null, 2) + '\\n' : desenho('Configured marketplaces', itens, 'name', 'Source: Git'))
 } else if (args.startsWith('plugin list')) {
   const itens = [{ id: 'outro@outro-hub', version: '1.0.0', scope: 'user', enabled: true }]
-  if (tem.includes('plugin')) itens.push({ id: 'omni@omni-hub', version: '0.32.0', scope: 'user', enabled: true })
+  if (instalou) itens.push({ id: 'omni@omni-hub', version: 'do-cache', scope: 'user', enabled: true, installPath: process.env.FALSO_CLAUDE_CACHE ?? '' })
+  else if (tem.includes('plugin')) itens.push({ id: 'omni@omni-hub', version: '0.32.0', scope: 'user', enabled: true })
   process.stdout.write(json ? JSON.stringify(itens, null, 2) + '\\n' : desenho('Installed plugins', itens, 'id', 'Scope: user'))
 } else if (process.env.FALSO_CLAUDE_SAIR) {
   process.exit(Number(process.env.FALSO_CLAUDE_SAIR))
@@ -405,9 +410,12 @@ test('plugin: adiciona o marketplace e instala, ou só atualiza o que já existe
   ]
   for (const [tem, esperado] of casos) {
     zerar()
-    const r = instalar(t, ['instalar', '-Origem', origem.repo, '-Sha', origem.sha, ...COM_PLUGIN], { base, casa, env: { OMNI_INSTALAR_CLAUDE: claude, FALSO_CLAUDE_TEM: tem } })
+    const r = instalar(t, ['instalar', '-Origem', origem.repo, '-Sha', origem.sha, ...COM_PLUGIN], {
+      base, casa, env: { OMNI_INSTALAR_CLAUDE: claude, FALSO_CLAUDE_TEM: tem, FALSO_CLAUDE_CACHE: join(base, 'versoes', origem.sha) }
+    })
     assert.equal(r.status, 0, r.erro)
     assert.equal(passo(r.json, 'plugin')?.ok, true, `passo plugin com "${tem}"`)
+    assert.match(passo(r.json, 'plugin').detalhe, /confere com a raiz instalada/)
     assert.deepEqual(mudancas(), esperado, `com "${tem}" já presente`)
   }
 })
@@ -417,15 +425,34 @@ test('plugin: adiciona o marketplace e instala, ou só atualiza o que já existe
 // instalado. Agora a resposta vem de --json, que não depende do shell de quem roda.
 test('plugin: a escolha vem do --json, não do desenho da lista (o ❯ do Git Bash)', { skip: !windows }, (t) => {
   const { claude, chamadas, mudancas } = claudeFalso(t)
+  const base = pastaTemp(t, 'omni-base-')
   const r = instalar(t, ['instalar', '-Origem', origem.repo, '-Sha', origem.sha, ...COM_PLUGIN], {
-    env: { OMNI_INSTALAR_CLAUDE: claude, FALSO_CLAUDE_TEM: 'marketplace plugin', FALSO_CLAUDE_MARCA: '❯' }
+    base, env: { OMNI_INSTALAR_CLAUDE: claude, FALSO_CLAUDE_TEM: 'marketplace plugin', FALSO_CLAUDE_MARCA: '❯', FALSO_CLAUDE_CACHE: join(base, 'versoes', origem.sha) }
   })
   assert.equal(r.status, 0, r.erro)
   assert.equal(passo(r.json, 'plugin')?.ok, true, JSON.stringify(r.json))
   assert.deepEqual(mudancas(), ['plugin marketplace update omni-hub', 'plugin update omni@omni-hub --scope user'],
     'com o marketplace e o plugin já lá, é update dos dois — o marcador do prompt não entra na conta')
-  assert.deepEqual(chamadas().filter((l) => / list( |$)/.test(l)), ['plugin marketplace list --json', 'plugin list --json'],
-    'as duas listagens são pedidas em json')
+  assert.deepEqual(chamadas().filter((l) => / list( |$)/.test(l)), ['plugin marketplace list --json', 'plugin list --json', 'plugin list --json'],
+    'as listagens são pedidas em json, inclusive a leitura de volta do cache depois do update')
+})
+
+// EN4.6 · O marketplace serve o main, não o sha instalado. Cache selado de outro conteúdo (mesma versão,
+// outra impressão) reprova o passo do plugin, e o ponteiro, que é o último passo, não anda.
+test('plugin: cache de outro commit reprova o passo e o atual.json não aponta para a versão nova', { skip: !windows }, async (t) => {
+  const { claude } = claudeFalso(t)
+  const base = pastaTemp(t, 'omni-base-')
+  const outro = pastaTemp(t, 'omni-cache-outro-')
+  await copiarPayloadSelado(outro)
+  appendFileSync(join(outro, 'runtime', 'marca-do-main.mjs'), "export const marca = 'commit mais novo do main'\n")
+  await selar(outro)
+  const r = instalar(t, ['instalar', '-Origem', origem.repo, '-Sha', origem.sha, ...COM_PLUGIN], {
+    base, env: { OMNI_INSTALAR_CLAUDE: claude, FALSO_CLAUDE_TEM: 'marketplace plugin', FALSO_CLAUDE_CACHE: outro }
+  })
+  assert.equal(r.status, 1, r.erro)
+  assert.equal(passo(r.json, 'plugin')?.ok, false, JSON.stringify(r.json))
+  assert.match(passo(r.json, 'plugin').detalhe, /não é a versão instalada/)
+  assert.equal(existsSync(join(base, 'versoes', 'atual.json')), false, 'o ponteiro não andou')
 })
 
 test('plugin: install que falha para o script; claude ausente só avisa', { skip: !windows }, (t) => {
