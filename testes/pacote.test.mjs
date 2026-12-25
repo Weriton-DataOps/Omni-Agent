@@ -406,8 +406,11 @@ test('skill começa em pt-BR e descreve ação, delegação e proteção técnic
   assert.match(skill, /hook entrega a personalidade canônica já na ativação/is)
   assert.match(skill, /consulta não é pedágio para começar a conversar/is)
   assert.match(skill, /personalidade canônica indicada pelo manifesto/i)
-  assert.match(skill, /v3 e o runtime da release corrente substituem qualquer instrução v1\/v2/i)
-  assert.match(skill, /se um assistente genérico poderia dizer exatamente aquilo, reescreva/i)
+  // EN5.1 (critério 4 do 01): a regra crítica de voz tem fonte única (VOICE_RULES) e chega pelo hook uma
+  // vez por turno; a skill aponta para ela em vez de repeti-la.
+  assert.doesNotMatch(skill, /v3 e o runtime da release corrente substituem qualquer instrução v1\/v2/i)
+  assert.doesNotMatch(skill, /se um assistente genérico poderia dizer exatamente aquilo, reescreva/i)
+  assert.match(skill, /regra crítica de precedência e entrega chega pelo hook, uma vez por turno e de uma fonte só/i)
   assert.doesNotMatch(skill, /personalidade-base v1/i)
   assert.match(skill, /torne o prompt completo visível na sessão de destino/)
   assert.match(skill, /inicie o executor/)

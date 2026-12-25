@@ -15,6 +15,7 @@ import {
   type ContextBlock
 } from '../../core/context/context-block.js'
 import { projectionToContextBlocks } from '../../core/context/projection-blocks.js'
+import { sha256Hex } from './sha256.js'
 
 const TRUNCATION_NOTICE_ID = 'context:compaction-notice'
 
@@ -57,7 +58,71 @@ function truncationNotice(blocks: readonly ContextBlock[], assembly: ContextAsse
   ].join(' ')
 }
 
-export interface HookTurnContextInput {
+// EN5.1 · Compositor único com hash e registro por turno (AC29, AC03; critérios 1, 4, 10 e 11 do 01).
+// Os três montadores (turno, ativação/retomada e evento de ferramenta) devolvem a montagem com o sha256
+// do contexto composto e o hash de cada bloco que entrou; quando recebem a identidade do evento,
+// devolvem também o registro do turno no contrato omni-fundacao-registro-turno-v1 (EN0.7). O registro
+// não leva conteúdo: só IDs, versões, natureza, motivo e o hash. Quem grava é o hook (omni.db v6).
+export const TURN_RECORD_CONTRACT = 'omni-fundacao-registro-turno-v1'
+
+/** Identidade do evento que o compositor não inventa: vem do host e da raiz carregada. */
+export interface TurnRecordIdentity {
+  readonly eventId: string
+  readonly session: string | null
+  readonly machine: string
+  readonly root: { readonly version: string; readonly fingerprint: string }
+  readonly recordedAt: string
+}
+
+export type TurnRecordItemType = 'memoria' | 'licao' | 'missao' | 'decisao' | 'regra' | 'documento' | 'bloco'
+
+/** Item selecionado para o turno. Sem conteúdo. `block` é o prefixo do bloco que o carrega. */
+export interface TurnRecordInjection {
+  readonly id: string
+  readonly type: TurnRecordItemType
+  readonly version: string
+  readonly block: string
+  readonly reason: string
+}
+
+export interface TurnRecord {
+  readonly schemaVersion: 1
+  readonly contract: typeof TURN_RECORD_CONTRACT
+  readonly eventoId: string
+  readonly sessao: string | null
+  readonly maquina: string
+  readonly raiz: { readonly versao: string; readonly fingerprint: string }
+  readonly contexto: {
+    readonly hash: string
+    readonly caracteres: number
+    readonly incluidos: readonly string[]
+    readonly compactados: readonly string[]
+    readonly omitidos: readonly string[]
+    readonly truncado: boolean
+  }
+  readonly injetados: ReadonlyArray<{
+    readonly id: string
+    readonly tipo: TurnRecordItemType
+    readonly versao: string
+    readonly natureza: 'contexto-entregue' | 'evidencia-recuperavel'
+    readonly motivo: string
+  }>
+  readonly produtor: 'compositor'
+  readonly gravadoEm: string
+}
+
+export interface ComposedContext extends ContextAssembly {
+  readonly contextHash: string
+  readonly blockHashes: ReadonlyArray<{ readonly id: string; readonly hash: string }>
+  readonly registroDoTurno: TurnRecord | null
+}
+
+interface TurnRecordInput {
+  readonly record?: TurnRecordIdentity | null
+  readonly injected?: readonly TurnRecordInjection[]
+}
+
+export interface HookTurnContextInput extends TurnRecordInput {
   readonly persona: unknown
   readonly projection: string
   readonly persistentDirection?: string | null
@@ -72,16 +137,18 @@ export interface HookTurnContextInput {
   readonly budgetCharacters?: number
 }
 
-export interface ActivationContextInput {
+export interface ActivationContextInput extends TurnRecordInput {
   readonly persona: unknown
   readonly mode: 'activate' | 'resume' | 'compact'
+  /** Retrovisor de autoevolução do SessionStart: entra no fim só se couber, sem aviso. */
+  readonly radar?: string | null
   readonly persistentDirection?: string | null
   readonly degradation?: string | null
   readonly budgetCharacters?: number
 }
 
 /** Keep a bounded demonstration and learned direction across tool transitions. */
-export interface CompactEventContextInput {
+export interface CompactEventContextInput extends TurnRecordInput {
   readonly persona: unknown
   readonly persistentDirection?: string | null
   readonly gallerySeed?: string | null
@@ -142,22 +209,100 @@ function sameIds(left: readonly string[], right: readonly string[]): boolean {
 // O aviso ocupa orçamento e pode empurrar mais blocos para fora; repete até a lista
 // do aviso bater com a montagem que o contém. Cada volta só degrada mais (o aviso
 // cresce com a lista), então converge em poucas voltas.
-function assembleWithNotice(blocks: readonly ContextBlock[], budgetCharacters: number): ContextAssembly {
+interface PlacedAssembly {
+  readonly assembly: ContextAssembly
+  readonly blocks: readonly ContextBlock[]
+}
+
+function assembleWithNotice(blocks: readonly ContextBlock[], budgetCharacters: number): PlacedAssembly {
   let assembly = assembleContextBlocks(blocks, budgetCharacters)
-  if (!assembly.truncated || !noticeWorthyTruncation(assembly)) return assembly
+  if (!assembly.truncated || !noticeWorthyTruncation(assembly)) return { assembly, blocks }
   for (let round = 0; round <= blocks.length * 2 + 2; round += 1) {
-    const next = assembleContextBlocks([
+    const placed: ContextBlock[] = [
       ...blocks.slice(0, 1),
       { kind: 'required', id: TRUNCATION_NOTICE_ID, content: truncationNotice(blocks, assembly) },
       ...blocks.slice(1)
-    ], budgetCharacters)
-    if (sameIds(next.omitted, assembly.omitted) && sameIds(next.compacted, assembly.compacted)) return next
+    ]
+    const next = assembleContextBlocks(placed, budgetCharacters)
+    if (sameIds(next.omitted, assembly.omitted) && sameIds(next.compacted, assembly.compacted)) return { assembly: next, blocks: placed }
     assembly = next
   }
   throw new Error('O aviso de truncamento não convergiu para a lista real do que saiu.')
 }
 
-export function buildHookTurnContext(input: HookTurnContextInput): ContextAssembly {
+function normalizedBlockText(value: string): string {
+  return value.replace(/\r\n/gu, '\n').trim()
+}
+
+// O que entrou de cada bloco: a forma compacta quando ele foi compactado, a inteira quando não.
+function blockHashesOf({ assembly, blocks }: PlacedAssembly): ComposedContext['blockHashes'] {
+  const compacted = new Set(assembly.compacted)
+  const byId = new Map(blocks.map((block) => [block.id, block]))
+  return assembly.included.map((id) => {
+    const block = byId.get(id)
+    const content = !block
+      ? ''
+      : compacted.has(id) && block.kind !== 'optional'
+        ? normalizedBlockText(block.compact ?? block.content)
+        : normalizedBlockText(block.content)
+    return { id, hash: sha256Hex(content) }
+  })
+}
+
+// Item cujo bloco entrou inteiro foi contexto entregue; o que o corte compactou ou tirou fica como
+// evidência recuperável por ID (C30). Bloco que nunca existiu no turno não registra o item.
+function injectedRecord(placed: PlacedAssembly, injected: readonly TurnRecordInjection[]): TurnRecord['injetados'] {
+  const { assembly, blocks } = placed
+  const degraded = new Set([...assembly.compacted, ...assembly.omitted])
+  const seen = new Set<string>()
+  const items: Array<TurnRecord['injetados'][number]> = []
+  for (const item of injected) {
+    const key = `${item.type}\u0000${item.id}`
+    if (seen.has(key)) continue
+    const carriers = blocks.filter((block) => block.id === item.block || block.id.startsWith(`${item.block}:`))
+    if (carriers.length === 0) continue
+    seen.add(key)
+    const delivered = carriers.some((block) => assembly.included.includes(block.id) && !degraded.has(block.id))
+    items.push({
+      id: item.id,
+      tipo: item.type,
+      versao: item.version,
+      natureza: delivered ? 'contexto-entregue' : 'evidencia-recuperavel',
+      motivo: item.reason
+    })
+  }
+  return items
+}
+
+function compose(placed: PlacedAssembly, input: TurnRecordInput): ComposedContext {
+  const { assembly } = placed
+  const contextHash = sha256Hex(assembly.text)
+  const identity = input.record ?? null
+  const registroDoTurno: TurnRecord | null = identity
+    ? {
+        schemaVersion: 1,
+        contract: TURN_RECORD_CONTRACT,
+        eventoId: identity.eventId,
+        sessao: identity.session,
+        maquina: identity.machine,
+        raiz: { versao: identity.root.version, fingerprint: identity.root.fingerprint },
+        contexto: {
+          hash: contextHash,
+          caracteres: assembly.text.length,
+          incluidos: [...assembly.included],
+          compactados: [...assembly.compacted],
+          omitidos: [...assembly.omitted],
+          truncado: assembly.truncated
+        },
+        injetados: injectedRecord(placed, input.injected ?? []),
+        produtor: 'compositor',
+        gravadoEm: identity.recordedAt
+      }
+    : null
+  return { ...assembly, contextHash, blockHashes: blockHashesOf(placed), registroDoTurno }
+}
+
+export function buildHookTurnContext(input: HookTurnContextInput): ComposedContext {
   const budget = input.budgetCharacters ?? DEFAULT_INLINE_CONTEXT_BUDGET
   const dispatchRequired = input.automation?.includes('dispatch-required') === true
   const blocks: Array<ContextBlock | null> = [
@@ -178,12 +323,9 @@ export function buildHookTurnContext(input: HookTurnContextInput): ContextAssemb
       ? { kind: 'required', id: 'turn:owner-operational-correction', content: input.ownerCorrection }
       : null,
     compactableBlock('turn:degradation', input.degradation, 94, 4),
-    // Com despacho, a âncora de voz cede lugar ao briefing logo depois da amostra (EN2.2 × EN1.2):
-    // as três frases dela repetem o encerramento crítico, que segue obrigatório. Só sai se o briefing
-    // não couber de outro jeito, listada no aviso; se o briefing sair, ela volta a obrigatória.
-    dispatchRequired
-      ? { kind: 'optional', id: 'turn:voice-anchor', content: CRITICAL_COMPACT_ANCHOR, priority: 21 }
-      : { kind: 'required', id: 'turn:voice-anchor', content: CRITICAL_COMPACT_ANCHOR },
+    // EN5.1 · A âncora de voz (turn:voice-anchor) saiu do turno: as frases dela repetiam o fechamento
+    // crítico (critério 4 do 01: uma regra, uma vez). A regra inteira entra uma vez, em turn:closing,
+    // que é obrigatório e nunca cede lugar, nem ao briefing de despacho.
     // Com despacho, a amostra de voz (recuperável) cede lugar antes do briefing.
     voiceSampleBlock('turn:voice-sample', input.persona, input.gallerySeed, dispatchRequired ? 20 : undefined),
     input.audit?.trim() ? {
@@ -208,22 +350,22 @@ export function buildHookTurnContext(input: HookTurnContextInput): ContextAssemb
     { kind: 'required', id: 'turn:closing', content: CRITICAL_TURN_CLOSING }
   ]
   const ready = blocks.filter((block): block is ContextBlock => block !== null)
-  const assembly = assembleTurnBlocks(ready, budget)
-  if (!dispatchRequired || !assembly.omitted.includes('turn:automation')) return assembly
+  const placed = assembleTurnBlocks(ready, budget)
+  if (!dispatchRequired || !placed.assembly.omitted.includes('turn:automation')) return compose(placed, input)
   // O briefing saiu inteiro: remonta sem ele, para que o espaço que ele não usou volte
   // ao recuperável (amostra de voz, memória). O bloco vazio mantém o briefing na lista
   // do aviso sem ocupar orçamento.
-  return assembleTurnBlocks(ready.map((block) => {
+  return compose(assembleTurnBlocks(ready.map((block) => {
     if (block.id === 'turn:automation') return { kind: 'optional', id: block.id, content: '', priority: 99 }
-    if (block.id === 'turn:voice-sample' || block.id === 'turn:voice-anchor') return { kind: 'required', id: block.id, content: block.content }
+    if (block.id === 'turn:voice-sample') return { kind: 'required', id: block.id, content: block.content }
     return block
-  }), budget)
+  }), budget), input)
 }
 
 // Hook que lança entrega zero contexto. Quando as obrigatórias sozinhas não cabem,
 // rebaixe primeiro a amostra de voz; só em último recurso a RULES, depois de todo o
 // resto, e o aviso a declara rebaixada.
-function assembleTurnBlocks(ready: readonly ContextBlock[], budget: number): ContextAssembly {
+function assembleTurnBlocks(ready: readonly ContextBlock[], budget: number): PlacedAssembly {
   try {
     return assembleWithNotice(ready, budget)
   } catch (error) {
@@ -252,7 +394,7 @@ function relaxRulesAsLastResort(block: ContextBlock): ContextBlock {
     : block
 }
 
-export function buildActivationContext(input: ActivationContextInput): ContextAssembly {
+export function buildActivationContext(input: ActivationContextInput): ComposedContext {
   const budget = input.budgetCharacters ?? DEFAULT_INLINE_CONTEXT_BUDGET
   const event = input.mode === 'compact'
     ? 'A conversa do Omni acabou de passar por compactação.'
@@ -292,10 +434,26 @@ export function buildActivationContext(input: ActivationContextInput): ContextAs
       content: `${finalInstruction}\n</omni-contexto-interno>`
     }
   ]
-  return assembleWithNotice(blocks.filter((block): block is ContextBlock => block !== null), budget)
+  const placed = assembleWithNotice(blocks.filter((block): block is ContextBlock => block !== null), budget)
+  return compose(withSilentTail(placed, 'activation:radar', input.radar, ACTIVATION_RADAR_LIMIT), input)
 }
 
-export function buildCompactEventContext(input: CompactEventContextInput): ContextAssembly {
+// O radar (recibo-com-veto) nunca derruba a personalidade: entra no fim do texto só se o total couber em
+// 9.400 caracteres e, se não couber, fica de fora em silêncio, sem aviso de truncamento. Era o hook que
+// colava o radar depois do compositor; agora o texto entregue inteiro sai daqui, com o hash dele.
+const ACTIVATION_RADAR_LIMIT = 9_400
+
+function withSilentTail(placed: PlacedAssembly, id: string, content: string | null | undefined, limit: number): PlacedAssembly {
+  if (!content) return placed
+  const text = `${placed.assembly.text}\n\n${content}`
+  if (text.length > limit) return placed
+  return {
+    assembly: { ...placed.assembly, text, characters: text.length, included: [...placed.assembly.included, id] },
+    blocks: [...placed.blocks, { kind: 'optional', id, content, priority: 0 }]
+  }
+}
+
+export function buildCompactEventContext(input: CompactEventContextInput): ComposedContext {
   const budget = input.budgetCharacters ?? DEFAULT_INLINE_CONTEXT_BUDGET
   const blocks: Array<ContextBlock | null> = [
     {
@@ -307,7 +465,7 @@ export function buildCompactEventContext(input: CompactEventContextInput): Conte
     input.persistentDirection?.trim() ? { kind: 'required', id: 'event:persistent-direction', content: input.persistentDirection, compact: completeLineCompact(input.persistentDirection, 8) } : null,
     compactableBlock('event:automation', input.automation, 99, 16)
   ]
-  return assembleWithNotice(blocks.filter((block): block is ContextBlock => block !== null), budget)
+  return compose(assembleWithNotice(blocks.filter((block): block is ContextBlock => block !== null), budget), input)
 }
 
 export function buildSimpleHookContext(
@@ -369,5 +527,5 @@ export function limitLegacyAdditionalContext(
     ...(projection ? projectionToContextBlocks(projection) : []),
     ...(suffix ? [{ kind: 'required' as const, id: 'legacy:essential-suffix', content: suffix }] : [])
   ]
-  return assembleWithNotice(blocks, budgetCharacters).text
+  return assembleWithNotice(blocks, budgetCharacters).assembly.text
 }
