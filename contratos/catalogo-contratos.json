@@ -355,7 +355,7 @@
       "validation": { "mode": "json-schema", "decoder": "runtime/fundacao/estados.mjs", "schema": "contratos/fundacao/transicao.schema.json", "parityTest": "testes/fundacao-estados.test.mjs" },
       "privacy": { "classification": "public-contract", "rawUserData": false },
       "payload": { "mode": "direct", "target": null },
-      "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/transicao.schema.json", "canonicalSha256": "a8bb4678e284b39c3a33bcbf10eb777a5388a6d7ea3ac2f82f897aa86534827c", "typeMode": "runtime-structural", "typeSource": "runtime/fundacao/estados.mjs", "bindingSource": null, "parityTest": "testes/fundacao-estados.test.mjs" }
+      "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/transicao.schema.json", "canonicalSha256": "6909bc06991981809b2c7ff56164037adce5864f7956ff420f890a980ac863ac", "typeMode": "runtime-structural", "typeSource": "runtime/fundacao/estados.mjs", "bindingSource": null, "parityTest": "testes/fundacao-estados.test.mjs" }
     },
     {
       "path": "contratos/integracao/delegacao.schema.json",

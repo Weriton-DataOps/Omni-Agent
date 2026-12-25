@@ -19,11 +19,12 @@ import {
   prepararDespachoAutomaticoMelhoria,
   registrarRelatoAutomacaoMelhoria
 } from './automacao-melhorias.mjs'
-import { lerCicloOperacional, observarEvento } from './ciclo-operacional.mjs'
+import { confirmarTerminacaoDelegacao, lerCicloOperacional, observarEvento } from './ciclo-operacional.mjs'
 import {
   CONTRATO_PORTA_DELEGACAO,
   receberEventoDelegacao
 } from './porta-delegacao.mjs'
+import { decidirCancelamentoDelegado } from './retorno-delegado.mjs'
 
 const TERMINAL_DELEGATION_STATES = new Set(['verified', 'closed', 'failed', 'cancelled', 'archived'])
 
@@ -644,6 +645,28 @@ export async function adaptarFimSubagenteClaude(casa, input, { at } = {}) {
   if (delegation.agentFingerprint !== hash(executorRef)) {
     return relatoSemCorrelacao(casa, input, executorRef,
       'Relato recusado: o executor nao e o que iniciou a delegacao.', { at })
+  }
+  // X11: com o cancelamento pedido, este fim do executor vindo do host é o término confirmado. O
+  // relato dele não vira relato: o efeito fica incerto até a leitura de volta (EN5.6).
+  if (delegation.cancellationRequest) {
+    const hostEvent = `claude-subagent-stop:${executorRef}`
+    const decisao = decidirCancelamentoDelegado({
+      delegacao: delegation,
+      evento: { gatilho: 'terminacao-confirmada', origem: 'host', evidencia: hostEvent }
+    })
+    if (decisao.gravar !== 'host-confirmed-termination') {
+      return { result: decisao.motivo, delegation, audit: null, automation: null }
+    }
+    const terminacao = await confirmarTerminacaoDelegacao(casa, delegationId, { executorRef, hostEvent }, { at })
+    await observarEvento(casa, {
+      eventType: 'delegation-termination-confirmed',
+      sessionId: input?.session_id,
+      evidenceId: `claude-termination:${delegationId}:${executorRef}`,
+      cwd: input?.cwd,
+      status: terminacao.result,
+      summary: 'Termino do executor confirmado pelo host depois do pedido de cancelamento'
+    }, { at })
+    return { ...terminacao, audit: null, automation: null }
   }
 
   const audit = await registrarDelegacaoAuditoria(casa, input, 'reported', { at })

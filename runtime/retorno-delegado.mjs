@@ -60,3 +60,67 @@ export function decidirRetornoDelegado({ delegacao, delegacaoCorrente = null, ge
     para: veredito.decisao === 'aplicar' ? ESTADO_GRAVADO[destino] : null
   })
 }
+
+// Aplicador da regra `cancelamento-em-dois-tempos` (EN3.1; r35 X11 e 76). Cancelar uma delegação
+// em execução marca o store e não para o subagente real: o ciclo legado não ganha estado novo (a
+// raiz anterior não o leria), o pedido fica no registro vivo (`cancellationRequest`) e o estado
+// gravado continua `running`. Só o fim do executor vindo do host grava `cancelled`, com a marca
+// `host-confirmed-termination`, que é "cancelamento incerto": término confirmado não prova
+// ausência de efeito externo nem de processo filho. A leitura derivada (EN3.2) mostra os dois.
+// TODO EN5.6 (aplicacao['cancelamento-pelo-host']): parar o subagente real pela porta e ler de
+// volta o efeito e os processos filhos; só essa leitura leva "cancelamento incerto" a "cancelada"
+// (sem efeito) ou a "aguardando" (efeito achado). Até lá o X11 não está completo.
+export const TERMINACAO_PELO_HOST = 'host-confirmed-termination'
+
+function pedidoDeCancelamento(delegacao) {
+  const pedido = delegacao?.cancellationRequest
+  return Boolean(pedido) && typeof pedido === 'object' && typeof pedido.requestedAt === 'string'
+}
+
+/** Estado canônico de uma delegação gravada, lido com o pedido e a marca do término do host. */
+export function estadoNoCancelamento(delegacao) {
+  const gravado = delegacao?.state
+  if (gravado === 'running' && pedidoDeCancelamento(delegacao)) return 'cancelamento-pedido'
+  if (gravado === 'cancelled') {
+    const historico = Array.isArray(delegacao.transitionHistory) ? delegacao.transitionHistory : []
+    if (historico.at(-1)?.kind === TERMINACAO_PELO_HOST) return 'cancelamento-incerto'
+  }
+  return estadoCanonico('delegacao', gravado)
+}
+
+// Destino canônico → o que o consumidor grava no ciclo legado.
+const GRAVACAO_DO_CANCELAMENTO = Object.freeze({
+  cancelada: 'cancelled',
+  'cancelamento-pedido': 'cancellation-request',
+  'cancelamento-incerto': 'host-confirmed-termination'
+})
+
+/**
+ * delegacao: registro do ciclo operacional; evento: { gatilho: cancelamento | terminacao-confirmada,
+ * origem, motivo?, evidencia? }. Devolve { decisao, motivo, de, para, gravar } com `de` e `para`
+ * no contrato e `gravar` no ciclo legado: `cancelled` (nunca começou ou já esperava),
+ * `cancellation-request` (marca o pedido, estado igual) ou `host-confirmed-termination`.
+ */
+export function decidirCancelamentoDelegado({ delegacao, evento } = {}) {
+  const de = estadoNoCancelamento(delegacao)
+  const gatilho = evento?.gatilho
+  if (!de || !['cancelamento', 'terminacao-confirmada'].includes(gatilho)) {
+    return Object.freeze({ decisao: 'recusar', motivo: 'fora-do-contrato', de: de ?? null, para: null, gravar: null })
+  }
+  const destino = gatilho === 'terminacao-confirmada'
+    ? 'cancelamento-incerto'
+    : de === 'em-execucao' ? 'cancelamento-pedido' : 'cancelada'
+  // Uma delegação nunca é reaproveitada entre gerações do despacho (X18): a geração dela é 1.
+  const veredito = decidirTransicao(
+    { perfil: 'delegacao', estado: de, geracao: 1 },
+    { para: destino, gatilho, origem: evento.origem, geracao: 1, evidencia: evento.evidencia, motivo: evento.motivo }
+  )
+  const aplicar = veredito.decisao === 'aplicar'
+  return Object.freeze({
+    decisao: veredito.decisao,
+    motivo: veredito.motivo,
+    de,
+    para: aplicar ? destino : null,
+    gravar: aplicar ? GRAVACAO_DO_CANCELAMENTO[destino] : null
+  })
+}

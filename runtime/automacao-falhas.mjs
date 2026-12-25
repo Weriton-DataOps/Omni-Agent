@@ -6,8 +6,13 @@ import { fileURLToPath } from 'node:url'
 import { geracaoPadraoFalha, lerFalhas } from './falhas.mjs'
 import { pareceConterSegredo } from './memoria.mjs'
 import { criarSolicitacaoDelegacao } from './porta-delegacao.mjs'
-import { atualizarDelegacao, lerCicloOperacional, verificarEFecharDelegacaoFalha } from './ciclo-operacional.mjs'
-import { decidirRetornoDelegado } from './retorno-delegado.mjs'
+import {
+  atualizarDelegacao,
+  lerCicloOperacional,
+  pedirCancelamentoDelegacao,
+  verificarEFecharDelegacaoFalha
+} from './ciclo-operacional.mjs'
+import { decidirCancelamentoDelegado, decidirRetornoDelegado } from './retorno-delegado.mjs'
 import { lerAuditoriaAutocorrecao } from './auditoria-autocorrecao.mjs'
 import { carregarTextoDoEstado, gravarTextoDoEstado } from './estados.mjs'
 
@@ -133,6 +138,22 @@ async function terminalizarDelegacaoVinculada(casa, delegationId, {
   if (!delegation) return { result: 'not-found', delegation: null }
   if (TERMINAL_DELEGATION_STATES.has(delegation.state) || delegation.state === 'verified') {
     return { result: 'already-terminal', delegation }
+  }
+  // Cancelar é pedir (X11): o que já começou fica com o pedido marcado até o host confirmar o fim;
+  // nunca começou ou já esperava fecha direto. Com o pedido feito, nada mais muda o estado aqui,
+  // nem o lease vencido da reconciliação: só o término confirmado pelo host, no adaptador.
+  if (state === 'cancelled' || delegation.cancellationRequest) {
+    const decisao = decidirCancelamentoDelegado({
+      delegacao: delegation,
+      evento: { gatilho: 'cancelamento', origem: 'omni', motivo: reason }
+    })
+    if (decisao.gravar === 'cancellation-request') {
+      return pedirCancelamentoDelegacao(casa, delegationId, {
+        reason,
+        evidence: `failure-automation-cancel-request:${delegationId}:${reason}`
+      }, { at })
+    }
+    if (decisao.gravar !== 'cancelled') return { result: decisao.motivo, delegation }
   }
   // 'archived' é o pedido de encerrar sem prova do retorno (EN3.1, X6, X9): relatada fica "não
   // verificado"; em execução fica aguardando a leitura de volta, nunca "falhou" só por falta de

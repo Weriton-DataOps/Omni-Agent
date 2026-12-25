@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 
 import { lerCicloOperacionalSemGravar } from './ciclo-operacional.mjs'
 import { estadoCanonico } from './fundacao/estados.mjs'
+import { estadoNoCancelamento } from './retorno-delegado.mjs'
 
 // Aplicador da regra `delegacao-por-evidencia` do contrato de estados (EN3.2; r34 RI.5 ★07 e 71,
 // 81, 87). Leitura derivada: projeta cada delegação gravada no estado que a evidência registrada
@@ -32,6 +33,15 @@ function inicioCorrelacionado(delegacao) {
   return inicio?.kind === 'correlated-start'
 }
 
+// Cancelada direto de "em execução", com executor provado e sem término do host: antes do X11 o
+// store marcava e o subagente seguia; a leitura é a do pedido que nunca teve confirmação.
+function canceladaComExecutorVivo(delegacao) {
+  const historico = Array.isArray(delegacao?.transitionHistory) ? delegacao.transitionHistory : []
+  const ultima = historico.at(-1)
+  return ultima?.to === 'cancelled' && ultima.from === 'running' && ultima.kind === 'explicit-transition' &&
+    inicioCorrelacionado(delegacao)
+}
+
 // Devolve { id, gravado, projetado, motivo }; projetado é um estado do perfil `delegacao` do
 // contrato, ou null quando o estado gravado está fora dele.
 export function projetarDelegacao(delegacao) {
@@ -40,6 +50,13 @@ export function projetarDelegacao(delegacao) {
   const resultado = (projetado, classe) => Object.freeze({ id, gravado, projetado, motivo: classe })
   const legado = estadoCanonico('delegacao', gravado)
   if (!legado) return resultado(null, 'fora-do-contrato')
+  // X11 (EN3.1): o pedido de cancelamento e o término confirmado pelo host, como gravados.
+  const noCancelamento = estadoNoCancelamento(delegacao)
+  if (noCancelamento === 'cancelamento-pedido') return resultado(noCancelamento, 'cancelamento-pedido:aguarda-o-host')
+  if (noCancelamento === 'cancelamento-incerto') return resultado(noCancelamento, 'terminacao-confirmada:efeito-incerto')
+  if (gravado === 'cancelled' && canceladaComExecutorVivo(delegacao)) {
+    return resultado('cancelamento-pedido', 'cancelada-em-execucao-sem-terminacao-do-host')
+  }
   if (gravado === 'failed') {
     const conhecido = MOTIVOS_DE_FALHA.get(delegacao.reasonFingerprint)
     return conhecido ? resultado(conhecido.projetado, conhecido.motivo) : resultado('falhou', 'motivo-registrado')

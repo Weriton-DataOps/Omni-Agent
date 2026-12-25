@@ -333,11 +333,15 @@ O bloco atual só fecha quando houver evidência repetível de que:
   classe C; promoção só com evidência de uso real (janela de 96.1, escada do 08), porque fixture e
   CI verdes não promovem. **[aplica: EN1.5]** o contrato único de publicação (NM58),
   **[aplica: EN4.2]** os estados de ativação (carregado ainda não é estado próprio em
-  `contratos/fundacao/estados.json` v1) e **[aplica: EN5.15 e EN6.2]** a escada e a promoção por
+  `contratos/fundacao/estados.json` v2) e **[aplica: EN5.15 e EN6.2]** a escada e a promoção por
   evidência;
 - falhas candidatas iniciam execução real e não morrem em fila, relatório ou estado falso;
 - pendências de turnos são retomadas ou terminalizadas honestamente entre sessões, sem estoque órfão;
 - delegações perdidas preservam seu binding até cancelamento/arquivo terminal e não voltam ao ativo;
+  cancelar o que está em execução tem dois tempos (X11, v2 do contrato de estados): o pedido marca o
+  store e fica "cancelamento pedido" até o término confirmado pelo host, que leva a "cancelamento
+  incerto"; "cancelada" só depois da leitura de volta sem efeito. **[aplica: EN5.6]** parar o
+  subagente real pela porta e essa leitura de volta;
 - a porta neutra governa o fluxo ativo e não é código isolado;
 - Omni verifica resultados externos antes de fechar;
 - check e release gate passam no payload final, e nenhum teste válido falha. Testes que fixam

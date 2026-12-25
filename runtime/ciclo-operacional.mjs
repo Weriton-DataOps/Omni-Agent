@@ -108,7 +108,12 @@ async function contrato() {
     value.delegation.executorReportProduces !== 'reported' ||
     JSON.stringify(value.delegation.inboundCannotProduce) !== JSON.stringify(['verified', 'closed', 'archived']) ||
     value.delegation.externalCorrelation !== 'delegation-id' ||
-    value.delegation.untrackedExecutorProduces !== 'failed' ||
+    // Executor sem correlação não produz estado (EN3.1); o `failed` que a regra declarava até a
+    // 0.44.4 fica como histórico e é lido como "não verificado" pela leitura derivada (EN3.2).
+    value.delegation.untrackedExecutorProduces !== 'rejected-no-state' ||
+    value.delegation.untrackedExecutorProduces !== value.delegation.adapterCorrelation?.uncorrelatedEvent ||
+    value.delegation.untrackedExecutorHistorical?.produced !== 'failed' ||
+    value.delegation.untrackedExecutorHistorical?.readAs !== 'nao-verificado' ||
     value.delegation.adapterCorrelation?.requiresExplicitDelegationId !== true ||
     value.delegation.adapterCorrelation?.uncorrelatedEvent !== 'rejected-no-state' ||
     value.delegation.adapterCorrelation?.bindExecutorOnStarted !== true ||
@@ -1128,13 +1133,18 @@ function aplicarTransicao(item, state, input, policy, timestamp) {
   item.updatedAt = timestamp
   // `correlated-start`: o início veio com correlação positiva do executor (EN3.1). Valor novo
   // no campo livre `kind`, que o validador não enumera; a raiz anterior lê e regrava igual.
+  // `host-confirmed-termination`: o cancelamento pedido teve o término confirmado pelo host (X11).
   item.transitionHistory = [...item.transitionHistory, {
     from: previous,
     to: state,
     evidenceFingerprint,
     kind: state === 'verified'
       ? 'audit-verified-transition'
-      : state === 'running' && input?.correlatedStart === true ? 'correlated-start' : 'explicit-transition',
+      : state === 'running' && input?.correlatedStart === true
+        ? 'correlated-start'
+        : state === 'cancelled' && input?.hostConfirmedTermination === true
+          ? 'host-confirmed-termination'
+          : 'explicit-transition',
     recordedAt: timestamp
   }].slice(-50)
   return { result: state, delegation: item }
@@ -1437,6 +1447,55 @@ export async function reconciliarDelegacoesOperacionais(casa, {
       result.cancelled += 1
     }
     return { result: result.cancelled > 0 || result.archived > 0 ? 'reconciled' : 'unchanged', ...result }
+  })
+}
+
+// Cancelamento em dois tempos (EN3.1; r35 X11). Quem decide é `decidirCancelamentoDelegado`; estas
+// duas funções só gravam o que ele decidiu. O pedido fica no registro vivo e o estado continua
+// `running`: o executor real segue de pé até o host confirmar o término. O campo é novo e livre
+// (o validador não o enumera e a migração o preserva); a raiz anterior lê e regrava igual.
+export async function pedirCancelamentoDelegacao(casa, id, { reason, evidence } = {}, { at } = {}) {
+  const motivo = textoIntegralSeguro(reason, 'Motivo do cancelamento', 2000, { required: true })
+  const evidencia = evidence === undefined
+    ? motivo
+    : textoIntegralSeguro(evidence, 'Evidencia do cancelamento', 2000, { required: true })
+  const timestamp = agora(at)
+  return alterar(casa, (store) => {
+    const item = store.delegations.find((candidate) => candidate.id === id) ?? null
+    if (!item) return { result: 'not-found', delegation: null }
+    if (item.state !== 'running') return { result: 'not-running', delegation: item }
+    if (item.cancellationRequest) return { result: 'duplicate', delegation: item }
+    item.cancellationRequest = {
+      requestedAt: timestamp,
+      reasonFingerprint: hash(motivo),
+      evidenceFingerprint: hash(evidencia)
+    }
+    return { result: 'cancellation-requested', delegation: item }
+  })
+}
+
+// O fim do executor vindo do host (SubagentStop) depois do pedido: grava `cancelled` com a marca
+// do término confirmado. O efeito externo continua incerto até a leitura de volta (EN5.6).
+export async function confirmarTerminacaoDelegacao(casa, id, { executorRef, hostEvent } = {}, { at } = {}) {
+  const executor = textoIntegralSeguro(executorRef, 'Executor do termino', 500, { required: true })
+  const evento = textoIntegralSeguro(hostEvent, 'Evento do host', 2000, { required: true })
+  const timestamp = agora(at)
+  return alterar(casa, (store, policy) => {
+    const item = store.delegations.find((candidate) => candidate.id === id) ?? null
+    if (!item) return { result: 'not-found', delegation: null }
+    if (item.state !== 'running' || !item.cancellationRequest) {
+      return { result: 'no-cancellation-request', delegation: item }
+    }
+    if (item.agentFingerprint === null || item.agentFingerprint !== hash(executor)) {
+      throw Object.assign(new Error('Termino confirmado pertence a outro executor da delegacao.'), {
+        code: 'OMNI_DELEGACAO_OUTRO_EXECUTOR'
+      })
+    }
+    return aplicarTransicao(item, 'cancelled', {
+      reason: 'Termino confirmado pelo host depois do pedido de cancelamento; efeito externo e processos filhos incertos ate a leitura de volta.',
+      evidence: evento,
+      hostConfirmedTermination: true
+    }, policy, timestamp)
   })
 }
 
