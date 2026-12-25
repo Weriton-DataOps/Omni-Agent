@@ -20,7 +20,7 @@ import {
 } from '../autoridade-efeito.mjs'
 import { recibosVetados, unirVetos } from '../recibos-evolucao.mjs'
 import { BANCOS } from './esquemas.mjs'
-import { ESPERA_OCUPADO_MS, agoraIso, carregarSqlite, comBancoDaCasa, maquinaAtual, pastaDoBanco, sha256, transacao } from './banco.mjs'
+import { ESPERA_OCUPADO_MS, agoraIso, carregarSqlite, comBancoDaCasa, maquinaAtual, migrarBancosDaCasa, pastaDoBanco, sha256, transacao } from './banco.mjs'
 import { escreverEstado, recomporEstado, shaDoEstado } from './loja-estados.mjs'
 import { PARAMETROS_PADRAO, PacoteCofreError, abrirPacote, conferirFrase, selarPacote } from './pacote-cofre.mjs'
 import { escreverAtomico, lerSeExistir } from './projecao.mjs'
@@ -317,6 +317,15 @@ function importarPastaDaCasa(casa, origem, manifesto, { substituir, env, agora, 
         throw new PacoteCasaError('copia-divergente', 'A cópia na casa não bateu com o pacote; o banco anterior voltou.', { divergencias: divergencias.map((d) => ({ banco: nome, ...d })) })
       }
     }
+    // EN4.4: a abertura não migra mais. A importação é operação explícita do dono pelo executor e migra
+    // aqui, às claras, o que acabou de copiar; o backup é o próprio pacote, intocado e conferido acima.
+    // A união dos vetos (EN4.5) vem depois, porque grava no banco e precisa do esquema atual.
+    migrarBancosDaCasa({
+      pastaBanco,
+      bancos: Object.fromEntries(doPacote.map((nome) => [nome, BANCOS[nome]])),
+      env,
+      backup: false
+    })
     const uniao = unirVetosEProjetar(casa, vetos, { env, agora, maquina, mexidos })
     const bancos = {}
     const migracoes = {}

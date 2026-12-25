@@ -2,7 +2,8 @@
 // inválido reprova com a mensagem do campo; raiz 0.38.5 com atual.json em 0.42.0 classifica release,
 // eval e migração como incompatíveis; operação sem classe cai em incompatível só nela; o inventário
 // aponta para código real de cada hook e do servir; esquema, documento e módulo dizem a mesma coisa.
-// O hook de varredura consulta o manifesto (EN1.7, ligado). Todo: abrir o banco ainda migra (EN4.4).
+// O hook de varredura consulta o manifesto (EN1.7, ligado). Abrir o banco não migra mais: a migração
+// só sai pela porta de ativação (EN4.4, ligado).
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -10,7 +11,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { comBancoDaCasa } from '../runtime/casa/banco.mjs'
+import { arquivoDoBanco, comBanco, comBancoDaCasa } from '../runtime/casa/banco.mjs'
 import { BANCOS } from '../runtime/casa/esquemas.mjs'
 import {
   CLASSES,
@@ -164,13 +165,13 @@ test('paridade: esquema, documento da política e módulo do manifesto dizem a m
   for (const [chave, valor] of Object.entries(POLITICA)) assert.deepEqual(esquema.properties.politica.properties[chave].const, valor, chave)
   const documento = await lerJson('contratos', 'fundacao', 'compatibilidade.json')
   assert.deepEqual(documento, JSON.parse(JSON.stringify(documentoDoContrato())))
-  // Aplicadores ligados (EN1.7, EN4.1) apontam para módulo real com a exportação; os demais seguem null até a EN dona.
+  // Aplicadores ligados (EN1.7, EN4.1, EN4.4) apontam para módulo real com a exportação; os demais seguem null até a EN dona.
   for (const [regra, aplicador] of Object.entries(documento.aplicacao)) {
     if (aplicador.modulo === null) continue
     const modulo = await import(new URL(`../${aplicador.modulo}`, import.meta.url))
     assert.equal(typeof modulo[aplicador.exportacao], 'function', regra)
   }
-  assert.deepEqual(Object.entries(documento.aplicacao).filter(([, a]) => a.modulo !== null).map(([r]) => r), ['hook-consulta-manifesto', 'manifesto-aplicado-na-trava'])
+  assert.deepEqual(Object.entries(documento.aplicacao).filter(([, a]) => a.modulo !== null).map(([r]) => r), ['hook-consulta-manifesto', 'manifesto-aplicado-na-trava', 'migracao-so-pela-porta'])
 })
 
 test('hook de varredura na raiz antiga não roda eval nem release e avisa', async () => {
@@ -210,17 +211,18 @@ test('hook de varredura na raiz antiga não roda eval nem release e avisa', asyn
   }
 })
 
-test('abrir o banco pela casa não migra: migração só pela porta de ativação', {
-  todo: 'EN4.4 · AC28 — migração removida da abertura do banco'
-}, async () => {
+// EN4.4: banco inexistente ainda nasce no esquema atual ao abrir (criação inicial, sem dado a perder);
+// o que a abertura não faz mais é subir um banco que já existe. Por isso o banco aqui já existe, na v1.
+test('abrir o banco pela casa não migra: migração só pela porta de ativação', async () => {
   const casa = await mkdtemp(join(tmpdir(), 'omni-g0-compat-banco-'))
   try {
     const env = { OMNI_CASA_BANCO: join(casa, 'banco') }
+    comBanco(arquivoDoBanco(casa, 'omni', env), BANCOS.omni.migracoes.slice(0, 1), () => undefined, env)
     const aplicadas = comBancoDaCasa(casa, 'omni', (db) => {
       const tabela = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_migracoes'").get()
       return tabela ? db.prepare('SELECT COUNT(*) AS n FROM _migracoes').get().n : 0
     }, env)
-    assert.equal(aplicadas, 0, MSG_EN44_MIGRACAO)
+    assert.equal(aplicadas, 1, MSG_EN44_MIGRACAO)
   } finally {
     await rm(casa, { recursive: true, force: true })
   }

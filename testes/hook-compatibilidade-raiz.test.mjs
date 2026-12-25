@@ -132,7 +132,7 @@ test('raiz N com atual.json em N+1 e manifesto diferente: eval, release e migra�
   })
 })
 
-test('migração: sob divergência a etapa segura abre o banco sem migrar; na raiz certa migra como antes', async () => {
+test('migração: sob divergência a etapa segura não cria banco novo; na raiz certa ele nasce no esquema atual', async () => {
   await comPastas(async ({ casa, base, banco }) => {
     const env = { OMNI_CASA_BANCO: banco }
     const abrir = () => comBancoDaCasa(casa, 'omni', (db) => db.prepare('SELECT COUNT(*) AS n FROM _migracoes').get().n, env)
@@ -152,7 +152,7 @@ test('migração: sob divergência a etapa segura abre o banco sem migrar; na ra
       { casaDoOmni: () => casa, ...etapas([], { abrirBanco: abrir }) }
     )
     assert.equal(certa.stages[0].status, 'fulfilled')
-    assert.ok(abrir() > 0, 'na raiz certa a abertura migra para a frente como hoje')
+    assert.ok(abrir() > 0, 'na raiz certa o banco novo nasce no esquema atual (criação inicial, EN4.4)')
 
     // Banco já migrado: sob divergência, a etapa segura abre e lê normalmente.
     await instalacaoNovaComOutroEsquema(base)

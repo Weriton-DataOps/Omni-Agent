@@ -9,7 +9,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import { hostname } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 
 import { OPERACAO_MIGRACAO, exigirConferenciaNaTrava } from '../conferencia-raiz.mjs'
 import { BANCOS } from './esquemas.mjs'
@@ -25,8 +25,8 @@ export class BancoIndisponivelError extends Error {
 }
 
 // EN1.7: o hook numa raiz que diverge da instalada não migra (o manifesto recusa a migração). Dentro
-// de comMigracaoRecusada, abrir banco com migração pendente falha só naquela operação, sem DDL nem
-// arquivo novo; banco já em dia abre normalmente. A migração sai da abertura no EN4.4.
+// de comMigracaoRecusada, criar banco novo ou migrar falha só naquela operação, sem DDL nem arquivo
+// novo; banco que já existe abre normalmente (em dia, ou só para leitura se tiver migração pendente).
 export class MigracaoRecusadaError extends Error {
   constructor(motivo) {
     super(`Migração recusada: ${motivo}`)
@@ -149,48 +149,69 @@ export function transacao(db, trabalho) {
   }
 }
 
-export function aplicarMigracoes(db, migracoes) {
-  const recusa = recusaDeMigracao.getStore()
-  if (recusa) {
-    const existe = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_migracoes'").get()
-    const feitas = new Set(existe ? db.prepare('SELECT versao FROM _migracoes').all().map((linha) => linha.versao) : [])
-    if (migracoes.some((migracao) => !feitas.has(migracao.versao))) throw new MigracaoRecusadaError(recusa.motivo)
-    if (!existe) return
-  }
-  db.exec(`CREATE TABLE IF NOT EXISTS _migracoes (
+// EN4.4 · A abertura não migra. Banco inexistente (ou arquivo vazio, sem objeto nenhum) nasce no esquema
+// atual inteiro ao abrir: não há dado a perder, e a criação passa pela mesma recusa e pela mesma
+// conferência da raiz na trava que a migração. Banco que já existe e está atrás do esquema esperado abre
+// só para leitura, com a situação `migracao-pendente`; ele só sobe pela migração explícita
+// (migrarBancosDaCasa), que a porta de ativação e o instalador da casa chamam, com backup antes.
+export const ESQUEMA_EM_DIA = 'em-dia'
+export const MIGRACAO_PENDENTE = 'migracao-pendente'
+
+const situacoes = new WeakMap()
+
+/** { estado: 'em-dia' | 'migracao-pendente', pendentes: [versões] } da conexão aberta pela casa. */
+export function situacaoDoEsquema(db) {
+  return situacoes.get(db) ?? null
+}
+
+const DDL_MIGRACOES = `CREATE TABLE IF NOT EXISTS _migracoes (
     versao INTEGER PRIMARY KEY,
     nome TEXT NOT NULL,
     sha256 TEXT NOT NULL,
     aplicada_em TEXT NOT NULL
-  )`)
-  const aplicadas = new Map(
-    db.prepare('SELECT versao, sha256 FROM _migracoes').all().map((linha) => [linha.versao, linha.sha256])
-  )
+  )`
+
+function bancoVazio(db) {
+  return !db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get()
+}
+
+// As migrações que faltam. Migração aplicada nunca muda: o hash das já registradas é conferido sempre.
+function migracoesPendentes(db, migracoes) {
+  if (migracoes.length === 0) return []
+  const existe = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_migracoes'").get()
+  const aplicadas = new Map(existe
+    ? db.prepare('SELECT versao, sha256 FROM _migracoes').all().map((linha) => [linha.versao, linha.sha256])
+    : [])
+  const pendentes = []
   for (const migracao of migracoes) {
-    const assinatura = sha256(migracao.sql)
-    const conferir = (registrada) => {
-      if (registrada !== assinatura) {
-        throw new Error(`Migração ${migracao.versao} (${migracao.nome}) mudou depois de aplicada; crie uma migração nova.`)
-      }
+    if (!aplicadas.has(migracao.versao)) {
+      pendentes.push(migracao)
+    } else if (aplicadas.get(migracao.versao) !== sha256(migracao.sql)) {
+      throw new Error(`Migração ${migracao.versao} (${migracao.nome}) mudou depois de aplicada; crie uma migração nova.`)
     }
-    if (aplicadas.has(migracao.versao)) {
-      conferir(aplicadas.get(migracao.versao))
-      continue
-    }
-    transacao(db, () => {
-      // Releitura dentro da trava: outro processo pode ter migrado enquanto esperávamos a vez.
-      const outra = db.prepare('SELECT sha256 FROM _migracoes WHERE versao = ?').get(migracao.versao)
-      if (outra) {
-        conferir(outra.sha256)
-        return
-      }
-      // EN4.1: dentro de um hook, a raiz instalada é conferida de novo aqui, com a trava na mão.
-      exigirConferenciaNaTrava('antes-da-migracao', { operacao: OPERACAO_MIGRACAO })
+  }
+  return pendentes
+}
+
+// Aplica as pendentes numa transação só: falha no meio desfaz o banco inteiro, sem esquema pela metade.
+// Releitura, recusa (EN1.7) e conferência da raiz (EN4.1) com a trava na mão. `soSeVazio` é a criação
+// inicial: se outro processo criou o banco enquanto esperávamos a vez, a abertura não aplica nada.
+function aplicarNaTrava(db, migracoes, { soSeVazio = false } = {}) {
+  return transacao(db, () => {
+    if (soSeVazio && !bancoVazio(db)) return []
+    const pendentes = migracoesPendentes(db, migracoes)
+    if (pendentes.length === 0) return []
+    const recusa = recusaDeMigracao.getStore()
+    if (recusa) throw new MigracaoRecusadaError(recusa.motivo)
+    exigirConferenciaNaTrava('antes-da-migracao', { operacao: OPERACAO_MIGRACAO })
+    db.exec(DDL_MIGRACOES)
+    for (const migracao of pendentes) {
       db.exec(migracao.sql)
       db.prepare('INSERT INTO _migracoes (versao, nome, sha256, aplicada_em) VALUES (?, ?, ?, ?)')
-        .run(migracao.versao, migracao.nome, assinatura, agoraIso())
-    })
-  }
+        .run(migracao.versao, migracao.nome, sha256(migracao.sql), agoraIso())
+    }
+    return pendentes.map((migracao) => migracao.versao)
+  })
 }
 
 export function esperar(ms) {
@@ -215,25 +236,154 @@ function insistirSeOcupado(executar) {
   }
 }
 
-export function abrirBanco(arquivo, migracoes = [], env = process.env) {
-  const { DatabaseSync } = carregarSqlite(env)
+function prepararConexao(db) {
+  insistirSeOcupado(() => db.exec('PRAGMA journal_mode = WAL'))
+  db.exec('PRAGMA synchronous = NORMAL')
+  db.exec('PRAGMA foreign_keys = ON')
+}
+
+function fecharSemLancar(db) {
+  try {
+    db.close()
+  } catch {
+    // Já fechada: nada a soltar.
+  }
+}
+
+// Banco novo é migração inteira: recusa (EN1.7) e conferência (EN4.1) antes de criar o arquivo.
+function exigirLicencaParaCriar(arquivo, migracoes) {
+  if (migracoes.length === 0 || existsSync(arquivo)) return
   const recusa = recusaDeMigracao.getStore()
-  if (recusa && migracoes.length > 0 && !existsSync(arquivo)) throw new MigracaoRecusadaError(recusa.motivo)
-  // EN4.1: banco novo é migração inteira; dentro de um hook, confere antes de criar o arquivo.
-  if (migracoes.length > 0 && !existsSync(arquivo)) exigirConferenciaNaTrava('antes-da-migracao', { operacao: OPERACAO_MIGRACAO })
-  mkdirSync(dirname(arquivo), { recursive: true })
-  const db = new DatabaseSync(arquivo)
+  if (recusa) throw new MigracaoRecusadaError(recusa.motivo)
+  exigirConferenciaNaTrava('antes-da-migracao', { operacao: OPERACAO_MIGRACAO })
+}
+
+function abrirComEspera(DatabaseSync, arquivo, opcoes) {
+  const db = opcoes ? new DatabaseSync(arquivo, opcoes) : new DatabaseSync(arquivo)
   try {
     db.exec(`PRAGMA busy_timeout = ${ESPERA_OCUPADO_MS}`)
-    insistirSeOcupado(() => db.exec('PRAGMA journal_mode = WAL'))
-    db.exec('PRAGMA synchronous = NORMAL')
-    db.exec('PRAGMA foreign_keys = ON')
-    aplicarMigracoes(db, migracoes)
     return db
   } catch (erro) {
-    db.close()
+    fecharSemLancar(db)
     throw erro
   }
+}
+
+export function abrirBanco(arquivo, migracoes = [], env = process.env) {
+  const { DatabaseSync } = carregarSqlite(env)
+  exigirLicencaParaCriar(arquivo, migracoes)
+  mkdirSync(dirname(arquivo), { recursive: true })
+  let db = abrirComEspera(DatabaseSync, arquivo)
+  try {
+    let preparada = false
+    let pendentes = migracoesPendentes(db, migracoes)
+    if (pendentes.length > 0 && bancoVazio(db)) {
+      prepararConexao(db)
+      preparada = true
+      aplicarNaTrava(db, migracoes, { soSeVazio: true })
+      pendentes = migracoesPendentes(db, migracoes)
+    }
+    if (pendentes.length > 0) {
+      // Atrás do esquema: nada de DDL, pragma de escrita nem migração. O leitor lê o que existe; quem
+      // tenta gravar recebe o erro do SQLite (somente leitura) e cai na própria degradação.
+      db.close()
+      db = abrirComEspera(DatabaseSync, arquivo, { readOnly: true })
+      situacoes.set(db, { estado: MIGRACAO_PENDENTE, pendentes: pendentes.map((migracao) => migracao.versao) })
+      return db
+    }
+    if (!preparada) prepararConexao(db)
+    situacoes.set(db, { estado: ESQUEMA_EM_DIA, pendentes: [] })
+    return db
+  } catch (erro) {
+    fecharSemLancar(db)
+    throw erro
+  }
+}
+
+/** Situação do arquivo sem abrir para escrita: ausente, vazio, em-dia ou migracao-pendente. */
+export function estadoDoBanco(arquivo, migracoes, env = process.env) {
+  if (!existsSync(arquivo)) return { estado: 'ausente', pendentes: migracoes.map((migracao) => migracao.versao) }
+  const { DatabaseSync } = carregarSqlite(env)
+  const db = abrirComEspera(DatabaseSync, arquivo, { readOnly: true })
+  try {
+    if (bancoVazio(db)) return { estado: 'vazio', pendentes: migracoes.map((migracao) => migracao.versao) }
+    const pendentes = migracoesPendentes(db, migracoes).map((migracao) => migracao.versao)
+    return { estado: pendentes.length > 0 ? MIGRACAO_PENDENTE : ESQUEMA_EM_DIA, pendentes }
+  } finally {
+    db.close()
+  }
+}
+
+const ultimaRegistrada = (db) => {
+  const existe = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_migracoes'").get()
+  return existe ? db.prepare('SELECT max(versao) AS v FROM _migracoes').get().v ?? 0 : 0
+}
+
+// Cópia consistente (VACUUM INTO, por uma conexão só de leitura), conferida antes de qualquer migração.
+function copiarParaBackup(DatabaseSync, arquivo, destino) {
+  mkdirSync(dirname(destino), { recursive: true })
+  const origem = abrirComEspera(DatabaseSync, arquivo, { readOnly: true })
+  try {
+    origem.prepare('VACUUM INTO ?').run(destino)
+  } finally {
+    origem.close()
+  }
+  const copia = abrirComEspera(DatabaseSync, destino, { readOnly: true })
+  try {
+    const integridade = copia.prepare('PRAGMA integrity_check').all().map((linha) => Object.values(linha)[0]).join('; ')
+    if (integridade !== 'ok') throw new Error(`O backup de ${basename(arquivo)} antes da migração não confere: ${integridade}`)
+  } finally {
+    copia.close()
+  }
+}
+
+/**
+ * EN4.4 · Migração explícita de um arquivo: cria o banco inexistente ou vazio no esquema inteiro, ou
+ * aplica as pendentes de um banco existente numa transação só, com a conferência da raiz na trava.
+ * Idempotente: banco em dia não é tocado. Devolve { migracao, aplicadas, criado }.
+ */
+export function migrarBanco(arquivo, migracoes, env = process.env) {
+  const { DatabaseSync } = carregarSqlite(env)
+  exigirLicencaParaCriar(arquivo, migracoes)
+  mkdirSync(dirname(arquivo), { recursive: true })
+  const db = abrirComEspera(DatabaseSync, arquivo)
+  try {
+    const vazio = bancoVazio(db)
+    let aplicadas = []
+    if (migracoesPendentes(db, migracoes).length > 0) {
+      prepararConexao(db)
+      aplicadas = aplicarNaTrava(db, migracoes)
+    }
+    return { migracao: ultimaRegistrada(db), aplicadas, criado: vazio && aplicadas.length > 0 }
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * EN4.4 · A migração dos bancos da casa, no formato que a porta de ativação chama em `migrar`
+ * ({ pastaBanco, raiz, versao }; raiz e versao ficam para o aplicador da porta). `bancos` é o esquema a
+ * aplicar (padrão: o desta raiz). Primeiro confere e, com `backup`, copia todo banco existente que vai
+ * mudar para <pastaBanco>\antes-da-migracao-<carimbo>; só depois migra, um banco por transação.
+ * Devolve { pastaBanco, bancos: { nome: { migracao, aplicadas, criado } }, backup }.
+ */
+export function migrarBancosDaCasa({ pastaBanco, bancos = BANCOS, env = process.env, backup = true, agora = agoraIso() } = {}) {
+  if (typeof pastaBanco !== 'string' || pastaBanco === '') throw new Error('A migração da casa exige a pasta do banco.')
+  const pasta = resolve(pastaBanco)
+  const { DatabaseSync } = carregarSqlite(env)
+  const pastaDoBackup = join(pasta, `antes-da-migracao-${String(agora).replace(/[:.]/g, '-')}`)
+  let copiou = false
+  for (const { arquivo, migracoes } of Object.values(bancos)) {
+    const caminho = join(pasta, arquivo)
+    if (!backup || estadoDoBanco(caminho, migracoes, env).estado !== MIGRACAO_PENDENTE) continue
+    copiarParaBackup(DatabaseSync, caminho, join(pastaDoBackup, arquivo))
+    copiou = true
+  }
+  const resultado = {}
+  for (const [nome, { arquivo, migracoes }] of Object.entries(bancos)) {
+    resultado[nome] = migrarBanco(join(pasta, arquivo), migracoes, env)
+  }
+  return { pastaBanco: pasta, bancos: resultado, backup: copiou ? pastaDoBackup : null }
 }
 
 // Abre, usa e fecha. No Windows, conexão esquecida aberta segura o arquivo e impede apagar a pasta.

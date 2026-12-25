@@ -1,11 +1,13 @@
-// Instalação da casa e dos agentes (§4 passos 3 e 6, §4.2, §8.3). O instalarCasa cria os três bancos
-// (as migrações vêm do comBancoDaCasa) e registra o Omni pelo próprio executor/agente.json.
+// Instalação da casa e dos agentes (§4 passos 3 e 6, §4.2, §8.3). O instalarCasa cria e migra os bancos
+// pela migração explícita (EN4.4: a abertura não migra mais) e registra o Omni pelo próprio
+// executor/agente.json. No omni-instalar.ps1 este é o passo de banco da ativação, antes do ponteiro:
+// banco que já existia e vai mudar é copiado para <pasta do banco>\antes-da-migracao-<carimbo> antes.
 // O instalarAgente confere os requisitos, gera os tokens tela e visita no cofre, entrega só os sha256
 // ao instalar --stdin do agente e só registra no núcleo depois que ele aceita: agente que recusa não
 // entra na lista do supervisor.
 import { spawnSync } from 'node:child_process'
 
-import { comBancoDaCasa } from './banco.mjs'
+import { comBancoDaCasa, migrarBancosDaCasa, pastaDoBanco } from './banco.mjs'
 import { garantirTokensDoAgente } from './credenciais-agente.mjs'
 import { BANCOS } from './esquemas.mjs'
 import { lerManifesto, listarInstalados, registrarAgente, validarManifesto } from './loja-nucleo.mjs'
@@ -23,12 +25,15 @@ const ultimaMigracao = (db) => db.prepare('SELECT max(versao) AS v FROM _migraco
 const daMaquina = ({ maquina, agora }) => ({ ...(maquina ? { maquina } : {}), ...(agora ? { agora } : {}) })
 
 export function instalarCasa(casa, raizOmni, { env = process.env, maquina, agora } = {}) {
+  const migracao = migrarBancosDaCasa({ pastaBanco: pastaDoBanco(casa, env), env })
   const bancos = {}
-  for (const nome of Object.keys(BANCOS)) bancos[nome] = { migracao: comBancoDaCasa(casa, nome, ultimaMigracao, env) }
+  for (const nome of Object.keys(BANCOS)) {
+    bancos[nome] = { migracao: comBancoDaCasa(casa, nome, ultimaMigracao, env), aplicadas: migracao.bancos[nome].aplicadas }
+  }
   const bytes = lerManifesto(raizOmni)
   if (validarManifesto(bytes).manifesto.agente !== 'omni') throw new InstalarError('manifesto-alheio', 'O manifesto da raiz do Omni não é do agente omni.')
   const r = comBancoDaCasa(casa, 'nucleo', (db) => registrarAgente(db, bytes, { raiz: raizOmni, ...daMaquina({ maquina, agora }) }), env)
-  return { bancos, omni: { versao: r.versao, mudou: r.mudou } }
+  return { bancos, backup: migracao.backup, omni: { versao: r.versao, mudou: r.mudou } }
 }
 
 // ">=x.y[.z]" contra uma versão semver; o sufixo de pré-release não conta.

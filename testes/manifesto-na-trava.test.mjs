@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { arquivoDoBanco, comBanco, comBancoDaCasa } from '../runtime/casa/banco.mjs'
+import { arquivoDoBanco, comBanco, comBancoDaCasa, migrarBancosDaCasa } from '../runtime/casa/banco.mjs'
 import { BANCOS } from '../runtime/casa/esquemas.mjs'
 import { criarConferente, lerCompatibilidade, manifestoDestaRaiz } from '../runtime/compatibilidade-raiz.mjs'
 import { comConferenciaNaTrava } from '../runtime/conferencia-raiz.mjs'
@@ -190,12 +190,18 @@ test('troca de raiz com a migração já dentro da trava do banco: a migração 
     const env = { OMNI_INSTALACAO: base, OMNI_CASA_BANCO: banco }
     const arquivo = arquivoDoBanco(casa, 'omni', env)
     const contar = (db) => db.prepare('SELECT COUNT(*) AS n FROM _migracoes').get().n
-    // Banco existente com só a primeira migração: a abertura seguinte vai migrar dentro da transação.
+    // Banco existente com só a primeira migração. EN4.4: abrir não migra (abre só para leitura); a
+    // migração explícita confere de novo dentro da transação e é recusada ali.
     assert.equal(comBanco(arquivo, BANCOS.omni.migracoes.slice(0, 1), contar, env), 1)
     const conferente = criarConferente(await lerCompatibilidade(env), { env })
     await instalacaoNovaComOutroEsquema(base)
+    assert.equal(
+      comConferenciaNaTrava(conferente, 'varredura.daily-scan', () => comBancoDaCasa(casa, 'omni', contar, env)),
+      1,
+      'a abertura lê sem migrar'
+    )
     assert.throws(
-      () => comConferenciaNaTrava(conferente, 'varredura.daily-scan', () => comBancoDaCasa(casa, 'omni', contar, env)),
+      () => comConferenciaNaTrava(conferente, 'varredura.daily-scan', () => migrarBancosDaCasa({ pastaBanco: banco, bancos: { omni: BANCOS.omni }, env, backup: false })),
       (erro) => erro.code === 'OMNI_COMPATIBILIDADE_RECUSADA'
     )
     assert.equal(comBanco(arquivo, [], contar, env), 1, 'nenhuma migração nova aplicada')

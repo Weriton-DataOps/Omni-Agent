@@ -7,7 +7,8 @@
 // classe cai em incompatível: falha fechada só naquela operação.
 //
 // PURO: só valida e classifica. Ninguém consulta este manifesto no G0; quem passa a consultar é o
-// EN1.7 (hook) e o EN4.1 (manifesto aplicado, conferido de novo dentro da trava).
+// EN1.7 (hook), o EN4.1 (manifesto aplicado, conferido de novo dentro da trava) e o EN4.4 (a migração
+// sai da abertura do banco e só roda pela porta de ativação).
 
 import {
   SEMVER,
@@ -44,7 +45,7 @@ export const POLITICA = congelar({
 })
 
 export const POLITICAS_ATUAIS = congelar([
-  { onde: 'runtime/casa/banco.mjs (SQLite)', politica: 'segue e migra para a frente ao abrir' },
+  { onde: 'runtime/casa/banco.mjs (SQLite)', politica: 'abre so para leitura com migracao pendente; migra so pela porta de ativacao' },
   { onde: 'telemetria', politica: 'quarentena' },
   { onde: 'estados JSON', politica: 'lanca erro' }
 ])
@@ -128,13 +129,13 @@ export const OPERACOES = congelar([
   op('servir.supervisor', 'exige-reinicio', 'servir', SERVIR, ['subida'], 'criarSupervisor(', 'sobe e supervisiona o servir dos agentes'),
   op('servir.ponte-vigia', 'exige-reinicio', 'servir', SERVIR, ['subida'], 'vigiaDaPonte', 'sobe a vigia da ponte do GitHub'),
   op('servir.publicar-servir-json', 'segura', 'servir', SERVIR, ['subida', 'mudanca-de-agente'], 'gravarJson(servirJson', 'publica onde cada agente escuta'),
-  op('casa.migrar-banco-ao-abrir', 'incompativel', 'casa', 'runtime/casa/banco.mjs', ['abertura-de-banco'], 'aplicarMigracoes(db, migracoes)', 'qualquer abertura de banco migra para a frente (sai da abertura no EN4.4)')
+  op('casa.migrar-banco-ao-abrir', 'incompativel', 'casa', 'runtime/casa/banco.mjs', ['abertura-de-banco'], 'aplicarNaTrava(db, migracoes, { soSeVazio: true })', 'so banco inexistente ou vazio nasce no esquema atual ao abrir; banco existente atras do esquema abre so para leitura e so migra pela porta de ativacao (EN4.4)')
 ])
 
 export const APLICACAO = congelar({
   'hook-consulta-manifesto': { en: 'EN1.7', modulo: 'runtime/compatibilidade-raiz.mjs', exportacao: 'consultarManifesto' },
   'manifesto-aplicado-na-trava': { en: 'EN4.1', modulo: 'runtime/compatibilidade-raiz.mjs', exportacao: 'criarConferente' },
-  'migracao-so-pela-porta': { en: 'EN4.4', modulo: null, exportacao: null }
+  'migracao-so-pela-porta': { en: 'EN4.4', modulo: 'runtime/casa/migracao-pela-porta.mjs', exportacao: 'migrarPelaPorta' }
 })
 
 const CLASSE_POR_ID = new Map(OPERACOES.map((o) => [o.id, o.classe]))
