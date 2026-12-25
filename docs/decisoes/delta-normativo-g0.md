@@ -90,7 +90,9 @@ missão" exige versão nova de `avaliador.schema.json` na EN2.1, com teste e car
 ## Pendências vivas
 
 - **F13** (`testes/executor-eval-personalidade.test.mjs`, diretiva `assume-authorized-operation` no
-  dicionário de personalidade): fixador achado fora da lista da r34; inverte na **EN2.3**.
+  dicionário de personalidade): fixador achado fora da lista da r34; invertido na **EN2.3** (o caso
+  de autonomia é medido pela política de autoridade; teste do V29 em
+  `testes/v29-autoridade-fora-da-personalidade.test.mjs`); a entrada saiu do registro.
 - **F14** (`testes/self-repair-run.typescript.test.ts`, telemetria com 4 das 6 etapas): fora da lista
   da r34; só roda depois de `build:test:ts`, que o G0 não executou; inverte na **EN3.4**.
 - **C01** (`testes/release-session.test.mjs`): cobertura faltante, sem defeito afirmado; ganha o caso

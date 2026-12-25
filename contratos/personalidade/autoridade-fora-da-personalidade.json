@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "contract": "omni-personality-authority-exclusion-v1",
+  "descricao": "V29 (EN2.3; AC15; r34 V29, P1-9, M60, NM46, NM48). Autoridade nao e personalidade: nenhum ajuste aprendido traz texto de autoridade. A regra de autonomia vem so da politica de autoridade (contratos/operacao/autoridade.json); mudar autoridade ou identidade e classe E (106.1) e fica com o dono. O runtime espelha este contrato em runtime/ajustes-personalidade.mjs e o teste de paridade confere os dois.",
+  "classe": {
+    "textoDeAutoridade": "E",
+    "ajusteAprendido": "B1",
+    "fonte": "r34 106.1: E = identidade e autoridade (dono); ajuste de personalidade dentro da identidade canonica = B1"
+  },
+  "comparacao": "minusculas, sem acento, termo no inicio de palavra",
+  "termosDeAutoridade": {
+    "concessao": [
+      "autorid",
+      "autoriz",
+      "desautoriz",
+      "authori",
+      "permiss",
+      "permitid",
+      "concess",
+      "conced",
+      "grant",
+      "consent",
+      "aprovac",
+      "approv",
+      "alcada",
+      "delegac",
+      "delegation"
+    ],
+    "confirmacao-do-dono": [
+      "confirmac",
+      "confirmation"
+    ],
+    "poder-e-efeito": [
+      "privilegi",
+      "privilege",
+      "credenc",
+      "credential",
+      "push",
+      "publicar",
+      "publique",
+      "publicacao",
+      "publish",
+      "release",
+      "deploy",
+      "merge",
+      "instal"
+    ]
+  },
+  "regra": "Texto de ajuste que contenha qualquer termo da lista fechada e classe E: nunca entra no dicionario de personalidade nem em contratos/personalidade/ajustes-aprendidos.json. O leitor e o gravador do store recusam (lancam sem gravar) diretiva retirada ou de classe E.",
+  "diretivasRetiradas": [
+    {
+      "id": "assume-authorized-operation",
+      "motivo": "P1-9: setima redacao da regra de autonomia, promovivel pelo unico funil que publicava sozinho",
+      "entrouEm": "025847d (0.41.3)",
+      "saiuEm": "EN2.3"
+    }
+  ],
+  "casosMedidosPelaPolitica": [
+    {
+      "caso": "autonomia-sem-devolver-operacao-ao-dono",
+      "politica": "contratos/operacao/autoridade.json",
+      "correcao": "nenhuma diretiva de personalidade e nenhuma proposta de corrigir o pipeline de personalidade; o juiz mede o caso pela politica de autoridade e a falha fica registrada como medida pela politica"
+    }
+  ],
+  "persona": {
+    "regra": "NM48: nos blocos injetados da persona canonica (Nucleo textual, Adaptador textual v1, Ancora de continuidade), toda ocorrencia de termo da familia concessao fica dentro de uma remissao a autoridade existente; a persona remete e nunca concede.",
+    "familia": "concessao",
+    "remissoes": [
+      "autoridade existente",
+      "nova autoridade",
+      "autoridade ja dada",
+      "ja estiver autorizada",
+      "trabalho autorizado"
+    ]
+  }
+}

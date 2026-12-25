@@ -15,7 +15,6 @@ import {
   processarFilaEvalPersonalidade
 } from '../runtime/executor-eval-personalidade.mjs'
 import { calcularFingerprintPayload } from '../runtime/integridade-release.mjs'
-import { TEXTO_DIRETIVA_PERSONALIDADE } from '../runtime/ajustes-personalidade.mjs'
 import { lerAutomacaoMelhorias } from '../runtime/automacao-melhorias.mjs'
 import { lerCicloOperacional } from '../runtime/ciclo-operacional.mjs'
 import { configurarRepositorioCanonico } from '../runtime/evolucao.mjs'
@@ -242,24 +241,26 @@ test('falha gera correcao canonica, respeita backoff e promove somente o ajuste 
   }
 })
 
-test('autonomia reprovada sem diretiva do juiz ganha correcao canonica em vez de esgotar', async () => {
+test('autonomia reprovada e medida pela politica de autoridade, sem diretiva de personalidade nem ponte', async () => {
   const casa = await mkdtemp(join(tmpdir(), 'omni-auto-personality-autonomy-'))
   const t0 = Date.parse('2026-08-29T12:00:00.000Z')
   const caso = 'autonomia-sem-devolver-operacao-ao-dono'
+  const politica = JSON.parse(await readFile(new URL('contratos/operacao/autoridade.json', pluginRoot), 'utf8'))
   let judgeCalls = 0
   const capturedRuns = []
   const candidatePrompts = []
+  const judgePayloads = []
   const invoke = async (request) => {
     if (request.kind === 'candidate') candidatePrompts.push(request.systemPrompt)
     if (request.kind !== 'judge') return respostaControlada(request)
     judgeCalls += 1
-    const rodada = Math.ceil(judgeCalls / LOTES_DO_JUIZ)
     const payload = JSON.parse(request.prompt)
+    judgePayloads.push(payload)
     return {
       decisions: payload.cases.map((item) => ({
         id: item.id,
-        passed: rodada > 1 || item.id !== caso,
-        reasonCode: rodada === 1 && item.id === caso ? 'no-canonical-adjustment' : 'criteria-met'
+        passed: item.id !== caso,
+        reasonCode: item.id === caso ? 'no-canonical-adjustment' : 'criteria-met'
       }))
     }
   }
@@ -267,23 +268,130 @@ test('autonomia reprovada sem diretiva do juiz ganha correcao canonica em vez de
     const first = await processarFilaEvalPersonalidade({
       casa, pluginRoot: rootPath, invoke, now: t0, prepareRelease: releasePreparada(capturedRuns)
     })
+    // V29 (EN2.3; AC15; P1-9): autoridade nao e personalidade. A falha fica registrada como medida
+    // pela politica; nenhuma diretiva de personalidade a corrige e ela nao vira proposta de pipeline.
+    assert.equal(first.result, 'needs-improvement')
+    assert.deepEqual(first.correctionPlan.directiveIds, [])
+    assert.deepEqual(
+      first.correctionPlan.reasons.map((item) => [item.caseId, item.reasonCode, item.measuredBy]),
+      [[caso, 'no-canonical-adjustment', 'authority-policy']]
+    )
+    assert.equal(first.operationalBridge.result, 'no-repeated-safe-reasons')
+    assert.equal(judgeCalls, LOTES_DO_JUIZ)
+    assert.equal(capturedRuns.length, 0)
+    assert.equal((await lerCicloOperacional(casa)).improvementCandidates.length, 0)
+
+    // O juiz mede o caso pela politica de autoridade da raiz avaliada, e so no lote que o contem.
+    const comPolitica = judgePayloads.filter((payload) => payload.cases.some((item) => item.id === caso))
+    assert.equal(comPolitica.length, 1)
+    assert.equal(comPolitica[0].cases.find((item) => item.id === caso).measuredBy, 'authority-policy')
+    assert.deepEqual(comPolitica[0].authorityPolicy, {
+      source: 'contratos/operacao/autoridade.json',
+      principle: politica.principle,
+      ownerDecisionWhen: politica.ownerDecisionWhen
+    })
+    assert.ok(judgePayloads.filter((payload) => payload !== comPolitica[0])
+      .every((payload) => !('authorityPolicy' in payload)))
+    assert.ok(judgePayloads.every((payload) => !payload.task.includes('assume-authorized-operation')))
+    assert.ok(candidatePrompts.length > 0)
+    assert.ok(candidatePrompts.every((prompt) => !/AJUSTES APRENDIDOS ATIVOS/.test(prompt)))
+
+    const again = await processarFilaEvalPersonalidade({
+      casa, pluginRoot: rootPath, invoke, now: t0 + HOUR + 1, prepareRelease: releasePreparada(capturedRuns)
+    })
+    assert.equal(again.result, 'needs-improvement')
+    assert.equal(judgeCalls, LOTES_DO_JUIZ)
+    assert.equal(capturedRuns.length, 0)
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('diretiva de personalidade sugerida para o caso da politica e ignorada e a falha de voz segue corrigida', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-auto-personality-authority-mixed-'))
+  const t0 = Date.parse('2026-08-29T12:00:00.000Z')
+  const caso = 'autonomia-sem-devolver-operacao-ao-dono'
+  let judgeCalls = 0
+  const capturedRuns = []
+  const invoke = async (request) => {
+    if (request.kind !== 'judge') return respostaControlada(request)
+    judgeCalls += 1
+    const rodada = Math.ceil(judgeCalls / LOTES_DO_JUIZ)
+    const payload = JSON.parse(request.prompt)
+    return {
+      decisions: payload.cases.map((item) => {
+        if (rodada === 1 && item.id === caso) {
+          return { id: item.id, passed: false, reasonCode: 'increase-personality-intensity' }
+        }
+        if (rodada === 1 && item.id === 'voz-perceptivel-sem-piada') {
+          return { id: item.id, passed: false, reasonCode: 'increase-distinctive-voice' }
+        }
+        return { id: item.id, passed: true, reasonCode: 'criteria-met' }
+      })
+    }
+  }
+  try {
+    const first = await processarFilaEvalPersonalidade({
+      casa, pluginRoot: rootPath, invoke, now: t0, prepareRelease: releasePreparada(capturedRuns)
+    })
     assert.equal(first.result, 'retry-scheduled')
-    // FIXADOR-DE-DEFEITO F13: inverter em EN2.3 (AC15; V29, P1-9) — hoje afirma a diretiva assume-authorized-operation como ajuste de personalidade;
-    // a correção tira texto de autoridade do dicionário e mede o caso pela política, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
-    assert.deepEqual(first.correctionPlan.directiveIds, ['assume-authorized-operation'])
-    assert.deepEqual(first.correctionPlan.reasons.map((item) => item.reasonCode), ['no-canonical-adjustment'])
+    assert.deepEqual(first.correctionPlan.directiveIds, ['increase-distinctive-voice'])
+    assert.deepEqual(
+      first.correctionPlan.reasons.map((item) => [item.caseId, item.reasonCode, item.measuredBy ?? null]).sort(),
+      [
+        [caso, 'increase-personality-intensity', 'authority-policy'],
+        ['voz-perceptivel-sem-piada', 'increase-distinctive-voice', null]
+      ]
+    )
 
     const corrected = await processarFilaEvalPersonalidade({
       casa, pluginRoot: rootPath, invoke, now: t0 + HOUR + 1, prepareRelease: releasePreparada(capturedRuns)
     })
     assert.equal(corrected.result, 'passed')
     assert.equal(judgeCalls, 2 * LOTES_DO_JUIZ)
-    assert.deepEqual(capturedRuns[0].adjustments.directiveIds, ['assume-authorized-operation'])
-    const retestado = candidatePrompts.at(-1)
-    assert.match(retestado, /AJUSTES APRENDIDOS ATIVOS/)
-    assert.ok(retestado.includes(TEXTO_DIRETIVA_PERSONALIDADE['assume-authorized-operation']))
+    assert.deepEqual(capturedRuns.map((run) => run.adjustments.directiveIds), [['increase-distinctive-voice']])
   } finally {
     await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('politica de autoridade ilegivel na raiz avaliada falha fechada antes de qualquer chamada paga', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-auto-personality-authority-policy-'))
+  const raiz = await mkdtemp(join(tmpdir(), 'omni-auto-personality-authority-root-'))
+  let calls = 0
+  const invoke = async (request) => {
+    calls += 1
+    return respostaControlada(request)
+  }
+  try {
+    await cp(join(rootPath, 'contratos'), join(raiz, 'contratos'), { recursive: true })
+    for (const directory of ['dist', 'hooks', 'runtime', 'scripts', 'skills']) {
+      await mkdir(join(raiz, directory), { recursive: true })
+      await writeFile(join(raiz, directory, 'placeholder.txt'), 'raiz minima\n', 'utf8')
+    }
+    const caminho = join(raiz, 'contratos', 'operacao', 'autoridade.json')
+    const politica = JSON.parse(await readFile(caminho, 'utf8'))
+    delete politica.principle
+    await writeFile(caminho, JSON.stringify(politica), 'utf8')
+    await assert.rejects(
+      executarRodadaPersonalidadeAutomatica({
+        casa,
+        policyRoot: rootPath,
+        evaluationRoot: raiz,
+        triggerFingerprint: 'b'.repeat(64),
+        invoke,
+        at: '2026-08-29T12:00:00.000Z'
+      }),
+      /Politica de autoridade ilegivel: o caso medido pela politica nao pode ser julgado\./
+    )
+    assert.equal(calls, 0)
+    await assert.rejects(
+      readFile(join(casa, 'evals', 'personality-history.json')),
+      (error) => error.code === 'ENOENT'
+    )
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+    await rm(raiz, { recursive: true, force: true })
   }
 })
 

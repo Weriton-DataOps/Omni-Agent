@@ -10,7 +10,7 @@ import {
   isEffectiveRelease,
   reduceRelease
 } from '../dist/core/release/release-state.js'
-import { TEXTO_DIRETIVA_PERSONALIDADE } from './ajustes-personalidade.mjs'
+import { exigirDiretivaSemAutoridade, validarAjustesAprendidos } from './ajustes-personalidade.mjs'
 import { atualizarPlugin } from './atualizacao.mjs'
 import { lerCicloOperacional } from './ciclo-operacional.mjs'
 import {
@@ -1007,9 +1007,13 @@ async function prepararArquivos({ root, run, paths, at }) {
       adjustments: []
     }
   }
+  // V29 (EN2.3): o store que ja existe passa pelo mesmo validador do leitor (diretiva de autoridade
+  // gravada por raiz antiga lanca aqui, sem gravar) e diretiva de autoridade da rodada recusa a
+  // promocao inteira, em vez de promover so o resto do que foi medido.
+  validarAjustesAprendidos(adjustments)
   const existing = new Map((adjustments.adjustments ?? []).map((item) => [item.directiveId, item]))
   for (const directiveId of run.adjustments?.directiveIds ?? []) {
-    if (!TEXTO_DIRETIVA_PERSONALIDADE[directiveId]) continue
+    if (!exigirDiretivaSemAutoridade(directiveId)) continue
     existing.set(directiveId, {
       directiveId,
       evalRoundId: run.id,
