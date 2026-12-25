@@ -57,7 +57,7 @@
   "politicasAtuais": [
     {
       "onde": "runtime/casa/banco.mjs (SQLite)",
-      "politica": "segue e migra para a frente ao abrir"
+      "politica": "abre so para leitura com migracao pendente; migra so pela porta de ativacao"
     },
     {
       "onde": "telemetria",
@@ -780,9 +780,9 @@
         "gatilhos": [
           "abertura-de-banco"
         ],
-        "marca": "aplicarMigracoes(db, migracoes)"
+        "marca": "aplicarNaTrava(db, migracoes, { soSeVazio: true })"
       },
-      "efeito": "qualquer abertura de banco migra para a frente (sai da abertura no EN4.4)"
+      "efeito": "so banco inexistente ou vazio nasce no esquema atual ao abrir; banco existente atras do esquema abre so para leitura e so migra pela porta de ativacao (EN4.4)"
     }
   ],
   "aplicacao": {
@@ -798,8 +798,8 @@
     },
     "migracao-so-pela-porta": {
       "en": "EN4.4",
-      "modulo": null,
-      "exportacao": null
+      "modulo": "runtime/casa/migracao-pela-porta.mjs",
+      "exportacao": "migrarPelaPorta"
     }
   }
 }

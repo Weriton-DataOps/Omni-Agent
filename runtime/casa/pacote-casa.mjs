@@ -9,7 +9,7 @@ import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSy
 import { basename, join, resolve } from 'node:path'
 
 import { BANCOS } from './esquemas.mjs'
-import { ESPERA_OCUPADO_MS, agoraIso, carregarSqlite, comBancoDaCasa, maquinaAtual, pastaDoBanco, sha256 } from './banco.mjs'
+import { ESPERA_OCUPADO_MS, agoraIso, carregarSqlite, comBancoDaCasa, maquinaAtual, migrarBancosDaCasa, pastaDoBanco, sha256 } from './banco.mjs'
 
 export const FORMATO_PACOTE = 'omni-casa-pacote'
 export const BANCOS_DO_PACOTE = Object.freeze(['nucleo', 'omni', 'actions'])
@@ -205,6 +205,14 @@ export function importarCasa(casa, pasta, { substituir = false, env = process.en
         throw new PacoteCasaError('copia-divergente', 'A cópia na casa não bateu com o pacote; o banco anterior voltou.', { divergencias: divergencias.map((d) => ({ banco: nome, ...d })) })
       }
     }
+    // EN4.4: a abertura não migra mais. A importação é operação explícita do dono pelo executor e migra
+    // aqui, às claras, o que acabou de copiar; o backup é o próprio pacote, intocado e conferido acima.
+    migrarBancosDaCasa({
+      pastaBanco,
+      bancos: Object.fromEntries(doPacote.map((nome) => [nome, BANCOS[nome]])),
+      env,
+      backup: false
+    })
     const bancos = {}
     const migracoes = {}
     for (const nome of doPacote) {

@@ -1,0 +1,53 @@
+// EN4.4 · AC28 · Aplicador da regra migracao-so-pela-porta do contrato de compatibilidade da fundação
+// (contratos/fundacao/compatibilidade.json, `aplicacao`). A abertura do banco não migra mais; a migração
+// é o passo de banco da porta de ativação: runtime/porta-ativacao.mjs chama `migrar({ pastaBanco, raiz,
+// versao })` depois de guardar a volta testada, e este aplicador sobe os bancos para o esquema da versão
+// que está sendo ativada, lido da raiz dela (runtime/casa/esquemas.mjs da versão nova, já conferida pela
+// porta). O backup é o da volta da porta (versoes\.volta\<N>\banco, com hash e ensaio): aqui não se tira
+// outro. A migração em si é a de banco.mjs: uma transação por banco, conferência da raiz na trava,
+// idempotente.
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+import { OPERACAO_MIGRACAO } from '../conferencia-raiz.mjs'
+import { classeDaOperacao } from '../fundacao/compatibilidade.mjs'
+import { migrarBancosDaCasa } from './banco.mjs'
+import { BANCOS } from './esquemas.mjs'
+
+export const REGRA_MIGRACAO = 'migracao-so-pela-porta'
+
+const ARQUIVO_DE_BANCO = /^[a-z][a-z0-9-]{0,40}\.db$/
+
+// O esquema que a versão nova declara. Nome de arquivo fora do formato (caminho, barra, extensão
+// estranha) reprova: a porta nunca grava fora da pasta do banco.
+function conferirEsquema(bancos) {
+  if (!bancos || typeof bancos !== 'object') throw new Error('O esquema da versão a ativar não exporta BANCOS.')
+  for (const [nome, definicao] of Object.entries(bancos)) {
+    if (!ARQUIVO_DE_BANCO.test(String(definicao?.arquivo))) throw new Error(`Banco ${nome}: arquivo fora do formato no esquema da versão a ativar.`)
+    if (!Array.isArray(definicao.migracoes) || definicao.migracoes.some((m) => !Number.isInteger(m?.versao) || typeof m?.sql !== 'string')) {
+      throw new Error(`Banco ${nome}: migrações fora do formato no esquema da versão a ativar.`)
+    }
+  }
+  return bancos
+}
+
+/** BANCOS da raiz dada (a versão a ativar); sem raiz, o desta raiz. Raiz sem esquema reprova. */
+export async function esquemaDaRaiz(raiz = null) {
+  if (raiz === null || raiz === undefined) return BANCOS
+  const arquivo = join(raiz, 'runtime', 'casa', 'esquemas.mjs')
+  if (!existsSync(arquivo)) throw new Error('A versão a ativar não traz runtime/casa/esquemas.mjs: sem esquema, a porta não migra.')
+  return conferirEsquema((await import(pathToFileURL(arquivo).href)).BANCOS)
+}
+
+/**
+ * O `migrar` da porta de ativação. A classe da migração vem do contrato da fundação: ela é incompatível
+ * (nunca roda numa raiz divergente) e por isso só sai por aqui; se o contrato deixar de dizer isso, o
+ * aplicador recusa em vez de migrar.
+ */
+export async function migrarPelaPorta({ pastaBanco, raiz = null, versao = null, env = process.env } = {}) {
+  const classe = classeDaOperacao(OPERACAO_MIGRACAO)
+  if (classe !== 'incompativel') throw new Error(`A migração está como ${classe} no contrato de compatibilidade; a porta só migra operação incompatível.`)
+  const bancos = await esquemaDaRaiz(raiz)
+  return { regra: REGRA_MIGRACAO, versao, ...migrarBancosDaCasa({ pastaBanco, bancos, env, backup: false }) }
+}

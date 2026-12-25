@@ -14,6 +14,7 @@ import {
   comBanco,
   comBancoDaCasa,
   ehAvisoExperimentalDoSqlite,
+  migrarBanco,
   pastaDoBanco,
   registrarDegradacao,
   sha256,
@@ -363,6 +364,8 @@ test('omni.db da v1 sobe para a v2 sem perder documento e a base por maquina exi
       db.exec(`INSERT INTO documentos (id, formato, conteudo, sha256, bytes, origem_maquina, criado_em, atualizado_em)
         VALUES ('claude-projects/p/memory/a.md', 'md', 'a', 'sha-a', 1, 'pc', 't0', 't0')`)
     })
+    // EN4.4: a abertura não sobe banco existente; a subida é a migração explícita.
+    assert.deepEqual(migrarBanco(arquivoDoBanco(casa, 'omni'), MIGRACOES_OMNI).aplicadas, [2, 3, 4, 5])
     comBancoDaCasa(casa, 'omni', (db) => {
       assert.deepEqual(db.prepare('SELECT versao FROM _migracoes ORDER BY versao').all().map((linha) => linha.versao), [1, 2, 3, 4, 5])
       assert.equal(db.prepare('SELECT conteudo FROM documentos WHERE id = ?').get('claude-projects/p/memory/a.md').conteudo, 'a')
@@ -382,6 +385,7 @@ test('omni.db da v2 sobe para a v3 sem perder documento; estado e registro vao a
       db.exec(`INSERT INTO documentos (id, formato, conteudo, sha256, bytes, origem_maquina, criado_em, atualizado_em)
         VALUES ('claude-projects/p/memory/a.md', 'md', 'a', 'sha-a', 1, 'pc', 't0', 't0')`)
     })
+    assert.deepEqual(migrarBanco(arquivoDoBanco(casa, 'omni'), MIGRACOES_OMNI).aplicadas, [3, 4, 5])
     comBancoDaCasa(casa, 'omni', (db) => {
       assert.deepEqual(db.prepare('SELECT versao FROM _migracoes ORDER BY versao').all().map((linha) => linha.versao), [1, 2, 3, 4, 5])
       assert.equal(db.prepare('SELECT conteudo FROM documentos WHERE id = ?').get('claude-projects/p/memory/a.md').conteudo, 'a')
