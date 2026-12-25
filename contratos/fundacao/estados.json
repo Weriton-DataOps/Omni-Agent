@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "contract": "omni-fundacao-estados-v2",
-  "descricao": "EN0.5 (r34 106.1, V20, Q22, RI.1 P1-2, revisao 27). Maquina de estados unica: cada estado diz dono, quem grava, quem confere e ate quando vale; transicoes permitidas em tabela; terminal monotonico por ID e geracao; reabertura so explicita, autorizada e com geracao nova; evento tardio e comentario viram anotacao. v2 (r35 X11, EN3.1): cancelar o que esta em execucao e pedido ate o termino confirmado pelo host, e depois incerto ate a leitura de volta do efeito; cancelada so sem efeito. Mudanca: versao nova do contrato com teste.",
+  "contract": "omni-fundacao-estados-v3",
+  "descricao": "EN0.5 (r34 106.1, V20, Q22, RI.1 P1-2, revisao 27). Maquina de estados unica: cada estado diz dono, quem grava, quem confere e ate quando vale; transicoes permitidas em tabela; terminal monotonico por ID e geracao; reabertura so explicita, autorizada e com geracao nova; evento tardio e comentario viram anotacao. v2 (r35 X11, EN3.1): cancelar o que esta em execucao e pedido ate o termino confirmado pelo host, e depois incerto ate a leitura de volta do efeito; cancelada so sem efeito. v3 (revisao do EN4.2): a volta manual a partir de aplicado que falha depois de efeito ou nao reproduz o antes vai a degradado (volta-falhou, com motivo e contencao), nunca fica aplicado. Mudanca: versao nova do contrato com teste.",
   "validades": [
     "ate-proxima-transicao",
     "ate-mudar-a-base",
@@ -107,7 +107,7 @@
     },
     "degradado": {
       "dono": "10 (106.1)",
-      "gravadoPor": "porta de ativação, quando a volta também falha",
+      "gravadoPor": "porta de ativação, quando a volta falha (da ativação incerta ou a manual a partir de aplicado)",
       "conferidoPor": "dono, pela fila de decisões (AO.5)",
       "validade": "ate-decisao-do-dono",
       "terminal": false
@@ -500,6 +500,11 @@
       "gatilho": "encerramento"
     },
     {
+      "de": "aplicado",
+      "para": "degradado",
+      "gatilho": "volta-falhou"
+    },
+    {
       "de": "ativacao-incerta",
       "para": "preparado",
       "gatilho": "volta"
@@ -661,8 +666,8 @@
     },
     "ativacao-falha-parcial": {
       "en": "EN4.2",
-      "modulo": null,
-      "exportacao": null
+      "modulo": "runtime/porta-ativacao.mjs",
+      "exportacao": "decidirEstadoDaAtivacao"
     },
     "missao-geracao-e-lease": {
       "en": "EN5.5",

@@ -6,8 +6,9 @@
 .DESCRIPTION
   Casca do Windows sobre o runtime/executor.mjs. A versão é baixada (ou empacotada de -Origem), conferida
   pela impressão digital do próprio payload e só então promovida para <Base>\versoes\<sha>; atual.json
-  aponta para ela. O log vai para o stderr; a última linha do stdout é um JSON
-  {ok, modo, sha, versao, passos:[{passo, ok, detalhe}]}. Saída 0 ok, 1 falha, 2 uso errado.
+  passa a apontar para ela só no fim, depois dos passos da instalação (EN4.2: ponteiro por último). O log
+  vai para o stderr; a última linha do stdout é um JSON {ok, modo, sha, versao, passos:[{passo, ok,
+  detalhe}]}. Saída 0 ok, 1 falha, 2 uso errado.
 
   Programas de fora podem ser trocados por variável de ambiente (os testes usam isso):
   OMNI_INSTALAR_NODE, OMNI_INSTALAR_NODE_MINIMO (padrão 24) e OMNI_INSTALAR_URL (molde com {sha}).
@@ -199,7 +200,6 @@ function Obter-Versao {
     $conferida = Conferir-Release $destino
     if ($conferida.ok) {
       $script:versaoInstalada = $conferida.versao
-      Escrever-Atual $versoes $sha $conferida.versao
       Passo 'versao' $true 'já instalada'
       return $destino
     }
@@ -231,7 +231,6 @@ function Obter-Versao {
     try { Apagar-Pasta $temporaria } catch { Log ('não consegui apagar ' + $temporaria + ': ' + $_.Exception.Message) }
   }
   $script:versaoInstalada = $conferida.versao
-  Escrever-Atual $versoes $sha $conferida.versao
   Passo 'versao' $true ($conferida.versao + ' em versoes\' + $sha)
   return $destino
 }
@@ -588,6 +587,29 @@ function Podar-Versoes {
   Passo 'poda' $true $detalhe
 }
 
+# EN4.2: o ponteiro é o último passo da ativação. Passo que falha antes dele deixa o atual.json na versão
+# de antes, e o que já rodou da versão nova roda de novo sem estrago na próxima tentativa.
+function Apontar-Versao {
+  $antes = Campo (Ler-Atual) 'sha'
+  Escrever-Atual (Join-Path $Base 'versoes') $script:shaInstalado $script:versaoInstalada
+  $curto = $script:shaInstalado.Substring(0, 12)
+  if ($antes -eq $script:shaInstalado) { Passo 'ponteiro' $true ('já apontava para ' + $curto); return }
+  $de = if ($antes) { ([string]$antes).Substring(0, [Math]::Min(12, ([string]$antes).Length)) } else { 'nenhuma' }
+  Passo 'ponteiro' $true ('atual.json em ' + $curto + ' (anterior: ' + $de + ')')
+}
+
+# EN4.2: degradado com contenção (a volta da porta de ativação falhou) trava toda troca de versão até o
+# dono decidir. O arquivo é da porta (runtime/porta-ativacao.mjs); aqui só se lê.
+function Conferir-Contencao {
+  $arquivo = Join-Path $Base 'versoes\contencao.json'
+  if (-not (Test-Path -LiteralPath $arquivo)) { return }
+  $lida = $null
+  try { $lida = Get-Content -LiteralPath $arquivo -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
+  $estado = [string](Campo $lida 'estado'); if (-not $estado) { $estado = 'desconhecido' }
+  $motivo = [string](Campo $lida 'motivo'); if (-not $motivo) { $motivo = 'sem motivo legível' }
+  Falhar 'contencao' ('versão em ' + $estado + ' com contenção (' + $motivo + '): a troca de versão espera a decisão do dono')
+}
+
 # Os passos que o instalar e o atualizar dividem; todos podem rodar de novo sem estrago.
 function Instalar-Comum([string]$raiz) {
   Instalar-Casa $raiz
@@ -681,9 +703,11 @@ try {
   switch ($Modo) {
     'instalar' {
       if (-not $Sha) { Uso 'falta -Sha' }
+      Conferir-Contencao
       Conferir-Prerequisitos
       $raiz = Obter-Versao
       Instalar-Comum $raiz
+      Apontar-Versao
       if (-not $SemWhatsApp) {
         if (-not $NaoAbrir) { Trocar-WhatsApp $raiz | Out-Null; Subir-WhatsApp $raiz }
         Guardar-ChaveAdmin $raiz (-not $NaoAbrir)
@@ -694,9 +718,11 @@ try {
     # fica presa); o que não estava rodando continua parado, e o vigia o sobe já pela versão nova.
     'atualizar' {
       if (-not $Sha) { Uso 'falta -Sha' }
+      Conferir-Contencao
       Conferir-Prerequisitos
       $raiz = Obter-Versao
       Instalar-Comum $raiz
+      Apontar-Versao
       if (-not $SemWhatsApp) {
         if (Trocar-WhatsApp $raiz) { Subir-WhatsApp $raiz }
         Guardar-ChaveAdmin $raiz $false

@@ -1,6 +1,6 @@
 // EN0.5 · Contrato de estados com dono e validade; terminal como invariante. Verdes: a tabela é
 // coerente, o validador puro decide e recusa com motivo, o JSON canônico e o módulo são o mesmo
-// contrato. Todo: os consumidores que ainda não aplicam o contrato (ponte e porta de ativação).
+// contrato. Consumidores: a ponte (EN1.3) e a porta de ativação (EN4.2, runtime/porta-ativacao.mjs).
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -154,6 +154,17 @@ test('falha parcial: sem efeito volta a preparado; com ponteiro mudado é ativa�
   assert.equal(decidirTransicao(atual('em-execucao', 1, 'item-evolucao'), { para: 'aplicado', gatilho: 'readback', origem: 'executor', geracao: 1, evidencia: 'x' }).motivo, 'origem-nao-autorizada:readback')
 })
 
+test('v3 · volta manual que falha a partir de aplicado vai a degradado com motivo; nunca fica aplicado nem finge que voltou', () => {
+  const aplicado = atual('aplicado', 1, 'item-evolucao')
+  const falhou = { para: 'degradado', gatilho: 'volta-falhou', origem: 'omni', geracao: 1, motivo: 'plugin: não fixou N' }
+  assert.deepEqual(decidirTransicao(aplicado, falhou), { decisao: 'aplicar', motivo: 'transicao-permitida' })
+  assert.equal(decidirTransicao(aplicado, { ...falhou, motivo: undefined }).motivo, 'falta-motivo')
+  // Fingir que voltou: preparado só pelo desfazer com evidência do readback, nunca pela volta que falhou.
+  assert.equal(decidirTransicao(aplicado, { ...falhou, para: 'preparado' }).motivo, 'transicao-nao-permitida')
+  assert.equal(ESTADOS.degradado.validade, 'ate-decisao-do-dono')
+  assert.match(ESTADOS.degradado.conferidoPor, /dono/)
+})
+
 test('origem indeterminada não muda estado; executor não verifica; verificar exige evidência', () => {
   assert.deepEqual(decidirTransicao(atual('na-fila'), { para: 'em-execucao', gatilho: 'assumir', origem: 'indeterminada', geracao: 1 }),
     { decisao: 'recusar', motivo: 'origem-indeterminada-sem-autoridade' })
@@ -213,9 +224,7 @@ test('concluída → na fila por comentário é transição recusada: a ponte n�
   assert.deepEqual(recusadasPeloContrato, [], MSG_EN05_PONTE)
 })
 
-test('falha parcial com ponteiro mudado grava ativação incerta, nunca preparado', {
-  todo: 'EN4.2 · AC25 — a porta de ativação aplica o contrato de estados'
-}, async () => {
+test('falha parcial com ponteiro mudado grava ativação incerta, nunca preparado', async () => {
   const aplicador = APLICACAO['ativacao-falha-parcial']
   assert.ok(typeof aplicador.modulo === 'string' && typeof aplicador.exportacao === 'string', MSG_EN05_ATIVACAO)
   const modulo = await import(new URL(`../${aplicador.modulo}`, import.meta.url))
