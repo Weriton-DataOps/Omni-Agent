@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { consultarManifesto, criarConferente, lerCompatibilidade, saidaDaCompatibilidade } from './compatibilidade-raiz.mjs'
 import { comConferenciaNaTrava } from './conferencia-raiz.mjs'
 import { casaDoOmni } from './memoria.mjs'
+import { lerReadbackGuardiao, raizesDoGuardiao } from './readback-guardiao.mjs'
 import { confirmarReleasesCarregadas } from './release-autonoma.mjs'
 import { observarRuntimeCarregado, contextoRuntimeCarregado } from './release-session.mjs'
 
@@ -18,11 +19,21 @@ function hash(value) {
 export async function tratarHookReleaseLoaded(input, env = process.env, deps = {}) {
   if (!['SessionStart', 'UserPromptSubmit'].includes(input?.hook_event_name)) return { suppressOutput: true }
   const casa = (deps.casaDoOmni ?? casaDoOmni)(env)
-  const loaded = await observarRuntimeCarregado(input, casa, deps.pluginRoot ?? PLUGIN_ROOT, deps.observationDeps)
-  const identity = loaded ? { loadedPlugin: loaded, hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: contextoRuntimeCarregado(loaded) } } : {}
-  if (input.hook_event_name === 'UserPromptSubmit') return { suppressOutput: true, ...identity }
+  const raizCarregada = deps.pluginRoot ?? PLUGIN_ROOT
+  const partida = input.hook_event_name === 'SessionStart'
   // EN1.7: confirmar release é incompatível fora da raiz instalada; recusa com aviso, nunca reinicia.
-  const compatibilidade = deps.compatibilidade ?? await lerCompatibilidade(env, { raizCarregada: deps.pluginRoot ?? PLUGIN_ROOT })
+  // EN4.3: lida antes da observação para o readback do guardião saber a raiz instalada sem reler o atual.json.
+  const compatibilidade = partida ? deps.compatibilidade ?? await lerCompatibilidade(env, { raizCarregada }) : null
+  // EN4.3 (V20): só o SessionStart lê os artefatos de guarda, e só se a sessão for observada. O resultado
+  // vai para o campo `guardiao` do readback da sessão; nenhum texto novo entra no contexto.
+  const guardiao = partida
+    ? () => lerReadbackGuardiao(raizesDoGuardiao(env, raizCarregada, compatibilidade), deps.guardiaoDeps)
+    : undefined
+  const loaded = await observarRuntimeCarregado(input, casa, raizCarregada, { guardiao, ...deps.observationDeps })
+  // O `guardiao` fica só no arquivo da sessão: a saída do hook continua a mesma de antes.
+  const { guardiao: _gravadoNaSessao, ...observado } = loaded ?? {}
+  const identity = loaded ? { loadedPlugin: observado, hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: contextoRuntimeCarregado(loaded) } } : {}
+  if (input.hook_event_name === 'UserPromptSubmit') return { suppressOutput: true, ...identity }
   const manifesto = consultarManifesto(compatibilidade, [CONFIRMAR_RELEASES])
   // EN4.1: a confirmação (a volta da release) confere de novo dentro da trava do estado; o aviso Q17
   // sai uma vez por sessão.

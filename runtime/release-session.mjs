@@ -3,6 +3,17 @@ import { join } from 'node:path'
 import { NodeLocalJsonStore } from '../dist/adapters/local-json/node-local-json-store.js'
 import { isPrimaryClaudeScope } from '../dist/adapters/claude/host-input.js'
 import { verificarIntegridadeRelease } from './integridade-release.mjs'
+import { readbackDeFalha } from './readback-guardiao.mjs'
+
+// EN4.3: o readback do guardião é só leitura e nunca derruba a observação; falha vira aviso.
+async function lerGuardiao(ler) {
+  try {
+    const resultado = await ler()
+    return resultado && typeof resultado === 'object' ? resultado : readbackDeFalha()
+  } catch {
+    return readbackDeFalha()
+  }
+}
 
 export async function observarRuntimeCarregado(input, casa, pluginRoot, deps = {}) {
   if (!['SessionStart', 'UserPromptSubmit'].includes(input?.hook_event_name) ||
@@ -16,8 +27,24 @@ export async function observarRuntimeCarregado(input, casa, pluginRoot, deps = {
     payloadFingerprint: integrity.fingerprint ?? null,
     integrity: integrity.status, observedAt: new Date().toISOString()
   }
-  await (deps.store ?? new NodeLocalJsonStore()).write(join(casa, 'runtime', 'loaded-sessions', `${observation.sessionKey}.json`), observation)
-  return observation
+  // EN4.3 (V20): quem lê o guardião é o SessionStart (deps.guardiao); o prompt seguinte só carrega o
+  // campo `guardiao` já gravado na sessão, sem reler os artefatos de guarda.
+  if (typeof deps.guardiao === 'function') observation.guardiao = await lerGuardiao(deps.guardiao)
+  const store = deps.store ?? new NodeLocalJsonStore()
+  const path = join(casa, 'runtime', 'loaded-sessions', `${observation.sessionKey}.json`)
+  if (observation.guardiao || typeof store.update !== 'function') {
+    await store.write(path, observation)
+    return observation
+  }
+  try {
+    return await store.update(path, (anterior) => anterior?.guardiao && typeof anterior.guardiao === 'object'
+      ? { ...observation, guardiao: anterior.guardiao }
+      : observation)
+  } catch {
+    // Readback anterior ilegível: a observação nova vale sozinha, como antes do EN4.3.
+    await store.write(path, observation)
+    return observation
+  }
 }
 
 export function contextoRuntimeCarregado(observation) {

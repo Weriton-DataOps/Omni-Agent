@@ -663,7 +663,8 @@
       "version": "0.45.1",
       "changes": [
         "Registro das entidades de melhoria: job terminal (concluído, aprendido do legado, teto esgotado ou irrecuperável) não conta mais como vivo na checagem de duplicatas; a release preparada que espera o dono continua ocupando a candidata.",
-        "Manifesto de compatibilidade aplicado dentro da trava (EN4.1): a raiz instalada é conferida no início do hook e de novo antes de cada efeito (etapa da varredura, migração de banco, preparo, commit, push e instalação da release e, na volta, a confirmação da release carregada); se outra instalação chega no meio, o incompatível não roda e nada é gravado. O aviso de raiz divergente (Q17) sai uma vez por sessão, separado do bloqueio (V21), que continua valendo em toda chamada."
+        "Manifesto de compatibilidade aplicado dentro da trava (EN4.1): a raiz instalada é conferida no início do hook e de novo antes de cada efeito (etapa da varredura, migração de banco, preparo, commit, push e instalação da release e, na volta, a confirmação da release carregada); se outra instalação chega no meio, o incompatível não roda e nada é gravado. O aviso de raiz divergente (Q17) sai uma vez por sessão, separado do bloqueio (V21), que continua valendo em toda chamada.",
+        "Guardião versionado e no readback por raiz (EN4.3): runtime/guardiao.mjs ganha o carimbo VERSAO_GUARDIAO e o SessionStart grava no readback da sessão carregada (campo guardiao) o sha256, o tamanho e a versão de cada artefato de guarda no hook global, no checkout, na raiz instalada e no cache do plugin, sem conteúdo e sem texto novo no contexto; o diagnóstico mostra o estado numa linha. Divergência fica visível, erro de leitura vira aviso, e a versão nova fica só preparada: a troca do guardião vivo é do dono, bloqueada enquanto a equivalência não for provada."
       ]
     }
   ]
