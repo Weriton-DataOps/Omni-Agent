@@ -18,7 +18,7 @@ import { casaDoOmni } from './memoria.mjs'
 import { registrarTelemetriaAutocorrecao } from './telemetria-autocorrecao.mjs'
 import { sincronizarAprendizadoOperacional } from './sincronizacao-aprendizado-operacional.mjs'
 import { sincronizarMissoesDuraveis } from './sincronizacao-missoes-duraveis.mjs'
-import { varrerAtividadesDoDia } from './varredura-diaria.mjs'
+import { RESULTADOS_DA_COBERTURA, varrerAtividadesDoDia } from './varredura-diaria.mjs'
 import { acquireLocalFileLock } from '../dist/adapters/local-json/node-local-file-lock.js'
 
 function hash(value) {
@@ -60,6 +60,14 @@ async function withMaintenanceLock(casa, operation) {
   } finally {
     await held.release()
   }
+}
+
+// EN5.12: a etapa da varredura diz o resultado da cobertura (completo, parcial, sem trabalho novo,
+// indisponível ou fora do horário). Só o rótulo do contrato sai; nada do conteúdo.
+function coberturaDaEtapa(stageId, resultado) {
+  if (stageId !== 'daily-scan') return {}
+  const rotulo = resultado?.result
+  return RESULTADOS_DA_COBERTURA.includes(rotulo) || rotulo === 'not-due' ? { coverage: rotulo } : {}
 }
 
 function maintenanceDegradedOutput(error) {
@@ -125,10 +133,12 @@ export async function tratarHookVarredura(input, env = process.env, deps = {}) {
         // EN4.1: de novo, dentro da trava da manutenção, imediatamente antes da etapa.
         if (conferirCom(conferente, operacao, 'antes-da-etapa')) continue
         try {
+          const resultado = await naRaiz(operacao, stage.run)
           outcomes.push({
             stage: stage.id,
             status: 'fulfilled',
-            resultFingerprint: fingerprintResultado(await naRaiz(operacao, stage.run))
+            resultFingerprint: fingerprintResultado(resultado),
+            ...coberturaDaEtapa(stage.id, resultado)
           })
         } catch (error) {
           outcomes.push({

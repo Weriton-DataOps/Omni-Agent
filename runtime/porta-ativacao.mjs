@@ -32,7 +32,7 @@
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { dirname, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
 import { withLocalFileLock } from '../dist/adapters/local-json/node-local-json-store.js'
@@ -577,6 +577,9 @@ async function voltarComTrava({ base, casa, env, plugin, autoridade, agora }) {
   // ativação migrou, e volta pela foto da trava; o resto fica como está. Sem ele, a regra antiga.
   const fotos = lerFotosDaTrava(base, volta.sha)
   let bancoEsperado = volta.banco
+  // EN4.6 · Bancos que voltaram pela cópia do preparo (sem foto da trava) depois de o banco de agora ir para
+  // depois-da-ativacao-*: o que foi gravado entre o preparo e a volta ficou só lá, sem ser reaplicado.
+  let semFoto = []
   passos.push(await passo('banco', async () => mexeuNoBanco, async () => {
     const presentes = arquivosDoBanco(casa, env).filter(({ caminho }) => existsSync(caminho))
     let aRestaurar
@@ -591,7 +594,7 @@ async function voltarComTrava({ base, casa, env, plugin, autoridade, agora }) {
           // nova calado; volta pela volta do preparo, como antes.
           const doPreparo = join(pastaDaVolta(base, volta.sha), 'banco', nome)
           if (nome in volta.banco && existsSync(doPreparo) && versaoDoEsquema(caminho) > versaoDoEsquema(doPreparo)) {
-            aRestaurar.push({ nome, origem: doPreparo, hash: volta.banco[nome] })
+            aRestaurar.push({ nome, origem: doPreparo, hash: volta.banco[nome], doPreparo: true })
           }
           continue
         }
@@ -600,7 +603,7 @@ async function voltarComTrava({ base, casa, env, plugin, autoridade, agora }) {
       }
       mover = presentes.filter(({ nome }) => aRestaurar.some((r) => r.nome === nome))
     } else {
-      aRestaurar = Object.entries(volta.banco).map(([nome, hash]) => ({ nome, origem: join(pastaDaVolta(base, volta.sha), 'banco', nome), hash }))
+      aRestaurar = Object.entries(volta.banco).map(([nome, hash]) => ({ nome, origem: join(pastaDaVolta(base, volta.sha), 'banco', nome), hash, doPreparo: true }))
     }
     // V19: o banco de depois (com o que foi gravado após a ativação) fica inteiro numa pasta datada. Só
     // se move banco assentado: com escritor aberto ou WAL sem assentar, recusa antes de mexer em nada.
@@ -621,6 +624,7 @@ async function voltarComTrava({ base, casa, env, plugin, autoridade, agora }) {
         }
       }
     }
+    semFoto = aRestaurar.filter((r) => r.doPreparo && mover.some(({ nome }) => nome === r.nome)).map(({ nome }) => nome)
     for (const { nome, origem, hash } of aRestaurar) {
       mexeuNoBanco = true
       copyFileSync(origem, join(pastaBanco, nome))
@@ -658,13 +662,34 @@ async function voltarComTrava({ base, casa, env, plugin, autoridade, agora }) {
   passos.push({ passo: 'readback', efeito: false, ...(igualAoAntes ? { evidencia } : { falhou: true, erro: `diverge: ${divergencias.join(', ') || 'passo anterior falhou'}` }) })
 
   const em = agora()
-  const banco = { backup: { ...bancoEsperado }, restaurado: depois.banco, preservado, ...(fotos ? { regra: 'foto-da-trava' } : {}) }
-  if (igualAoAntes) {
+  const banco = {
+    backup: { ...bancoEsperado }, restaurado: depois.banco, preservado,
+    ...(fotos ? { regra: 'foto-da-trava' } : {}),
+    ...(semFoto.length > 0 ? { semFotoDaTrava: [...semFoto] } : {})
+  }
+  // EN4.6 · Gate da PR #52: só a volta pela foto da trava (ou sem banco a restaurar pela cópia do preparo)
+  // prova recuperação. Banco que voltou pela cópia do preparo deixou os commits entre o preparo e a volta só
+  // em depois-da-ativacao-*: preserva, não restaura. Mesmo com o readback igual ao antes, isso não é
+  // "voltou"/"preparado": vai a degradado (volta-falhou), com contenção até o dono decidir e recuperação
+  // necessária apontando a cópia de depois.
+  const recuperacaoNecessaria = semFoto.length > 0 && Boolean(preservado)
+  if (igualAoAntes && !recuperacaoNecessaria) {
     transitar(doc, item.estado === 'aplicado'
       ? { para: 'preparado', gatilho: 'desfazer', origem: 'omni', evidencia }
       : { para: 'preparado', gatilho: 'volta', origem: 'omni', evidencia }, em)
     await gravarJson(caminhoDoEstadoDaAtivacao(base), doc)
-    return { ...resultado, passos, readback: depois, igualAoAntes, voltou: true, estado: 'preparado', banco, contencao: null }
+    return { ...resultado, passos, readback: depois, igualAoAntes, voltou: true, estado: 'preparado', recuperacaoNecessaria: false, banco, contencao: null }
+  }
+  if (igualAoAntes) {
+    const motivo = `volta-sem-foto-da-trava: ${semFoto.join(', ')} voltou pela cópia do preparo; o gravado entre o preparo e a volta ficou em ${basename(preservado)} e não foi reaplicado`
+    const efeitos = passos.filter((p) => p.efeito === true).map((p) => p.passo)
+    transitar(doc, { para: 'degradado', gatilho: 'volta-falhou', origem: 'omni', motivo: textoCurto(motivo), efeitos }, em)
+    await gravarJson(caminhoDoEstadoDaAtivacao(base), doc)
+    const contencao = await conter(base, { item: item.id, estado: 'degradado', motivo, em })
+    return {
+      ...resultado, passos, readback: depois, igualAoAntes, voltou: false, estado: 'degradado',
+      recuperacaoNecessaria: true, preservado, banco, contencao
+    }
   }
   const motivo = falhou ? `${falhou.passo}: ${falhou.erro}` : `readback diverge do antes: ${divergencias.join(', ')}`
   // A volta que falhou ou não reproduz o antes: da ativação incerta, sempre degradado; de aplicado,
@@ -679,7 +704,10 @@ async function voltarComTrava({ base, casa, env, plugin, autoridade, agora }) {
     estado = 'degradado'
   }
   const contencao = await conter(base, { item: item.id, estado, motivo, em })
-  return { ...resultado, passos, readback: depois, igualAoAntes: false, voltou: false, estado, banco, contencao }
+  return {
+    ...resultado, passos, readback: depois, igualAoAntes: false, voltou: false, estado, banco, contencao,
+    ...(recuperacaoNecessaria ? { recuperacaoNecessaria: true, preservado } : {})
+  }
 }
 
 /**

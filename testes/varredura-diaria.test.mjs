@@ -12,6 +12,7 @@ import { lerFalhas } from '../runtime/falhas.mjs'
 import { lerMemoria } from '../runtime/memoria.mjs'
 import { observarPrompt } from '../runtime/observador.mjs'
 import { processarExperiencia } from '../runtime/pipeline-memoria.mjs'
+import { lerFilaDeDecisoes } from '../runtime/registro-entidades.mjs'
 import { configurarRepositorioCanonico } from '../runtime/evolucao.mjs'
 import {
   caminhoDaCoberturaAoVivo,
@@ -152,7 +153,11 @@ test('varredura recupera lacunas do Omni, aprende rotina repetida e nao duplica 
     ])
     assert.equal(memory.confirmed.filter(item => item.source !== 'runtime-attributed-learning-v1').length, 1)
     assert.equal(memory.confirmed.filter(item => item.source === 'runtime-attributed-learning-v1').length, 1, 'procedimento repetido fica utilizável sem aguardar release')
-    assert.ok(failures.patterns.length >= 2)
+    // EN5.10 (V28): a falha "permission denied" da transcrição não vira padrão de falha a repetir;
+    // vira um item da fila, com o motivo (antes esperava-se >= 2 padrões, contando a recusa).
+    assert.ok(failures.patterns.length >= 1)
+    assert.equal(failures.patterns.some((item) => item.failureClass === 'permission'), false)
+    assert.equal((await lerFilaDeDecisoes(home)).filter((item) => item.kind === 'permission-denied').length, 1)
     assert.equal(shortcuts.shortcuts.length, 1)
     assert.equal(shortcuts.shortcuts[0].status, 'validated')
     assert.ok(cycle.improvementCandidates.length >= 2)
@@ -359,7 +364,8 @@ test('estado v1 da varredura migra com backup e sem perder evidencias', async ()
     const raw = `${JSON.stringify(v1, null, 2)}\n`
     await writeFile(path, raw, 'utf8')
     const migrated = await lerEstadoVarredura(home)
-    assert.equal(migrated.schemaVersion, 2)
+    // EN5.12: v1 → v2 → v3 na mesma leitura; o backup é do que estava no disco (v1).
+    assert.equal(migrated.schemaVersion, 3)
     assert.deepEqual(migrated.capturedLiveEvidence, v1.capturedLiveEvidence)
     assert.deepEqual(migrated.processedEvidence, v1.processedEvidence)
     assert.equal(await readFile(`${path}.v1.backup`, 'utf8'), raw)
@@ -493,7 +499,7 @@ test('varredura concluida reconcilia os .md da memoria da casa, nao os da origem
       projectsRoot: projects,
       now: new Date('2026-08-28T12:00:00-03:00')
     })
-    assert.equal(result.result, 'completed')
+    assert.equal(result.result, 'no-new-work') // EN5.12: pasta de projetos vazia nao tem trabalho novo
     assert.equal(result.documentos.resultado, 'concluida')
     assert.equal(result.documentos.contagens.ingeridos, 1)
     const ids = comBancoDaCasa(home, 'omni', (db) => db.prepare('SELECT id FROM documentos ORDER BY id').all().map((linha) => linha.id))
@@ -519,7 +525,7 @@ test('varredura automatica fora do horario nao reconcilia os .md', async () => {
       automatic: true,
       now: new Date('2026-08-28T12:00:00-03:00')
     })
-    assert.equal(primeira.result, 'completed')
+    assert.equal(primeira.result, 'no-new-work') // EN5.12: pasta de projetos vazia nao tem trabalho novo
     assert.equal(primeira.documentos.contagens.ingeridos, 1)
     await writeFile(join(memoriaDaCasa, 'b.md'), 'b\n', 'utf8')
     const segunda = await varrerAtividadesDoDia(home, {
@@ -561,7 +567,7 @@ test('reconciliacao que rejeita vira degradacao anotada e nao desfaz a varredura
         now: new Date('2026-08-28T12:00:00-03:00')
       })
     })
-    assert.equal(result.result, 'completed')
+    assert.equal(result.result, 'no-new-work') // EN5.12: pasta de projetos vazia nao tem trabalho novo
     assert.deepEqual(result.documentos, { resultado: 'degradada' })
     assert.equal((await lerEstadoVarredura(home)).scans.length, 1)
     const anotadas = await lerAnotadas(home)
@@ -604,7 +610,7 @@ test('varredura concluida poe no omni.db os estados que nenhum dono carregou', a
       projectsRoot: projects,
       now: new Date('2026-08-28T12:00:00-03:00')
     })
-    assert.equal(result.result, 'completed')
+    assert.equal(result.result, 'no-new-work') // EN5.12: pasta de projetos vazia nao tem trabalho novo
     assert.deepEqual(Object.keys(result), ['result', 'scan', 'documentos', 'estados'], 'a varredura concluida nao devolveu os estados')
     assert.deepEqual(result.estados, {
       resultado: 'feita',
@@ -639,7 +645,7 @@ test('varredura automatica fora do horario nao reconcilia os estados', async () 
       automatic: true,
       now: new Date('2026-08-28T12:00:00-03:00')
     })
-    assert.equal(primeira.result, 'completed')
+    assert.equal(primeira.result, 'no-new-work') // EN5.12: pasta de projetos vazia nao tem trabalho novo
     assert.equal(primeira.estados?.arquivos[RECIBOS], 'importada', 'a primeira passada nao importou os recibos')
     await semearEstado(home, CONTINUIDADE, continuidadeVazia())
     const segunda = await varrerAtividadesDoDia(home, {
@@ -674,7 +680,7 @@ test('estado que falha na varredura vira degradacao anotada e nao desfaz a varre
         now: new Date('2026-08-28T12:00:00-03:00')
       })
     })
-    assert.equal(result.result, 'completed')
+    assert.equal(result.result, 'no-new-work') // EN5.12: pasta de projetos vazia nao tem trabalho novo
     assert.equal(result.estados?.arquivos[RECIBOS], 'degradada', 'os recibos quebrados nao viraram degradacao')
     assert.equal(result.estados.arquivos[CONTINUIDADE], 'importada')
     assert.equal((await lerEstadoVarredura(home)).scans.length, 1)

@@ -9,6 +9,7 @@ import {
   adaptarInicioSubagenteClaude
 } from './adaptador-claude-delegacao.mjs'
 import { registrarFalha } from './falhas.mjs'
+import { enfileirarItemDaFila } from './registro-entidades.mjs'
 import { pareceConterSegredo } from './memoria.mjs'
 import { materializarMelhoriaComBaselineConfigurada } from './automacao-melhorias.mjs'
 import { extrairPrazo, extrairProximaAcao } from './tempo-linguagem.mjs'
@@ -301,9 +302,9 @@ export function assinaturaDiagnosticaFalha(input) {
   ].join('|')
 }
 
+// Sem entrada para permission: recusa de permissão vai para a fila (observarRecusaDePermissao, V28).
 function recuperacaoParaClasse(failureClass) {
   return {
-    permission: 'verificar identidade, proprietario e permissao necessaria antes de repetir',
     timeout: 'distinguir processo em andamento de bloqueio real e ajustar o limite com evidencia',
     dependency: 'verificar dependencia e versao disponiveis antes de executar novamente',
     'validation-error': 'validar sintaxe e contrato da entrada antes de reenviar',
@@ -445,6 +446,48 @@ export async function observarPrompt(casa, input) {
   }
 }
 
+// EN5.10 (V28): recusa de permissão (do host, do classificador ou do sistema) não é falha a corrigir
+// por repetição. Nunca vira padrão de falha, candidata nem procedimento "antes de repetir": vira item
+// da fila, com o motivo, para o dono decidir. Nenhuma nova tentativa é pedida (retry sempre false).
+const MOTIVO_SEM_TEXTO = 'recusa de permissao sem motivo legivel'
+
+function motivoDaRecusa(input) {
+  const bruto = typeof input?.reason === 'string' && input.reason.trim() ? input.reason : String(input?.error ?? '')
+  return texto(bruto.split(/\r?\n/)[0], 240) ?? MOTIVO_SEM_TEXTO
+}
+
+export async function observarRecusaDePermissao(casa, input, { event = undefined } = {}) {
+  const evento = event !== undefined ? event : await observarEvento(casa, {
+    eventType: 'permission-denied',
+    sessionId: input?.session_id,
+    evidenceId: input?.tool_use_id ?? `${input?.session_id}:${input?.tool_name}:${hash(input?.reason ?? input?.error)}`,
+    cwd: input?.cwd,
+    toolName: input?.tool_name,
+    status: 'denied',
+    summary: `${texto(input?.tool_name, 80) ?? 'ferramenta'} recusada por permissao`
+  })
+  const fila = await enfileirarItemDaFila(casa, {
+    kind: 'permission-denied',
+    // Assinatura com o erro fixo: a mesma recusa, pelo PermissionDenied ou pela falha, é o mesmo item.
+    signature: assinaturaDiagnosticaFalha({ ...input, error: 'permission denied' }),
+    reason: motivoDaRecusa(input),
+    toolName: texto(input?.tool_name, 80),
+    evidenceId: input?.tool_use_id ?? null
+  })
+  return {
+    event: evento,
+    failure: null,
+    improvement: null,
+    queueItem: fila.item,
+    queueResult: fila.result,
+    retry: false,
+    candidateId: null,
+    destination: null,
+    candidateStatus: null,
+    materialization: null
+  }
+}
+
 export async function observarFerramenta(casa, input) {
   const failed = input?.hook_event_name === 'PostToolUseFailure'
   const event = await observarEvento(casa, {
@@ -460,6 +503,7 @@ export async function observarFerramenta(casa, input) {
     durationMs: input.duration_ms
   })
   if (!failed) return { event, failure: null, improvement: null, materialization: null }
+  if (classeDeErro(input) === 'permission') return observarRecusaDePermissao(casa, input, { event })
   const failure = await registrarFalha(casa, {
     agent: 'omni',
     action: `executar ${texto(input.omni_operation_class, 80) ?? texto(input.tool_name, 80) ?? 'ferramenta'}`,

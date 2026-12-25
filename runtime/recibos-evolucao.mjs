@@ -18,7 +18,10 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { carregarTextoDoEstado, gravarTextoDoEstado } from './estados.mjs'
 
 export const RECIBOS_SCHEMA_VERSION = 1
-const RETENCAO_MAXIMA = 200
+// EN5.10 (V8, V19): a retenção por contagem vale só para recibos ativos. Veto e revertido são decisão
+// do dono e nunca saem do ledger por contagem: sem eles, a melhoria vetada voltaria por ocorrência nova.
+export const RETENCAO_MAXIMA = 200
+const ENTIDADE = /^entity-[a-f0-9]{40}$/
 
 export const TIPOS_RECIBO = Object.freeze([
   'memory-confirm',
@@ -130,11 +133,17 @@ function carregarSobTrava(casa) {
   return texto === null ? storeVazio() : validarStore(JSON.parse(texto), caminho)
 }
 
+/** Retenção: os RETENCAO_MAXIMA ativos mais recentes e todo veto ou revertido, na ordem original. */
+export function aplicarRetencao(receipts) {
+  const ativos = receipts.filter((item) => item.status === 'active')
+  if (ativos.length <= RETENCAO_MAXIMA) return receipts
+  const despejados = new Set(ativos.slice(0, ativos.length - RETENCAO_MAXIMA))
+  return receipts.filter((item) => !despejados.has(item))
+}
+
 function gravar(casa, store, at) {
   store.store.updatedAt = agora(at)
-  if (store.receipts.length > RETENCAO_MAXIMA) {
-    store.receipts = store.receipts.slice(store.receipts.length - RETENCAO_MAXIMA)
-  }
+  store.receipts = aplicarRetencao(store.receipts)
   gravarTextoDoEstado(casa, 'learning/evolution-receipts.json', `${JSON.stringify(store, null, 2)}\n`)
   return store
 }
@@ -158,6 +167,9 @@ export async function registrarRecibo(casa, entrada, { at } = {}) {
     summary: textoCurto(entrada?.summary, 'O resumo do recibo'),
     reason: textoCurto(entrada?.reason, 'O motivo do recibo'),
     subjectId: typeof entrada?.subjectId === 'string' ? entrada.subjectId.slice(0, 200) : null,
+    // EN5.10 (V8): a entidade de melhoria viaja no próprio recibo; o veto importado por outra máquina
+    // continua apontando para a mesma chave. Campo aditivo: a raiz antiga o preserva ao regravar.
+    ...(ENTIDADE.test(entrada?.entityId ?? '') ? { entityId: entrada.entityId } : {}),
     revert: reversaoValida(entrada?.revert),
     status: 'active',
     at: agora(at),
@@ -174,25 +186,48 @@ export async function registrarRecibo(casa, entrada, { at } = {}) {
   return recibo
 }
 
+// EN5.10 (V8): o veto liga a entidade de melhoria do recibo (registro-entidades.mjs). A carga é
+// preguiçosa para não pesar o hook, que importa este módulo só para o radar. Idempotente: vetar de novo
+// (ou marcar revertido) refaz a ligação que tenha falhado antes. A falha da ligação não desfaz o veto
+// do ledger: volta no resultado, para quem chamou ver que o veto ainda não segura a entidade.
+async function ligarVetoAEntidade(casa, recibo, at) {
+  if (!recibo.entityId && !/^(?:improvement|proposal)-/.test(recibo.subjectId ?? '')) {
+    return { result: 'not-improvement', entityId: null }
+  }
+  try {
+    const { vetarEntidadeDoRecibo } = await import('./registro-entidades.mjs')
+    return await vetarEntidadeDoRecibo(casa, recibo, { at })
+  } catch (erro) {
+    return { result: 'failed', entityId: recibo.entityId ?? null, error: erro?.code ?? erro?.name ?? 'Error' }
+  }
+}
+
 export async function vetarRecibo(casa, id, { at } = {}) {
   const release = await adquirirTrava(casa)
+  let saida
   try {
     const store = carregarSobTrava(casa)
     const recibo = store.receipts.find((item) => item.id === id)
     if (!recibo) return { result: 'not-found', id }
-    if (recibo.status === 'vetoed') return { result: 'already-vetoed', recibo }
-    recibo.status = 'vetoed'
-    recibo.vetoedAt = agora(at)
-    gravar(casa, store, at)
-    // O chamador executa a reversão real guiado por recibo.revert e marca 'reverted' depois.
-    return { result: 'vetoed', recibo }
+    // Revertido já passou pelo veto: vetar de novo não o rebaixa para vetoed.
+    if (recibo.status !== 'active') {
+      saida = { result: 'already-vetoed', recibo }
+    } else {
+      recibo.status = 'vetoed'
+      recibo.vetoedAt = agora(at)
+      gravar(casa, store, at)
+      // O chamador executa a reversão real guiado por recibo.revert e marca 'reverted' depois.
+      saida = { result: 'vetoed', recibo }
+    }
   } finally {
     await release()
   }
+  return { ...saida, entidade: await ligarVetoAEntidade(casa, saida.recibo, at) }
 }
 
 export async function marcarRevertido(casa, id, { at } = {}) {
   const release = await adquirirTrava(casa)
+  let saida
   try {
     const store = carregarSobTrava(casa)
     const recibo = store.receipts.find((item) => item.id === id)
@@ -200,10 +235,11 @@ export async function marcarRevertido(casa, id, { at } = {}) {
     recibo.status = 'reverted'
     if (!recibo.vetoedAt) recibo.vetoedAt = agora(at)
     gravar(casa, store, at)
-    return { result: 'reverted', recibo }
+    saida = { result: 'reverted', recibo }
   } finally {
     await release()
   }
+  return { ...saida, entidade: await ligarVetoAEntidade(casa, saida.recibo, at) }
 }
 
 // EN4.5 · Vetos entre máquinas: o veto só cresce. Ordem do status: active < vetoed < reverted; na união

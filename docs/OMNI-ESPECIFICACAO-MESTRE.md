@@ -298,11 +298,14 @@ foto tirada dentro do `BEGIN IMMEDIATE`, que já contém todo commit feito antes
 trava (aplicador que não fotografa, foto ausente ou registro antigo), a volta restaura pela cópia do
 preparo. O banco de depois fica inteiro em `depois-da-ativacao-*` (V19), mas os commits feitos entre o
 preparo e a volta não são reaplicados. Essa contingência preserva, mas não restaura: não pode ser
-lida como restauração integral, e a recuperação desses commits fica pendente. Hoje o código devolve
-`voltou` com estado `preparado` também nessa contingência. Por isso a porta não tem chamador em
-produção, e ativá-la (concessão B2) tem um gate explícito: antes, a contingência sem foto precisa ser
-sinalizada como efeito incerto ou degradado, com recuperação necessária. O mesmo gate vale para a
-importação sobre banco que não está em WAL (seção 10).
+lida como restauração integral, e a recuperação desses commits fica pendente. O código agora sinaliza
+essa contingência: banco que voltou pela cópia do preparo depois de o banco de agora ir para
+`depois-da-ativacao-*` leva a volta a `degradado` (gatilho `volta-falhou`, com contenção até o dono
+decidir), nunca a `voltou`/`preparado`, e o resultado traz `recuperacaoNecessaria: true`, o caminho da
+cópia em `preservado` e os bancos em `banco.semFotoDaTrava`; a volta pela foto da trava segue como
+está. Isso cumpre a condição de código do gate, mas não ativa nada: a porta continua sem chamador em
+produção e a concessão B2 segue não ativada até decisão do dono. O mesmo vale para a importação sobre
+banco que não está em WAL (seção 10).
 
 ## 10. Privacidade e segurança
 
@@ -330,12 +333,14 @@ importação sobre banco que não está em WAL (seção 10).
   importação só conta como uso aprovado se o banco antigo, já guardado ao lado, provar que ninguém
   o mantém aberto (`exigirQuiescencia` em `runtime/casa/banco.mjs`: `PRAGMA journal_mode = DELETE`
   só vinga sem outra conexão, e o `-wal` bruto fica guardado como `-wal.original`). Essa prova vale
-  só para banco em WAL, o modo que a casa abre. Banco que já está em outro modo de diário passa pela
-  mesma chamada mesmo com conexão aberta (medido em 25/12/2026); a chamada não prova nada nesse caso.
-  Importação sobre banco que não está em WAL, sem outra prova de quiescência, não é uso aprovado,
-  e este contrato não declara equivalência portátil entre os modos. A abertura concorrente durante a
-  importação também não está demonstrada fora desse caso. A recusa honesta em código (falhar fechado
-  quando o banco não estiver em WAL) é gate de ativação junto da B2 (seção 9);
+  só para banco em WAL, o modo que a casa abre. Em outro modo de diário a troca vingaria mesmo com
+  conexão aberta (medido em 25/12/2026), então a chamada agora recusa banco fora de WAL com
+  `OMNI_BANCO_QUIESCENCIA_NAO_PROVADA`, com ou sem conexão e sem mudar o arquivo, e a importação
+  devolve tudo com `quiescencia-nao-provada`. Importação sobre banco que não está em WAL, sem outra
+  prova de quiescência, não é uso aprovado, e este contrato não declara equivalência portátil entre
+  os modos. A abertura concorrente durante a importação também não está demonstrada fora desse caso.
+  A recusa em código cumpre a condição de código do gate junto da B2 (seção 9); nem a B2 nem a DP4
+  ficam ativadas por isso;
 - modelos mais novos de store falham de modo explícito, sem sobrescrita por runtime antigo.
 
 ## 11. Elementos adiados
