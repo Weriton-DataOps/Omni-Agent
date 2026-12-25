@@ -25,6 +25,7 @@ import {
   lerCicloOperacional,
   prepararDelegacao
 } from '../runtime/ciclo-operacional.mjs'
+import { briefingDoContexto, gravarTranscritoSubagente } from './fixtures/transcrito-subagente.mjs'
 
 const hookCli = fileURLToPath(new URL('../runtime/hook-contexto.mjs', import.meta.url))
 
@@ -946,9 +947,16 @@ test('candidata adia no turno do dono e despacha em contexto nao-interativo ate 
     assert.equal(stillPending.state, 'queued')
     assert.equal(stillPending.dispatchState, 'requested')
 
+    // O executor real recebe o briefing (com a linha de vínculo) no próprio prompt.
+    const { transcriptPath } = await gravarTranscritoSubagente(raiz, {
+      sessionId: session_id,
+      agentId: 'subagent-hook-test',
+      prompt: briefingDoContexto(context)
+    })
     await tratarHook({
       hook_event_name: 'SubagentStart',
       session_id,
+      transcript_path: transcriptPath,
       agent_id: 'subagent-hook-test',
       agent_type: 'background-subagent',
       cwd: raiz
@@ -961,6 +969,7 @@ test('candidata adia no turno do dono e despacha em contexto nao-interativo ate 
     const duplicateStart = await tratarHook({
       hook_event_name: 'SubagentStart',
       session_id,
+      transcript_path: transcriptPath,
       agent_id: 'subagent-hook-test',
       agent_type: 'background-subagent',
       cwd: raiz

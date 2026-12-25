@@ -875,7 +875,9 @@ async function travar(casa) {
       await new Promise((resolveWait) => setTimeout(resolveWait, 50))
     }
   }
-  throw new Error('O ciclo operacional esta ocupado por outra escrita.')
+  throw Object.assign(new Error('O ciclo operacional esta ocupado por outra escrita.'), {
+    code: 'OMNI_CICLO_TRAVA_OCUPADA'
+  })
 }
 
 async function carregar(casa) {
@@ -1020,11 +1022,24 @@ function registrarPreparacaoMaterial(item, input) {
   if (rollback) item.rollbackFingerprint = hash(rollback)
 }
 
+function recusarOutroExecutor(item, input) {
+  const executorRef = textoIntegralSeguro(input?.executorRef, 'Identificador do executor', 500)
+  if (executorRef && item.agentFingerprint !== null && item.agentFingerprint !== hash(executorRef)) {
+    throw Object.assign(new Error('Delegacao ja esta vinculada a outro executor.'), {
+      code: 'OMNI_DELEGACAO_OUTRO_EXECUTOR'
+    })
+  }
+}
+
 function aplicarTransicao(item, state, input, policy, timestamp) {
   if (!policy.delegation.states.includes(state)) {
     throw new Error(`Estado de delegacao invalido: ${state}`)
   }
-  if (item.state === state) return { result: 'duplicate', delegation: item }
+  if (item.state === state) {
+    // Dois inícios que leram `visible` juntos: o segundo executor não vira duplicata do primeiro.
+    if (state === 'running') recusarOutroExecutor(item, input)
+    return { result: 'duplicate', delegation: item }
+  }
   const allowed = policy.delegation.transitions[item.state] ?? []
   if (!allowed.includes(state)) {
     throw new Error(`Transicao de delegacao invalida: ${item.state} -> ${state}`)
@@ -1057,14 +1072,9 @@ function aplicarTransicao(item, state, input, policy, timestamp) {
     item.visibilityEvidenceFingerprint = evidenceFingerprint
   }
   if (state === 'running') {
+    recusarOutroExecutor(item, input)
     const executorRef = textoIntegralSeguro(input?.executorRef, 'Identificador do executor', 500)
-    if (executorRef) {
-      const executorFingerprint = hash(executorRef)
-      if (item.agentFingerprint !== null && item.agentFingerprint !== executorFingerprint) {
-        throw new Error('Delegacao ja esta vinculada a outro executor.')
-      }
-      item.agentFingerprint = executorFingerprint
-    }
+    if (executorRef) item.agentFingerprint = hash(executorRef)
     item.executionEvidenceFingerprint = evidenceFingerprint
     item.reasonFingerprint = null
   }
@@ -1101,11 +1111,15 @@ function aplicarTransicao(item, state, input, policy, timestamp) {
 
   item.state = state
   item.updatedAt = timestamp
+  // `correlated-start`: o início veio com correlação positiva do executor (EN3.1). Valor novo
+  // no campo livre `kind`, que o validador não enumera; a raiz anterior lê e regrava igual.
   item.transitionHistory = [...item.transitionHistory, {
     from: previous,
     to: state,
     evidenceFingerprint,
-    kind: state === 'verified' ? 'audit-verified-transition' : 'explicit-transition',
+    kind: state === 'verified'
+      ? 'audit-verified-transition'
+      : state === 'running' && input?.correlatedStart === true ? 'correlated-start' : 'explicit-transition',
     recordedAt: timestamp
   }].slice(-50)
   return { result: state, delegation: item }
