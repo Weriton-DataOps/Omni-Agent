@@ -196,7 +196,9 @@ function migracoesPendentes(db, migracoes) {
 // Aplica as pendentes numa transação só: falha no meio desfaz o banco inteiro, sem esquema pela metade.
 // Releitura, recusa (EN1.7) e conferência da raiz (EN4.1) com a trava na mão. `soSeVazio` é a criação
 // inicial: se outro processo criou o banco enquanto esperávamos a vez, a abertura não aplica nada.
-function aplicarNaTrava(db, migracoes, { soSeVazio = false } = {}) {
+// EN4.6 · `antesDeAplicar` roda com a trava de escrita na mão, depois da conferência e antes do primeiro
+// DDL: é onde a migração tira a foto do backup, sem janela para um escritor gravar entre a foto e a migração.
+function aplicarNaTrava(db, migracoes, { soSeVazio = false, antesDeAplicar = null } = {}) {
   return transacao(db, () => {
     if (soSeVazio && !bancoVazio(db)) return []
     const pendentes = migracoesPendentes(db, migracoes)
@@ -204,6 +206,7 @@ function aplicarNaTrava(db, migracoes, { soSeVazio = false } = {}) {
     const recusa = recusaDeMigracao.getStore()
     if (recusa) throw new MigracaoRecusadaError(recusa.motivo)
     exigirConferenciaNaTrava('antes-da-migracao', { operacao: OPERACAO_MIGRACAO })
+    if (antesDeAplicar) antesDeAplicar()
     db.exec(DDL_MIGRACOES)
     for (const migracao of pendentes) {
       db.exec(migracao.sql)
@@ -319,7 +322,17 @@ const ultimaRegistrada = (db) => {
   return existe ? db.prepare('SELECT max(versao) AS v FROM _migracoes').get().v ?? 0 : 0
 }
 
-// Cópia consistente (VACUUM INTO, por uma conexão só de leitura), conferida antes de qualquer migração.
+/**
+ * EN4.6 · Foto consistente de um banco vivo: VACUUM INTO por uma conexão só de leitura (pega o último
+ * estado confirmado, com o -wal, num arquivo só), conferida por integrity_check. A leitura não aplica nem
+ * apaga o -wal do original. Serve ao backup da migração (tirado com a trava de escrita na mão) e à leitura
+ * dos vetos da casa na importação. Destino que já existe reprova (o SQLite não sobrescreve).
+ */
+export function fotografarBanco(arquivo, destino, env = process.env) {
+  copiarParaBackup(carregarSqlite(env).DatabaseSync, arquivo, destino)
+  return destino
+}
+
 function copiarParaBackup(DatabaseSync, arquivo, destino) {
   mkdirSync(dirname(destino), { recursive: true })
   const origem = abrirComEspera(DatabaseSync, arquivo, { readOnly: true })
@@ -331,7 +344,7 @@ function copiarParaBackup(DatabaseSync, arquivo, destino) {
   const copia = abrirComEspera(DatabaseSync, destino, { readOnly: true })
   try {
     const integridade = copia.prepare('PRAGMA integrity_check').all().map((linha) => Object.values(linha)[0]).join('; ')
-    if (integridade !== 'ok') throw new Error(`O backup de ${basename(arquivo)} antes da migração não confere: ${integridade}`)
+    if (integridade !== 'ok') throw new Error(`A foto de ${basename(arquivo)} não confere: ${integridade}`)
   } finally {
     copia.close()
   }
@@ -342,7 +355,7 @@ function copiarParaBackup(DatabaseSync, arquivo, destino) {
  * aplica as pendentes de um banco existente numa transação só, com a conferência da raiz na trava.
  * Idempotente: banco em dia não é tocado. Devolve { migracao, aplicadas, criado }.
  */
-export function migrarBanco(arquivo, migracoes, env = process.env) {
+export function migrarBanco(arquivo, migracoes, env = process.env, { backupEm = null, aposFoto = null } = {}) {
   const { DatabaseSync } = carregarSqlite(env)
   exigirLicencaParaCriar(arquivo, migracoes)
   mkdirSync(dirname(arquivo), { recursive: true })
@@ -350,39 +363,74 @@ export function migrarBanco(arquivo, migracoes, env = process.env) {
   try {
     const vazio = bancoVazio(db)
     let aplicadas = []
+    let backup = null
     if (migracoesPendentes(db, migracoes).length > 0) {
       prepararConexao(db)
-      aplicadas = aplicarNaTrava(db, migracoes)
+      // EN4.6 · Foto do backup com a trava de escrita na mão: o que ela tem é exatamente o que a migração
+      // recebe; escritor que chegar depois espera o commit e grava já no esquema novo. Banco vazio não tem
+      // o que guardar.
+      const antesDeAplicar = backupEm && !vazio
+        ? () => {
+          copiarParaBackup(DatabaseSync, arquivo, backupEm)
+          backup = backupEm
+          if (aposFoto) aposFoto({ arquivo, backup })
+        }
+        : null
+      aplicadas = aplicarNaTrava(db, migracoes, { antesDeAplicar })
     }
-    return { migracao: ultimaRegistrada(db), aplicadas, criado: vazio && aplicadas.length > 0 }
+    return { migracao: ultimaRegistrada(db), aplicadas, criado: vazio && aplicadas.length > 0, backup }
+  } catch (erro) {
+    if ((erro?.errcode & 0xff) === SQLITE_BUSY) throw new BancoOcupadoError(arquivo, erro)
+    throw erro
   } finally {
     db.close()
   }
 }
 
 /**
+ * EN4.6 · Outro processo segurou a escrita do banco além do prazo da espera. A migração não mata trabalho
+ * vivo nem força a trava: recusa, sem mudar nada (a transação nem começou), e quem chamou pode tentar de
+ * novo quando o escritor soltar. Na porta de ativação isso é falha sem efeito: o item volta a preparado.
+ */
+export class BancoOcupadoError extends Error {
+  constructor(arquivo, causa) {
+    super(`Outro processo está gravando em ${basename(arquivo)} e não soltou a trava a tempo; a migração não mudou nada e pode ser tentada de novo.`, { cause: causa })
+    this.name = 'BancoOcupadoError'
+    this.code = 'OMNI_BANCO_OCUPADO'
+  }
+}
+
+/**
  * EN4.4 · A migração dos bancos da casa, no formato que a porta de ativação chama em `migrar`
  * ({ pastaBanco, raiz, versao }; raiz e versao ficam para o aplicador da porta). `bancos` é o esquema a
- * aplicar (padrão: o desta raiz). Primeiro confere e, com `backup`, copia todo banco existente que vai
- * mudar para <pastaBanco>\antes-da-migracao-<carimbo>; só depois migra, um banco por transação.
- * Devolve { pastaBanco, bancos: { nome: { migracao, aplicadas, criado } }, backup }.
+ * aplicar (padrão: o desta raiz). Um banco por transação; com `backup`, cada banco existente que vai
+ * mudar é fotografado para <pastaBanco>\antes-da-migracao-<carimbo> dentro da própria trava de escrita,
+ * depois da conferência e antes do primeiro DDL (EN4.6: sem janela entre a foto e a migração). `aposFoto`
+ * é o ponto de observação logo depois da foto, ainda com a trava na mão. Trava que não vem no prazo é
+ * BancoOcupadoError, sem mudança. Devolve { pastaBanco, bancos: { nome: { migracao, aplicadas, criado,
+ * backup } }, backup }.
  */
-export function migrarBancosDaCasa({ pastaBanco, bancos = BANCOS, env = process.env, backup = true, agora = agoraIso() } = {}) {
+export function migrarBancosDaCasa({ pastaBanco, bancos = BANCOS, env = process.env, backup = true, agora = agoraIso(), aposFoto = null } = {}) {
   if (typeof pastaBanco !== 'string' || pastaBanco === '') throw new Error('A migração da casa exige a pasta do banco.')
   const pasta = resolve(pastaBanco)
-  const { DatabaseSync } = carregarSqlite(env)
   const pastaDoBackup = join(pasta, `antes-da-migracao-${String(agora).replace(/[:.]/g, '-')}`)
-  let copiou = false
-  for (const { arquivo, migracoes } of Object.values(bancos)) {
-    const caminho = join(pasta, arquivo)
-    if (!backup || estadoDoBanco(caminho, migracoes, env).estado !== MIGRACAO_PENDENTE) continue
-    copiarParaBackup(DatabaseSync, caminho, join(pastaDoBackup, arquivo))
-    copiou = true
-  }
   const resultado = {}
   for (const [nome, { arquivo, migracoes }] of Object.entries(bancos)) {
-    resultado[nome] = migrarBanco(join(pasta, arquivo), migracoes, env)
+    try {
+      resultado[nome] = migrarBanco(join(pasta, arquivo), migracoes, env, {
+        backupEm: backup ? join(pastaDoBackup, arquivo) : null,
+        aposFoto
+      })
+    } catch (erro) {
+      // Banco ocupado sem nenhum banco anterior migrado nesta chamada: a casa saiu como entrou. Com algum
+      // já migrado (uma transação por banco), a recusa não é sem efeito e quem chama não pode dizer que é.
+      if (erro instanceof BancoOcupadoError) {
+        erro.semEfeito = Object.values(resultado).every((item) => item.aplicadas.length === 0)
+      }
+      throw erro
+    }
   }
+  const copiou = Object.values(resultado).some((item) => item.backup !== null)
   return { pastaBanco: pasta, bancos: resultado, backup: copiou ? pastaDoBackup : null }
 }
 

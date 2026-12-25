@@ -284,6 +284,93 @@ test('a migração confere a raiz dentro da trava do banco: recusada ali, nada �
   assert.deepEqual(retrato(arquivo), antes, 'nada aplicado')
 })
 
+// EN4.6 · Costura: a foto do backup sai com a trava de escrita na mão. Logo depois da foto, um escritor
+// de outra conexão tenta gravar sem espera: tem de dar ocupado. Com a foto fora da trava, ele gravaria
+// entre a foto e a migração, e a linha dele não estaria no backup que diz ser "o banco de antes".
+test('EN4.6: nenhum escritor grava entre a foto do backup e a migração; o que chega depois espera e cai no esquema novo', (t) => {
+  const { pastaBanco, arquivo } = casaIsolada(t)
+  bancoNaV1(arquivo)
+  const { DatabaseSync } = carregarSqlite()
+  let tentativa = null
+  const r = banco.migrarBancosDaCasa({
+    pastaBanco, bancos: bancosFalsos([V1, V2]), env: ENV, agora: '2026-12-25T11:00:00.000Z',
+    aposFoto: () => {
+      const outra = new DatabaseSync(arquivo)
+      try {
+        outra.exec('PRAGMA busy_timeout = 0')
+        outra.exec("INSERT INTO notas (texto) VALUES ('no-meio')")
+        tentativa = 'gravou'
+      } catch (erro) {
+        tentativa = /locked|busy/i.test(String(erro?.message)) ? 'ocupado' : String(erro?.message)
+      } finally {
+        outra.close()
+      }
+    }
+  })
+  assert.equal(tentativa, 'ocupado', 'entre a foto e a migração a trava de escrita está na mão: ninguém grava')
+  assert.deepEqual(r.bancos.omni.aplicadas, [2])
+  assert.ok(r.backup)
+  const foto = retrato(join(r.backup, 'omni.db'))
+  assert.deepEqual([foto.versoes, foto.notas], [[1], ['antes']], 'a foto é o banco de antes, sem nada do meio')
+  comBanco(arquivo, [V1, V2], (db) => db.prepare("INSERT INTO notas (texto, etiqueta) VALUES ('depois', 'x')").run(), ENV)
+  assert.deepEqual(retrato(arquivo).notas, ['antes', 'depois'], 'quem chega depois grava já no esquema novo')
+})
+
+test('EN4.6: banco com a escrita presa além do prazo recusa sem mudar nada, sem backup, e a retomada migra', (t) => {
+  const { pastaBanco, arquivo } = casaIsolada(t)
+  bancoNaV1(arquivo)
+  const antes = retrato(arquivo)
+  const { DatabaseSync } = carregarSqlite()
+  const escritor = new DatabaseSync(arquivo)
+  t.after(() => { try { escritor.close() } catch { /* já fechado */ } })
+  escritor.exec('BEGIN IMMEDIATE')
+  assert.throws(
+    () => banco.migrarBancosDaCasa({ pastaBanco, bancos: bancosFalsos([V1, V2]), env: ENV, agora: '2026-12-25T11:10:00.000Z' }),
+    (erro) => erro.code === 'OMNI_BANCO_OCUPADO' && erro.semEfeito === true
+  )
+  escritor.exec('ROLLBACK')
+  escritor.close()
+  assert.deepEqual(retrato(arquivo), antes, 'recusa honesta: nada aplicado')
+  assert.deepEqual(readdirSync(pastaBanco).filter((nome) => nome.startsWith('antes-da-migracao')), [], 'sem trava, sem foto')
+  const retomada = banco.migrarBancosDaCasa({ pastaBanco, bancos: bancosFalsos([V1, V2]), env: ENV, agora: '2026-12-25T11:11:00.000Z' })
+  assert.deepEqual(retomada.bancos.omni.aplicadas, [2])
+  assert.deepEqual(retrato(arquivo).versoes, [1, 2])
+})
+
+// Pela porta: o escritor segura a escrita enquanto a migração espera e, ao soltar, confirma uma linha dele.
+// O banco mudou, mas não pela porta: a recusa é sem efeito, o item volta a preparado (não fica incerto nem
+// dispara volta) e a linha do escritor fica. A retomada ativa.
+test('EN4.6: pela porta, banco ocupado é falha sem efeito: preparado, a linha do escritor fica e a retomada ativa', async (t) => {
+  const migrarPelaPorta = await aplicador()
+  const { base, casa, arquivo } = await instalacao(t, [V1, V2])
+  const { DatabaseSync } = carregarSqlite()
+  const migrarComEscritor = async (args) => {
+    const escritor = new DatabaseSync(arquivo)
+    escritor.exec('BEGIN IMMEDIATE')
+    try {
+      return await migrarPelaPorta(args)
+    } finally {
+      escritor.exec("INSERT INTO notas (texto) VALUES ('do-escritor')")
+      escritor.exec('COMMIT')
+      escritor.close()
+    }
+  }
+  const r = await ativarVersao({ base, casa, env: ENV, sha: SHA_N1, autoridade: AUTORIDADE, migrar: migrarComEscritor })
+  assert.equal(r.passos[0].passo, 'banco')
+  assert.equal(r.passos[0].falhou, true)
+  assert.match(r.passos[0].erro, /não soltou a trava/)
+  assert.equal(r.passos[0].efeito, false, 'o que o escritor gravou não é efeito da porta')
+  assert.equal(r.estado, 'preparado', JSON.stringify(r.passos))
+  assert.equal(lerAtual(base).sha, SHA_N, 'o ponteiro não andou')
+  assert.deepEqual(retrato(arquivo).notas, ['antes', 'do-escritor'], 'o trabalho vivo não foi morto nem desfeito')
+  assert.deepEqual(retrato(arquivo).versoes, [1])
+
+  const retomada = await ativarVersao({ base, casa, env: ENV, sha: SHA_N1, autoridade: AUTORIDADE, migrar: migrarPelaPorta })
+  assert.equal(retomada.estado, 'aplicado', JSON.stringify(retomada.passos ?? retomada))
+  assert.deepEqual(retrato(arquivo).versoes, [1, 2])
+  assert.deepEqual(retrato(arquivo).notas, ['antes', 'do-escritor'])
+})
+
 test('o instalador da casa (executor instalar) migra a casa antiga pelo caminho explícito, com backup antes', async (t) => {
   const pasta = mkdtempSync(join(tmpdir(), 'omni-en44-instalar-'))
   t.after(() => rmSync(pasta, { recursive: true, force: true }))

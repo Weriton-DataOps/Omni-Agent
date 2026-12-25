@@ -20,7 +20,9 @@ import {
 } from '../autoridade-efeito.mjs'
 import { recibosVetados, unirVetos } from '../recibos-evolucao.mjs'
 import { BANCOS } from './esquemas.mjs'
-import { ESPERA_OCUPADO_MS, agoraIso, carregarSqlite, comBancoDaCasa, maquinaAtual, migrarBancosDaCasa, pastaDoBanco, sha256, transacao } from './banco.mjs'
+import {
+  ESPERA_OCUPADO_MS, agoraIso, carregarSqlite, comBancoDaCasa, fotografarBanco, maquinaAtual, migrarBancosDaCasa, pastaDoBanco, sha256, transacao
+} from './banco.mjs'
 import { escreverEstado, recomporEstado, shaDoEstado } from './loja-estados.mjs'
 import { PARAMETROS_PADRAO, PacoteCofreError, abrirPacote, conferirFrase, selarPacote } from './pacote-cofre.mjs'
 import { escreverAtomico, lerSeExistir } from './projecao.mjs'
@@ -167,11 +169,11 @@ const OCUPADO = new Set(['EBUSY', 'EPERM', 'EACCES'])
 
 // Importa o pacote em claro, conferido: é o retrato local da casa, e só volta na máquina que o gerou
 // (EN4.5: entre máquinas o pacote vai cifrado, importarPacoteCifrado). A máquina vem do manifesto.
-export function importarCasa(casa, pasta, { substituir = false, env = process.env, agora = agoraIso(), maquina = maquinaAtual() } = {}) {
+export function importarCasa(casa, pasta, { substituir = false, env = process.env, agora = agoraIso(), maquina = maquinaAtual(), aoPasso = null } = {}) {
   const origem = resolve(pasta)
   const manifesto = conferirPacote(origem, { env })
   if (manifesto.maquina !== maquina) throw pacoteSemCifra()
-  return importarPastaDaCasa(casa, origem, manifesto, { substituir, env, agora, maquina })
+  return importarPastaDaCasa(casa, origem, manifesto, { substituir, env, agora, maquina, aoPasso })
 }
 
 const pacoteSemCifra = () => new PacoteCasaError('pacote-sem-cifra',
@@ -181,22 +183,21 @@ const RECIBOS = 'learning/evolution-receipts.json'
 const ORDEM_DO_VETO = Object.freeze(['active', 'vetoed', 'reverted'])
 const arquivoDoEstado = (casa, rel) => join(resolve(casa), ...rel.split('/'))
 
-// Os vetos que a casa já tem, antes de o banco dela sair do lugar: do omni.db (lido numa cópia, para a
-// leitura não aplicar nem apagar o -wal que vai para o backup) e do arquivo dos recibos. Banco que não
-// se lê recusa a importação: ela não substitui o que não sabe preservar. Arquivo quebrado não conta (o
-// banco é a fonte; a ponte já socorre arquivo quebrado).
-function vetosDaCasa(casa, pastaBanco, env) {
+// Os vetos que a casa tem: do omni.db em `arquivo` e do arquivo dos recibos. O banco é lido numa foto
+// consistente (EN4.6: VACUUM INTO por conexão só de leitura, o banco e o -wal num arquivo só, sem ler um
+// depois do outro; a leitura não aplica nem apaga o -wal que vai para o backup). Banco que não se lê
+// recusa a importação: ela não substitui o que não sabe preservar. Arquivo quebrado não conta (o banco é a
+// fonte; a ponte já socorre arquivo quebrado). A importação lê duas vezes: antes de mexer (para recusar
+// cedo) e depois de o banco antigo sair do lugar, no backup (para pegar o veto gravado no meio).
+function vetosDaCasa(casa, pastaBanco, env, arquivo = join(pastaBanco, BANCOS.omni.arquivo)) {
   const vetos = []
-  const arquivo = join(pastaBanco, BANCOS.omni.arquivo)
   if (existsSync(arquivo)) {
     const copia = join(pastaBanco, `.lendo-vetos-${randomUUID()}`)
     try {
       mkdirSync(copia)
-      for (const sufixo of ['', '-wal']) {
-        if (existsSync(`${arquivo}${sufixo}`)) copyFileSync(`${arquivo}${sufixo}`, join(copia, `${BANCOS.omni.arquivo}${sufixo}`))
-      }
+      const foto = fotografarBanco(arquivo, join(copia, BANCOS.omni.arquivo), env)
       const { DatabaseSync } = carregarSqlite(env)
-      const db = new DatabaseSync(join(copia, BANCOS.omni.arquivo))
+      const db = new DatabaseSync(foto, { readOnly: true })
       try {
         const temEstados = db.prepare(`SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'estados'`).get()
         if (temEstados && shaDoEstado(db, RECIBOS) !== null) vetos.push(...recibosVetados(JSON.parse(recomporEstado(db, RECIBOS))))
@@ -257,7 +258,9 @@ function unirVetosEProjetar(casa, vetos, { env, agora, maquina, mexidos }) {
 // -wal e -shm) para antes-de-importar-<data>, e qualquer falha devolve tudo ao lugar, inclusive os
 // arquivos de estado projetados. Migra só depois da cópia conferir. `aoFechar` (síncrono) roda por
 // último, ainda dentro da devolução: se lançar, o banco anterior volta.
-function importarPastaDaCasa(casa, origem, manifesto, { substituir, env, agora, maquina, aoFechar = null }) {
+// `aoPasso` (síncrono) é ponto de observação: 'vetos-lidos' logo depois da primeira leitura dos vetos e
+// 'banco-guardado' logo depois de o banco antigo sair do lugar (EN4.6; o teste grava ali o veto do meio).
+function importarPastaDaCasa(casa, origem, manifesto, { substituir, env, agora, maquina, aoFechar = null, aoPasso = null }) {
   const doPacote = bancosDoManifesto(manifesto)
   for (const nome of doPacote) {
     const conhecida = Math.max(0, ...BANCOS[nome].migracoes.map((m) => m.versao))
@@ -272,14 +275,38 @@ function importarPastaDaCasa(casa, origem, manifesto, { substituir, env, agora, 
   if (existentesAgora().length > 0 && !substituir) {
     throw new PacoteCasaError('casa-existente', 'Esta casa já tem banco; com --substituir o atual vai para um backup datado antes da cópia.')
   }
-  const vetos = vetosDaCasa(casa, pastaBanco, env)
+  const vetosAntes = vetosDaCasa(casa, pastaBanco, env)
+  if (aoPasso) aoPasso('vetos-lidos')
   const existentes = existentesAgora()
   mkdirSync(pastaBanco, { recursive: true })
   const backup = existentes.length > 0 ? join(pastaBanco, `antes-de-importar-${agora.replace(/[:.]/g, '-')}`) : null
   const movidos = []
-  const devolverBackup = () => {
-    for (const [de, para] of movidos.reverse()) renameSync(para, de)
-    if (backup) rmSync(backup, { recursive: true, force: true })
+  const copiados = []
+  const mexidos = []
+  // EN4.6 · Devolução honesta: cada passo é tentado mesmo que um anterior falhe, e o backup só some se
+  // tudo voltou. Sobrou algo fora do lugar: devolucao-incompleta, com o backup inteiro e a lista do que
+  // não voltou (nunca o erro de um rename no lugar do motivo real).
+  const devolver = (causa) => {
+    const naoVoltou = []
+    const tentar = (rotulo, trabalho) => {
+      try { trabalho() } catch (erro) { naoVoltou.push(`${rotulo}: ${erro?.code ?? erro?.message ?? erro}`) }
+    }
+    for (const { arquivo, anterior, guarda } of mexidos.reverse()) {
+      tentar(basename(arquivo), () => {
+        if (anterior === null) rmSync(arquivo, { force: true })
+        else escreverAtomico(arquivo, anterior)
+        if (guarda) rmSync(guarda, { force: true })
+      })
+    }
+    for (const arquivo of copiados) tentar(basename(arquivo), () => rmSync(arquivo, { force: true }))
+    for (const [de, para] of movidos.reverse()) tentar(basename(de), () => renameSync(para, de))
+    if (naoVoltou.length === 0) {
+      if (backup) rmSync(backup, { recursive: true, force: true })
+      return
+    }
+    throw new PacoteCasaError('devolucao-incompleta',
+      `A importação falhou (${causa?.code ?? causa?.message ?? causa}) e a devolução não repôs tudo; o banco anterior está inteiro em ${backup}.`,
+      { backup, naoVoltou, causa: causa?.code ?? null })
   }
   if (backup) {
     mkdirSync(backup)
@@ -290,23 +317,21 @@ function importarPastaDaCasa(casa, origem, manifesto, { substituir, env, agora, 
         movidos.push([de, para])
       }
     } catch (erro) {
-      devolverBackup()
+      devolver(erro)
       if (OCUPADO.has(erro.code)) {
         throw new PacoteCasaError('casa-ocupada', 'Um processo está com o banco da casa aberto; feche o Omni (servir, ilha e sessões) e tente de novo.')
       }
       throw erro
     }
   }
-  const copiados = []
-  const mexidos = []
-  const desfazerArquivos = () => {
-    for (const { arquivo, anterior, guarda } of mexidos.reverse()) {
-      if (anterior === null) rmSync(arquivo, { force: true })
-      else escreverAtomico(arquivo, anterior)
-      if (guarda) rmSync(guarda, { force: true })
-    }
-  }
   try {
+    // EN4.6 · O banco antigo já saiu do lugar: ninguém mais grava nele pelo caminho da casa. Relido aqui, no
+    // backup, ele traz o veto gravado entre a primeira leitura e a troca; a união leva os dois.
+    let vetos = vetosAntes
+    if (aoPasso) aoPasso('banco-guardado')
+    if (backup && existsSync(join(backup, BANCOS.omni.arquivo))) {
+      vetos = semRepetir([...vetosAntes, ...vetosDaCasa(casa, pastaBanco, env, join(backup, BANCOS.omni.arquivo))])
+    }
     for (const nome of doPacote) {
       const destino = join(pastaBanco, BANCOS[nome].arquivo)
       copiados.push(...SOBRAS.map((sufixo) => `${destino}${sufixo}`), `${destino}.importando`)
@@ -336,11 +361,20 @@ function importarPastaDaCasa(casa, origem, manifesto, { substituir, env, agora, 
     const autoridade = aoFechar ? aoFechar() : null
     return { importado: true, backup, migracoes, bancos, uniao: { ...uniao, ...(autoridade ? { autoridade } : {}) } }
   } catch (erro) {
-    desfazerArquivos()
-    for (const arquivo of copiados) rmSync(arquivo, { force: true })
-    devolverBackup()
+    devolver(erro)
     throw erro
   }
+}
+
+// O mesmo veto lido duas vezes (antes e depois da troca) conta uma vez só.
+function semRepetir(vetos) {
+  const vistos = new Set()
+  return vetos.filter((veto) => {
+    const chave = `${veto.id}\u0000${veto.status}`
+    if (vistos.has(chave)) return false
+    vistos.add(chave)
+    return true
+  })
 }
 
 // EN4.5 · Pacote entre máquinas (r35; mestre §10; NM23, NM56). Um arquivo só, cifrado pela frase-mestra
@@ -450,7 +484,7 @@ function abrirPacoteDaCasa(caminho, frase) {
  * revogação ou concessão, a importação devolve e o banco anterior volta. Pacote sem cifra é recusado.
  */
 export async function importarPacoteCifrado(casa, arquivo, {
-  frase, substituir = false, env = process.env, agora = agoraIso(), maquina = maquinaAtual()
+  frase, substituir = false, env = process.env, agora = agoraIso(), maquina = maquinaAtual(), aoPasso = null
 } = {}) {
   const conteudo = abrirPacoteDaCasa(resolve(arquivo), frase)
   const temporaria = join(pastaDoBanco(casa, env), `.importando-pacote-${randomUUID()}`)
@@ -463,7 +497,7 @@ export async function importarPacoteCifrado(casa, arquivo, {
     writeFileSync(join(temporaria, MANIFESTO), JSON.stringify(conteudo.manifesto), { flag: 'wx' })
     const manifesto = conferirPacote(temporaria, { env })
     return await comRegistroDeAutoridadeTravado(casa, (atual, gravar) => importarPastaDaCasa(casa, temporaria, manifesto, {
-      substituir, env, agora, maquina,
+      substituir, env, agora, maquina, aoPasso,
       aoFechar: () => {
         let unido
         try {

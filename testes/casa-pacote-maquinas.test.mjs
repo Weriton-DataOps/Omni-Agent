@@ -18,7 +18,7 @@ import {
   registroAutoridadeVazio,
   revogarAutoridade
 } from '../runtime/autoridade-efeito.mjs'
-import { comBancoDaCasa } from '../runtime/casa/banco.mjs'
+import { carregarSqlite, comBancoDaCasa } from '../runtime/casa/banco.mjs'
 import { CATALOGO, gravarEstado, recomporEstado } from '../runtime/casa/loja-estados.mjs'
 import { registrarMaquina } from '../runtime/casa/loja-nucleo.mjs'
 import {
@@ -299,4 +299,84 @@ test('importação que perderia dado devolve e não substitui o banco; a leitura
   assert.deepEqual(await situacaoDosRecibos(a.casa), { [vetado.id]: 'vetoed' })
   const leitura = montarConsulta({ ...pedidoDaRotina('maquina-a'), efeito: { classe: 'leitura', operacao: 'arquivo.ler', fronteiras: [] } })
   assert.deepEqual(motivo(decidirAutoridade(await lerRegistroAutoridade(a.casa), leitura)), ['permitir', 'leitura-sem-efeito'])
+}))
+
+// EN4.6 · Costura da importação (3f15). O veto do meio é gravado como outro processo gravaria pela ponte
+// (no omni.db e no arquivo dos recibos), de forma síncrona, logo depois da primeira leitura dos vetos e
+// antes de o banco sair do lugar.
+const RECIBOS_REL = 'learning/evolution-receipts.json'
+function vetarNoBanco(c, id) {
+  const texto = comBancoDaCasa(c.casa, 'omni', (db) => {
+    const store = JSON.parse(recomporEstado(db, RECIBOS_REL))
+    const item = store.receipts.find((r) => r.id === id)
+    item.status = 'vetoed'
+    item.vetoedAt = '2026-12-25T12:00:00.000Z'
+    const novo = `${JSON.stringify(store, null, 2)}\n`
+    gravarEstado(db, RECIBOS_REL, novo)
+    return novo
+  }, c.env)
+  writeFileSync(join(c.casa, ...RECIBOS_REL.split('/')), texto)
+}
+const sobrasDaImportacao = (c) => readdirSync(join(c.casa, 'casa')).filter((nome) => nome.startsWith('antes-de-importar') || nome.startsWith('.'))
+
+test('EN4.6: veto gravado no banco da casa depois da primeira leitura e antes da troca sobrevive à importação', () => comDuasCasas(async ({ pasta, a }) => {
+  semear(a)
+  const r = await registrarRecibo(a.casa, recibo('do-meio'))
+  const pacote = join(pasta, 'pacote.omnicasa')
+  await exportarPacoteCifrado(a.casa, pacote, opcoes(a))
+  const passos = []
+  await importarPacoteCifrado(a.casa, pacote, opcoes(a, {
+    substituir: true,
+    aoPasso: (passo) => {
+      passos.push(passo)
+      if (passo === 'vetos-lidos') vetarNoBanco(a, r.id)
+    }
+  }))
+  assert.deepEqual(passos, ['vetos-lidos', 'banco-guardado'])
+  assert.deepEqual(await situacaoDosRecibos(a.casa), { [r.id]: 'vetoed' }, 'o veto gravado no meio chegou ao banco importado')
+}))
+
+test('EN4.6: pane depois da troca devolve o banco com o veto do meio, sem sobra, e a retomada importa sem perder veto', () => comDuasCasas(async ({ pasta, a }) => {
+  semear(a)
+  const r = await registrarRecibo(a.casa, recibo('retomada'))
+  const pacote = join(pasta, 'pacote.omnicasa')
+  await exportarPacoteCifrado(a.casa, pacote, opcoes(a))
+  await assert.rejects(importarPacoteCifrado(a.casa, pacote, opcoes(a, {
+    substituir: true,
+    aoPasso: (passo) => {
+      if (passo === 'vetos-lidos') vetarNoBanco(a, r.id)
+      if (passo === 'banco-guardado') throw new Error('pane simulada depois da troca')
+    }
+  })), /pane simulada/)
+  assert.deepEqual(await situacaoDosRecibos(a.casa), { [r.id]: 'vetoed' }, 'o banco anterior voltou com o veto do meio')
+  assert.deepEqual(sobrasDaImportacao(a), [], 'devolução inteira: sem backup nem temporário')
+  await importarPacoteCifrado(a.casa, pacote, opcoes(a, { substituir: true }))
+  assert.deepEqual(await situacaoDosRecibos(a.casa), { [r.id]: 'vetoed' }, 'a retomada une o veto da casa ao pacote')
+}))
+
+test('EN4.6: devolução que não repõe tudo diz isso (devolucao-incompleta) e guarda o banco anterior inteiro no backup', () => comDuasCasas(async ({ pasta, a }) => {
+  semear(a)
+  const r = await registrarRecibo(a.casa, recibo('guardado'))
+  await vetarRecibo(a.casa, r.id)
+  const pacote = join(pasta, 'pacote.omnicasa')
+  await exportarPacoteCifrado(a.casa, pacote, opcoes(a))
+  let erro = null
+  await importarPacoteCifrado(a.casa, pacote, opcoes(a, {
+    substituir: true,
+    // Uma pasta no lugar do omni.db: a cópia não entra e o banco antigo não consegue voltar para lá.
+    aoPasso: (passo) => { if (passo === 'banco-guardado') mkdirSync(join(a.casa, 'casa', 'omni.db')) }
+  })).catch((e) => { erro = e })
+  assert.equal(erro?.code, 'devolucao-incompleta', String(erro?.stack ?? erro))
+  assert.ok(erro.naoVoltou.some((linha) => linha.startsWith('omni.db:')), JSON.stringify(erro.naoVoltou))
+  const guardado = join(erro.backup, 'omni.db')
+  assert.ok(existsSync(guardado), 'o banco anterior ficou no backup')
+  const { DatabaseSync } = carregarSqlite()
+  const db = new DatabaseSync(guardado, { readOnly: true })
+  try {
+    const store = JSON.parse(recomporEstado(db, RECIBOS_REL))
+    assert.equal(store.receipts.find((item) => item.id === r.id)?.status, 'vetoed', 'o veto está no backup')
+  } finally {
+    db.close()
+  }
+  assert.ok(existsSync(join(a.casa, 'casa', 'nucleo.db')), 'o que pôde voltar voltou')
 }))
