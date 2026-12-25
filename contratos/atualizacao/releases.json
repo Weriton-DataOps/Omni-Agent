@@ -637,6 +637,13 @@
       "changes": [
         "Cerca da raiz antiga no store de melhorias (v1 para v2): raízes até a 0.44.1 deixam de ler e escrever esse estado."
       ]
+    },
+    {
+      "version": "0.44.3",
+      "changes": [
+        "Inicio de delegacao so com correlacao positiva do destino: subagente sem o vinculo do briefing no proprio prompt nao inicia o trabalho, nao recebe acoes nem relato, e o teto de geracoes nao e zerado por inicio falso.",
+        "Codigos estaveis nas travas dos stores de falhas, melhorias e ciclo e na recusa de segundo executor."
+      ]
     }
   ]
 }
