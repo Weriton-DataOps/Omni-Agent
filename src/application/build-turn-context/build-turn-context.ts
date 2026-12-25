@@ -426,9 +426,12 @@ function projectedMemory(entry: RankedMemory): ProjectedItem {
   }
 }
 
-function diagnostic(entry: RankedMemory): Readonly<Record<string, unknown>> {
+// EN5.1: a versão é o hash curto do texto que a projeção levou (como memoria_meta.texto_sha256 no banco):
+// o registro por turno identifica o que entrou sem guardar o conteúdo e sem reler a memória.
+function diagnostic(entry: RankedMemory, shortHash: (value: string) => string): Readonly<Record<string, unknown>> {
   return {
     id: entry.memory.id,
+    version: `t-${shortHash(entry.memory.text)}`,
     score: entry.score,
     intentMatch: entry.intentMatch,
     components: entry.components
@@ -499,7 +502,8 @@ export function createBuildTurnContext(sources: TurnContextSources) {
     const rules = deduplicateInstructions([
       ...activeLearnedRules,
       ...relevantProcedures.map((item) => ({ id: `learned-procedure:${item.id}`, text: item.summary ?? item.text })),
-      { id: 'persona', text: 'Escreva com a voz demonstrada na amostra deste turno: comece pelo achado, use imagem concreta e mantenha a franqueza; uma resposta que serviria para qualquer assistente genérico está errada.' },
+      // EN5.1: a regra de voz saiu da RULES (critério 4 do 01: uma regra, uma vez). Ela mora em VOICE_RULES
+      // (core/personality) e entra uma vez por turno no fechamento crítico do compositor do hook.
       // EN2.2: a fronteira entre evidência e concessão saiu da RULES e virou bloco obrigatório do hook,
       // fora da cota das obrigatórias: EVIDENCE_BOUNDARY_RULE em build-hook-context.ts.
       { id: 'relevance', text: 'Concentre nomes, assuntos e componentes no que ajuda o pedido atual.' },
@@ -549,6 +553,7 @@ export function createBuildTurnContext(sources: TurnContextSources) {
     }
     // Count only the memories actually delivered, not the larger hypothetical
     // deep ranking. Otherwise frequency becomes a self-reinforcing false signal.
+    const withVersion = (entry: RankedMemory) => diagnostic(entry, sources.shortHash)
     await sources.recordMemoryUsage(home, applied[routing.selected].map((entry) => entry.memory.id))
     await sources.recordShortcutUsage(home, relevantShortcuts.map((item) => item.id))
     return {
@@ -576,10 +581,10 @@ export function createBuildTurnContext(sources: TurnContextSources) {
         considered: retrieval.considered,
         eligible: retrieval.eligible,
         excluded: retrieval.excluded,
-        applied: { fast: applied.fast.map(diagnostic), deep: applied.deep.map(diagnostic) },
+        applied: { fast: applied.fast.map(withVersion), deep: applied.deep.map(withVersion) },
         selected: {
-          fast: selectedFast.map(diagnostic),
-          deep: selectedDeep.map(diagnostic)
+          fast: selectedFast.map(withVersion),
+          deep: selectedDeep.map(withVersion)
         }
       },
       projections

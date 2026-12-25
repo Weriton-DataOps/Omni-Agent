@@ -105,6 +105,7 @@ export const OPERACOES = congelar([
   op('contexto.auditoria-sistema', 'segura', 'hook', HOOK_CONTEXTO, PROMPT, 'consumirContextoAuditoriaSistema(', 'consome o aviso da auditoria de sistema'),
   op('contexto.tarefas-externas', 'segura', 'hook', HOOK_CONTEXTO, PROMPT, 'contextoFluxosOvercore(', 'le fluxos de tarefas externas'),
   op('contexto.observador-ferramenta', 'segura', 'hook', HOOK_CONTEXTO, FERRAMENTA, 'observarFerramenta(', 'observa a ferramenta usada'),
+  op('contexto.observador-recusa', 'segura', 'hook', HOOK_CONTEXTO, ['PermissionDenied'], 'observarRecusaDePermissao(', 'anota a recusa de permissao na fila, sem nova tentativa'),
   op('contexto.auditoria-acao', 'segura', 'hook', HOOK_CONTEXTO, FERRAMENTA, 'registrarAcaoAuditoria(', 'registra a acao na auditoria (acrescimo)'),
   op('contexto.auditoria-acao-delegada', 'segura', 'hook', HOOK_CONTEXTO, FERRAMENTA, 'registrarAcaoSubagenteClaude(', 'registra a acao do subagente (acrescimo)'),
   op('contexto.delegacao-inicio', 'exige-reinicio', 'hook', HOOK_CONTEXTO, ['SubagentStart'], 'adaptarInicioSubagenteClaude(', 'abre a delegacao do subagente'),

@@ -2,15 +2,5 @@
   "schemaVersion": 1,
   "contract": "omni-fundacao-g0-todos-v1",
   "descricao": "Portao G0 -> G1 (r34 EX): cada teste todo dos contratos da fundacao falha hoje pela assercao, com a mensagem exata abaixo. A EN indicada e a que o torna verde; quando ela entrar, o todo sai do teste e a linha sai daqui no mesmo commit.",
-  "todos": [
-    {
-      "arquivo": "testes/fundacao-registro-turno.test.mjs",
-      "teste": "o compositor entrega o registro do turno com o hash do contexto composto",
-      "contrato": "EN0.7",
-      "en": "EN5.1",
-      "ac": "AC29",
-      "erro": "AssertionError",
-      "mensagem": "EN5.1/AC29: o compositor (buildHookTurnContext) não entrega registro por turno; sem hash do contexto composto o turno reprova no validador"
-    }
-  ]
+  "todos": []
 }

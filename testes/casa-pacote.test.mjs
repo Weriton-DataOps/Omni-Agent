@@ -249,6 +249,30 @@ test('banco aberto na casa vira casa-ocupada e nada muda', { skip: process.platf
     assert.deepEqual(readdirSync(join(d.casa, 'casa')).filter((n) => n.startsWith('antes-de-importar')), [])
   } finally { aberto.close() }
 }))
+
+// EN4.6 · Gate da PR #52: a prova de quiescência só vale em WAL. Banco antigo em outro modo de diário não tem
+// prova de que ninguém o segura: a importação recusa (nunca conta como uso aprovado) e devolve tudo.
+test('importação sobre banco fora de WAL recusa quiescencia-nao-provada e devolve o banco anterior', () => comCasa((c) => {
+  const saida = pacotePronto(c)
+  const d = destinoDe(c.pasta)
+  const arquivo = join(d.casa, 'casa', 'omni.db')
+  comBancoDaCasa(d.casa, 'omni', (db) => registrarDespacho(db, { agente: 'oraculo', execucao: 'velho' }, { maquina: 'destino' }), d.env)
+  mexer(arquivo, 'PRAGMA journal_mode = DELETE')
+  const bytes = readFileSync(arquivo)
+  assert.deepEqual([bytes[18], bytes[19]], [1, 1], 'o banco da casa ficou fora de WAL')
+  let erro = null
+  try {
+    importarCasa(d.casa, saida, { env: d.env, substituir: true })
+  } catch (e) {
+    erro = e
+  }
+  assert.equal(erro?.code, 'quiescencia-nao-provada', `fora de WAL a importação não pode aprovar: ${erro?.code ?? 'importou'}`)
+  assert.match(erro.message, /WAL/)
+  assert.equal(sha256(readFileSync(arquivo)), sha256(bytes), 'o banco anterior voltou ao lugar, byte a byte')
+  assert.deepEqual(readdirSync(join(d.casa, 'casa')).filter((n) => n.startsWith('antes-de-importar')), [], 'devolução completa: sem backup sobrando')
+  const ids = new DatabaseSync(arquivo, { readOnly: true })
+  try { assert.deepEqual(ids.prepare('SELECT id FROM despachos ORDER BY id').all().map((l) => l.id), ['oraculo/velho']) } finally { ids.close() }
+}))
 test('pacote corrompido não entra na casa', () => comCasa((c) => {
   const saida = pacotePronto(c)
   mexer(join(saida, 'omni.db'), 'PRAGMA user_version = 7')

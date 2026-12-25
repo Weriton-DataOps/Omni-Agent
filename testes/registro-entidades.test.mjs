@@ -386,7 +386,8 @@ test('registro persistido: lição separada do artefato, colisão barra o artefa
     assert.equal(colidida.entity.status, 'ambiguous-pending')
     assert.equal(colidida.entity.artifact, null)
 
-    const futuro = `${JSON.stringify({ schemaVersion: 2, entities: [] })}\n`
+    // EN5.10: a v2 é a atual (decisão do dono e fila); a futura passa a ser a v3.
+    const futuro = `${JSON.stringify({ schemaVersion: 3, entities: [] })}\n`
     await writeFile(caminho, futuro, 'utf8')
     await assert.rejects(lerRegistroEntidades(casa), /mais novo que este plugin/)
     await assert.rejects(registrarEntidadeDaCandidata(casa, A), /mais novo que este plugin/)

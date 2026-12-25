@@ -66,9 +66,11 @@ test('manifesto válido passa; manifesto fora do contrato reprova com a mensagem
   assert.deepEqual(validarAtual({ ...ATUAL_0420, manifesto: { ...MANIFESTO_0420, modelo: 7 } }).erros, ['atual.manifesto.modelo: precisa ser texto ou null'])
 })
 
-test('o manifesto 0.42.0 da fixture usa os bancos que o código desta raiz declara', () => {
+// EN5.1 subiu o omni.db para a v6 (registro por turno do compositor): a 0.42.0 real segue com omni 5 e o
+// código desta raiz declara a 0.42.0 mais essa migração, que só sobe pela porta (EN4.4).
+test('o código desta raiz declara os bancos da 0.42.0 mais a v6 do omni.db (EN5.1)', () => {
   const doCodigo = Object.fromEntries(Object.entries(BANCOS).map(([nome, d]) => [nome, Math.max(0, ...d.migracoes.map((m) => m.versao))]))
-  assert.deepEqual(doCodigo, BANCOS_0420)
+  assert.deepEqual(doCodigo, { ...BANCOS_0420, omni: 6 })
 })
 
 test('raiz 0.38.5 com atual.json em 0.42.0 classifica release, eval e migração como incompatíveis', () => {

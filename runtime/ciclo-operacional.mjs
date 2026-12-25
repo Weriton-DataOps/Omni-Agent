@@ -10,6 +10,7 @@ import {
   resolverVerificacaoDelegacaoAuditoria,
   resolverVerificacaoTrabalhoDelegadoAuditoria
 } from './auditoria-autocorrecao.mjs'
+import { decisaoDoDonoDaCandidata } from './registro-entidades.mjs'
 
 export const OPERATIONAL_CYCLE_SCHEMA_VERSION = 1
 const CONTRACT_PATH = new URL('../contratos/operacao/ciclo.json', import.meta.url)
@@ -1660,6 +1661,17 @@ export async function proporMelhoriaOperacional(casa, input, { at } = {}) {
   const patternId = input?.patternId === undefined || input?.patternId === null ? null : input.patternId
   if (patternId !== null && !/^failure-pattern-[A-Za-z0-9-]{1,80}$/.test(String(patternId))) {
     throw new Error('Padrao de falha de origem da melhoria fora do contrato.')
+  }
+  // EN5.10 (V8): decisão do dono (veto ou rejeição) segura a melhoria pela entidade: ocorrência nova não
+  // reforça e a candidata despejada pelo slice da retenção não renasce. Sem conferir, nada é proposto.
+  let decisaoDoDono
+  try {
+    decisaoDoDono = await decisaoDoDonoDaCandidata(casa, { category, destination, statement, patternId })
+  } catch {
+    return { result: 'owner-decision-unverified', candidate: null }
+  }
+  if (decisaoDoDono) {
+    return { result: 'owner-decision', candidate: null, entityId: decisaoDoDono.entityId, decision: decisaoDoDono }
   }
   const timestamp = agora(at)
   const fingerprint = hash(`${category}:${destination}:${statement.toLowerCase()}`)

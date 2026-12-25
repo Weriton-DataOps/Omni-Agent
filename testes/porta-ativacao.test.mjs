@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto'
 import { cpSync, existsSync, readdirSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
 
 import { FONTE_PEDIDO_DO_DONO, origemDoDono, registrarPedidoDoDono, revogarAutoridade } from '../runtime/autoridade-efeito.mjs'
@@ -189,7 +189,9 @@ test('decidirEstadoDaAtivacao segue o contrato: readback ok aplica, falha sem ef
   assert.equal(decidirEstadoDaAtivacao({ item: 'i', passos: [{ passo: 'ponteiro', efeito: true }, { passo: 'readback', falhou: true }] }), 'ativacao-incerta')
 })
 
-test('instalar N+1 e voltar a N: o readback depois da volta é igual ao de antes e o banco restaurado tem o hash do backup', async (t) => {
+// EN4.6 (gate da PR #52): sem foto da trava o banco volta pela cópia do preparo; mesmo com o readback igual
+// ao antes isso não prova recuperação, e a volta fica degradada com recuperação necessária.
+test('instalar N+1 e voltar a N sem foto da trava: readback igual ao antes e banco com o hash do backup, mas degradado com recuperação necessária', async (t) => {
   const { base, casa, raizN, raizN1, pastaBanco } = await instalacao(t)
   await concederAoDono(casa)
   const plugin = pluginFalso(raizN, VERSAO_N)
@@ -203,7 +205,8 @@ test('instalar N+1 e voltar a N: o readback depois da volta é igual ao de antes
   assert.deepEqual(Object.keys(ativacao.conferencia), ['artefato', 'alvo', 'voltaTestada', 'concessao'])
 
   const volta = await voltarVersao({ base, casa, env: ENV, plugin, autoridade: AUTORIDADE })
-  assert.equal(volta.estado, 'preparado', JSON.stringify(volta))
+  assert.equal(volta.estado, 'degradado', JSON.stringify(volta))
+  assert.deepEqual([volta.voltou, volta.recuperacaoNecessaria], [false, true])
   assert.equal(volta.igualAoAntes, true)
   assert.deepEqual(identidade(volta.readback), identidade(ativacao.antes), 'readback depois da volta = antes da ativação')
   assert.deepEqual(plugin.estado, { versao: VERSAO_N, raiz: raizN }, 'plugin fixado de volta em N')
@@ -217,12 +220,12 @@ test('instalar N+1 e voltar a N: o readback depois da volta é igual ao de antes
   assert.deepEqual(trilha(estado), [
     'preparado>em-execucao:ativacao',
     'em-execucao>aplicado:readback',
-    'aplicado>preparado:desfazer'
+    'aplicado>degradado:volta-falhou'
   ])
   conferirRegistros(estado)
 })
 
-test('pane: ponteiro mudado e plugin não → ativação incerta → volta → readback igual ao antes → preparado', async (t) => {
+test('pane: ponteiro mudado e plugin não → ativação incerta → volta sem foto da trava → readback igual ao antes → degradado com recuperação necessária', async (t) => {
   const { base, casa, raizN, pastaBanco } = await instalacao(t)
   await concederAoDono(casa)
   const plugin = pluginFalso(raizN, VERSAO_N, { mentePara: VERSAO_N1 })
@@ -232,16 +235,18 @@ test('pane: ponteiro mudado e plugin não → ativação incerta → volta → r
   assert.deepEqual(trilha(estado), [
     'preparado>em-execucao:ativacao',
     'em-execucao>ativacao-incerta:falha-parcial',
-    'ativacao-incerta>preparado:volta'
+    'ativacao-incerta>degradado:volta-falhou'
   ])
   const incerta = estado.registros[1]
   assert.ok(incerta.efeitos.includes('ponteiro') && incerta.efeitos.includes('banco'), JSON.stringify(incerta))
-  assert.equal(r.estado, 'preparado')
+  assert.equal(r.estado, 'degradado')
+  assert.deepEqual([r.volta.voltou, r.volta.recuperacaoNecessaria], [false, true])
+  assert.ok(r.volta.preservado && existsSync(join(r.volta.preservado, 'omni.db')), 'o banco de depois fica guardado')
   assert.equal(r.volta.igualAoAntes, true)
   assert.deepEqual(identidade(r.volta.readback), identidade(r.antes))
   assert.equal(lerAtual(base).sha, SHA_N)
   assert.equal(r.volta.banco.backup['omni.db'], hashDoArquivo(join(pastaBanco, 'omni.db')), 'hash do banco restaurado = hash do backup')
-  assert.equal(existsSync(caminhoDaContencao(base)), false, 'volta que confere não deixa contenção')
+  assert.equal(existsSync(caminhoDaContencao(base)), true, 'volta sem foto da trava deixa contenção até o dono decidir')
   conferirRegistros(estado)
   t.diagnostic(`trilha ${trilha(estado).join(' | ')}`)
 })
@@ -333,7 +338,8 @@ test('V19 · nada posterior se perde: o banco de depois da ativação fica guard
   const depois = hashDoArquivo(join(pastaBanco, 'omni.db'))
 
   const volta = await voltarVersao({ base, casa, env: ENV, plugin, autoridade: AUTORIDADE })
-  assert.equal(volta.estado, 'preparado')
+  assert.equal(volta.estado, 'degradado', 'sem foto da trava a volta preserva, mas não restaura (gate da PR #52)')
+  assert.deepEqual([volta.voltou, volta.recuperacaoNecessaria, volta.preservado], [false, true, volta.banco.preservado])
   assert.ok(volta.banco.preservado && existsSync(join(volta.banco.preservado, 'omni.db')), JSON.stringify(volta.banco))
   assert.equal(hashDoArquivo(join(volta.banco.preservado, 'omni.db')), depois, 'o banco de depois fica inteiro, byte a byte')
   const linhas = usarBanco(join(volta.banco.preservado, 'omni.db'), (db) => db.prepare('SELECT v FROM t ORDER BY rowid').all().map((l) => l.v))
@@ -342,6 +348,41 @@ test('V19 · nada posterior se perde: o banco de depois da ativação fica guard
   assert.deepEqual(vivas, ['antes'], 'o banco vivo é o do backup')
   assert.ok(readdirSync(join(base, 'versoes')).includes(SHA_N1), 'a N+1 não é apagada pela volta')
   assert.equal(lerAtual(base).anterior, SHA_N1, 'a N+1 vira a anterior: a poda não a apaga')
+})
+
+// EN4.6 · Gate da PR #52: sem foto da trava, a volta restaura pela cópia do preparo e o commit feito entre o
+// preparo e a volta fica só em depois-da-ativacao-* (V19), sem ser reaplicado. Isso preserva, mas não
+// restaura: nunca "voltou" nem "preparado". Degradado (volta-falhou) com contenção, recuperação necessária
+// e o caminho da cópia de depois no resultado.
+test('EN4.6 · volta sem foto da trava: degradado com recuperação necessária, nunca voltou/preparado, e o commit pós-preparo fica preservado', async (t) => {
+  const { base, casa, raizN, pastaBanco } = await instalacao(t)
+  await concederAoDono(casa)
+  const plugin = pluginFalso(raizN, VERSAO_N)
+  const ativacao = await ativarVersao({ base, casa, env: ENV, sha: SHA_N1, plugin, autoridade: AUTORIDADE, migrar: migrarCriandoTabela })
+  assert.equal(ativacao.estado, 'aplicado', JSON.stringify(ativacao.passos ?? ativacao))
+  assert.equal(existsSync(join(base, 'versoes', '.volta', SHA_N, 'trava.json')), false, 'aplicador sem foto: não há trava.json')
+  usarBanco(join(pastaBanco, 'omni.db'), (db) => db.prepare('INSERT INTO t VALUES (?)').run('pos-preparo'))
+
+  const volta = await voltarVersao({ base, casa, env: ENV, plugin, autoridade: AUTORIDADE })
+  assert.notEqual(volta.estado, 'preparado', `sem foto a volta não é sucesso: ${JSON.stringify({ estado: volta.estado, voltou: volta.voltou })}`)
+  assert.equal(volta.estado, 'degradado')
+  assert.equal(volta.voltou, false)
+  assert.equal(volta.recuperacaoNecessaria, true)
+  assert.ok(volta.preservado && existsSync(join(volta.preservado, 'omni.db')), JSON.stringify(volta.banco))
+  assert.match(basename(volta.preservado), /^depois-da-ativacao-/)
+  assert.equal(volta.banco.preservado, volta.preservado)
+  assert.deepEqual(linhasDe(join(volta.preservado, 'omni.db')), ['antes', 'pos-preparo'], 'o commit pós-preparo continua preservado na cópia de depois')
+  assert.deepEqual(linhasDe(join(pastaBanco, 'omni.db')), ['antes'], 'o banco vivo é a cópia do preparo: o commit não foi reaplicado')
+
+  const estado = await lerEstadoDaAtivacao(base)
+  assert.equal(trilha(estado).at(-1), 'aplicado>degradado:volta-falhou')
+  assert.match(estado.registros.at(-1).motivo, /sem-foto-da-trava/)
+  conferirRegistros(estado)
+  const contencao = JSON.parse(await readFile(caminhoDaContencao(base), 'utf8'))
+  assert.deepEqual([contencao.item, contencao.estado, contencao.decide], [estado.item.id, 'degradado', 'dono'])
+  const outra = await ativarVersao({ base, casa, env: ENV, sha: SHA_N1, plugin, autoridade: AUTORIDADE })
+  assert.deepEqual([outra.recusado, outra.motivo], [true, 'contencao'], 'até o dono decidir, nada mais ativa')
+  t.diagnostic(`estado ${volta.estado}; preservado ${basename(volta.preservado)}; contenção: ${contencao.motivo}`)
 })
 
 // ---------------------------------------------------------------------------------------------------
@@ -397,7 +438,8 @@ test('lacuna 2 · escritor concorrente enquanto a porta prepara a volta: o backu
 
   // Com o escritor solto, a volta restaura o snapshot e o banco de depois fica guardado inteiro (V19).
   const volta = await voltarVersao({ base, casa, env: ENV, plugin: pluginFalso(join(base, 'versoes', SHA_N1), VERSAO_N1), autoridade: AUTORIDADE })
-  assert.equal(volta.estado, 'preparado', JSON.stringify(volta.passos))
+  assert.equal(volta.estado, 'degradado', `sem foto da trava, nunca preparado: ${JSON.stringify(volta.passos)}`)
+  assert.equal(volta.recuperacaoNecessaria, true)
   assert.deepEqual(linhasDe(vivo), ['antes', 'commitada'])
   assert.deepEqual(linhasDe(join(volta.banco.preservado, 'omni.db')), ['antes', 'commitada'])
   assert.equal(volta.banco.restaurado['omni.db'], voltaGuardada.banco['omni.db'], 'banco restaurado = backup')

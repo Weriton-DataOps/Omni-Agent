@@ -166,7 +166,7 @@ test('abrir um banco antigo pela casa não altera esquema nem dados: abre só pa
   assert.equal(hashDoArquivo(arquivo), bytesAntes, 'os bytes do banco antigo saem iguais da abertura')
   assert.deepEqual(retrato(arquivo), antes, 'esquema e migrações registradas iguais')
   assert.equal(lido.documento, 'a', 'o leitor lê o que existe')
-  assert.deepEqual(lido.situacao, { estado: 'migracao-pendente', pendentes: [2, 3, 4, 5] })
+  assert.deepEqual(lido.situacao, { estado: 'migracao-pendente', pendentes: [2, 3, 4, 5, 6] })
   assert.match(lido.gravacao, /readonly/i, 'com migração pendente a conexão não grava')
 })
 
@@ -411,6 +411,7 @@ test('EN4.6: pela porta, o commit entre o preparo e o DDL volta na reversão pel
   assert.equal(r.passos[0].efeito, true, 'o primeiro banco migrou: efeito incerto, volta sozinha')
   assert.equal(r.volta?.voltou, true, JSON.stringify(r.volta?.passos ?? r))
   assert.equal(r.estado, 'preparado')
+  assert.equal(r.volta.recuperacaoNecessaria, false, 'com foto da trava a volta prova a recuperação')
   assert.equal(r.volta.banco.regra, 'foto-da-trava')
   const omni = retrato(arquivo)
   assert.deepEqual(omni.versoes, [1], 'o banco migrado voltou ao esquema de antes')
@@ -425,8 +426,14 @@ test('EN4.6: aplicador que diz fotografar e migra sem foto não deixa a volta ca
   comBanco(join(pastaBanco, 'actions.db'), [A1], () => {}, ENV)
   const semFoto = Object.assign(async ({ fotoEm, ...resto }) => migrarPelaPorta(resto), { fotografaNaTrava: true })
   const r = await ativarVersao({ base, casa, env: ENV, sha: SHA_N1, autoridade: AUTORIDADE, migrar: semFoto })
-  assert.equal(r.volta?.voltou, true, JSON.stringify(r.volta?.passos ?? r))
   assert.deepEqual(retrato(arquivo).versoes, [1], 'sem foto, o banco migrado volta pela volta do preparo')
+  // EN4.6 (gate da PR #52): foto ausente é a mesma contingência; a volta pela cópia do preparo não é
+  // "voltou": degradado, com recuperação necessária e a cópia de depois guardada com o esquema novo.
+  assert.equal(r.volta?.voltou, false, JSON.stringify(r.volta?.passos ?? r))
+  assert.equal(r.estado, 'degradado')
+  assert.equal(r.volta.recuperacaoNecessaria, true)
+  assert.deepEqual(r.volta.banco.semFotoDaTrava, ['omni.db'])
+  assert.deepEqual(retrato(join(r.volta.preservado, 'omni.db')).versoes, [1, 2], 'o banco de depois fica inteiro na cópia preservada')
 })
 
 test('o instalador da casa (executor instalar) migra a casa antiga pelo caminho explícito, com backup antes', async (t) => {
@@ -444,8 +451,8 @@ test('o instalador da casa (executor instalar) migra a casa antiga pelo caminho 
   const codigo = await rodarExecutor(['instalar'], { env, saida: { write: (x) => { saida += x } }, erro: { write: (x) => { erro += x } } })
   assert.equal(codigo, 0, erro)
   const json = JSON.parse(saida)
-  assert.equal(json.bancos.omni.migracao, 5)
-  assert.deepEqual(json.bancos.omni.aplicadas, [2, 3, 4, 5])
+  assert.equal(json.bancos.omni.migracao, 6)
+  assert.deepEqual(json.bancos.omni.aplicadas, [2, 3, 4, 5, 6])
   assert.ok(json.backup, 'o instalador guarda o banco antes de migrar')
   const copia = join(json.backup, 'omni.db')
   assert.deepEqual(retrato(copia).versoes, [1])

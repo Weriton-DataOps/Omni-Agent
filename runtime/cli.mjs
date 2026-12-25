@@ -448,6 +448,10 @@ async function main() {
         lastScan: dailyScan.scans.at(-1) ?? null,
         capturedLiveEvidence: dailyScan.capturedLiveEvidence.length,
         processedEvidence: dailyScan.processedEvidence.length,
+        // EN5.12: cobertura por fonte (fim coberto, atraso, indisponibilidade) e lacunas abertas;
+        // `degraded` diz quando a leitura foi só de leitura (estado mais novo ou migração recusada).
+        coverage: dailyScan.coverage ?? null,
+        degraded: dailyScan.degraded ?? null,
         rawConversationStored: false
       },
       systemAudit: {
@@ -473,7 +477,15 @@ async function main() {
   }
   if (action === 'varreduras') {
     const store = await lerEstadoVarredura(home)
-    return { ok: true, dailyAudit: { scans: store.scans, processedEvidence: store.processedEvidence.length } }
+    return {
+      ok: true,
+      dailyAudit: {
+        scans: store.scans,
+        processedEvidence: store.processedEvidence.length,
+        coverage: store.coverage ?? null,
+        degraded: store.degraded ?? null
+      }
+    }
   }
   if (action === 'personalidade') {
     const persona = await lerPersonalidadeAtiva({ pluginRoot: root })
