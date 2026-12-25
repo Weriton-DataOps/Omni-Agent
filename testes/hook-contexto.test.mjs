@@ -1139,3 +1139,40 @@ test('SubagentStop liga o relato do ciclo à ação e evidência da auditoria', 
     await rm(raiz, { recursive: true, force: true })
   }
 })
+
+test('EN5.10 · V28: PermissionDenied do host vira item da fila e nunca pede nova tentativa', async () => {
+  const { raiz, env } = await ambiente()
+  const session_id = 'sessao-recusa-permissao'
+  try {
+    const entidades = await import('../runtime/registro-entidades.mjs')
+    const { lerFalhas } = await import('../runtime/falhas.mjs')
+    const recusa = (index, sessao = session_id) => tratarHook({
+      hook_event_name: 'PermissionDenied',
+      session_id: sessao,
+      tool_use_id: `recusa-${sessao}-${index}`,
+      tool_name: 'Bash',
+      tool_input: { command: 'git push origin main' },
+      reason: 'negado pelo classificador do modo automatico',
+      cwd: raiz
+    }, env)
+    // Sessão não ativada: o Omni não observa nada dela.
+    assert.deepEqual(await recusa(0, 'sessao-de-outro-projeto'), { suppressOutput: true })
+    assert.equal((await entidades.lerFilaDeDecisoes(env.OMNI_HOME)).length, 0)
+
+    await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id, prompt: '/omni:omni' }, env)
+    for (let index = 1; index <= 3; index += 1) {
+      const saida = await recusa(index)
+      assert.deepEqual(saida, { suppressOutput: true }, `recusa ${index}: saída vazia`)
+      assert.equal(saida?.hookSpecificOutput?.retry, undefined, `recusa ${index}: nunca retry`)
+    }
+    const fila = await entidades.lerFilaDeDecisoes(env.OMNI_HOME)
+    assert.equal(fila.length, 1, 'as três recusas consolidam num item')
+    assert.equal(fila[0].kind, 'permission-denied')
+    assert.equal(fila[0].occurrences, 3)
+    assert.match(fila[0].reason, /classificador/)
+    const falhas = await lerFalhas(env.OMNI_HOME)
+    assert.equal((falhas.patterns ?? []).some((item) => item.status === 'candidate'), false, 'recusa não vira padrão a corrigir')
+  } finally {
+    await rm(raiz, { recursive: true, force: true })
+  }
+})

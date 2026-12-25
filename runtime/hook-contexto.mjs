@@ -36,7 +36,8 @@ import { recibosAtivos, resumoParaRadar } from './recibos-evolucao.mjs'
 import {
   observarFerramenta,
   observarParada,
-  observarPrompt
+  observarPrompt,
+  observarRecusaDePermissao
 } from './observador.mjs'
 import { observarEvento } from './ciclo-operacional.mjs'
 import { registrarCoberturaAoVivo } from './varredura-diaria.mjs'
@@ -404,6 +405,14 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
   }
   if (input.hook_event_name === 'UserPromptSubmit') {
     estadoSessao.falhas.push(...await activationStore.persistActiveSessionScope(input))
+  }
+
+  // EN5.10 (V28): a recusa de permissão do host vira item da fila, com o motivo, e nunca pede nova
+  // tentativa: a saída é vazia, sem hookSpecificOutput.retry. Nada de persona, feedback nem registro.
+  if (input.hook_event_name === 'PermissionDenied') {
+    const falhas = [...estadoSessao.falhas]
+    await tentarComponente('observador-recusa', () => observarRecusaDePermissao(casa, input), falhas)
+    return saidaVazia()
   }
 
   if (input.hook_event_name === 'PostToolUse' || input.hook_event_name === 'PostToolUseFailure') {
