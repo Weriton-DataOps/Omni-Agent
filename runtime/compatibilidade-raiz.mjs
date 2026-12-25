@@ -7,17 +7,23 @@
 //
 // Só vale para hooks desta release em diante: uma sessão presa numa raiz anterior roda o código
 // antigo, que não tem esta consulta (decisão DP1).
+//
+// EN4.1 (r35; AC24, Q17, V21): o mesmo resultado vira o conferente que acompanha a operação até a trava
+// de cada efeito (runtime/conferencia-raiz.mjs), e o aviso sai uma vez por sessão (Q17), separado do
+// bloqueio (V21): o que não roda segue sem rodar em toda chamada; só o texto não se repete.
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { BANCOS } from './casa/esquemas.mjs'
+import { OPERACAO_MIGRACAO, identidadeInstalada, normalizarIdentidade } from './conferencia-raiz.mjs'
 import { SHA_GIT, classificarOperacao, manifestoDaRaiz, validarManifesto } from './fundacao/compatibilidade.mjs'
 
 export const RAIZ_DESTE_CODIGO = dirname(dirname(fileURLToPath(import.meta.url)))
 export const MODULO_DO_MANIFESTO = 'runtime/compatibilidade-raiz.mjs'
-export const OPERACAO_MIGRACAO = 'casa.migrar-banco-ao-abrir'
+export { OPERACAO_MIGRACAO }
 
 function bancosDesteCodigo() {
   return Object.fromEntries(Object.entries(BANCOS).map(([nome, d]) => [nome, Math.max(0, ...d.migracoes.map((m) => m.versao))]))
@@ -73,21 +79,68 @@ export async function lerCompatibilidade(env = process.env, { raizCarregada = RA
     carregado = null
   }
   const base = baseDaInstalacao(env)
-  if (!base) return { carregado, atual: null }
+  if (!base) return { carregado, atual: null, identidade: null }
   let atual = null
+  let identidade = null
   try {
     const lido = JSON.parse((await readFile(join(base, 'versoes', 'atual.json'), 'utf8')).replace(/^\uFEFF/, ''))
     atual = { versao: lido?.versao, sha: lido?.sha }
+    identidade = normalizarIdentidade(lido)
   } catch {
-    return { carregado, atual: null }
+    return { carregado, atual: null, identidade: null }
   }
   const manifesto = await manifestoDaInstalada(base, atual)
   if (manifesto) atual.manifesto = manifesto
-  return { carregado, atual }
+  return { carregado, atual, identidade }
+}
+
+/**
+ * EN4.1 · Conferente da operação: guarda a decisão da conferência inicial e a identidade da instalada
+ * daquele momento. Quem confere dentro da trava é runtime/conferencia-raiz.mjs. Quando o resultado
+ * não veio de lerCompatibilidade (injetado), a identidade é lida agora, da mesma fonte que a trava relê.
+ */
+export function criarConferente(compatibilidade, { env = process.env } = {}) {
+  const raizes = { carregado: compatibilidade?.carregado ?? null, atual: compatibilidade?.atual ?? null }
+  const base = baseDaInstalacao(env)
+  const identidade = compatibilidade && Object.hasOwn(compatibilidade, 'identidade')
+    ? compatibilidade.identidade
+    : identidadeInstalada(base)
+  const decisoes = new Map()
+  return {
+    base,
+    identidade,
+    recusas: [],
+    decidir(operacao) {
+      if (!decisoes.has(operacao)) decisoes.set(operacao, classificarOperacao(operacao, raizes).decisao)
+      return decisoes.get(operacao)
+    },
+    // A instalada mudou depois da conferência inicial: o manifesto lido não vale mais e ela passa a ser
+    // desconhecida (divergência indeterminada), sem novo import no caminho da trava.
+    decidirNaTroca(operacao) {
+      return classificarOperacao(operacao, { carregado: raizes.carregado, atual: null }).decisao
+    }
+  }
 }
 
 function texto(valor) {
   return typeof valor === 'string' && valor ? valor : 'desconhecida'
+}
+
+// O texto do aviso. `q17`: a divergência ainda não foi avisada nesta sessão. `recusadas`: o que não
+// rodou e ainda não foi contado nesta sessão (V21). Sem nada novo, não há aviso.
+function montarAviso({ carregada, instalada, divergencia, q17, recusadas }) {
+  if (!q17 && recusadas.length === 0) return null
+  return [
+    q17
+      ? `Omni: este hook roda a raiz ${carregada} e a instalada é ${instalada} (divergência: ${divergencia}).`
+      : `Omni: a raiz ${carregada} deste hook segue divergente da instalada (${instalada}).`,
+    recusadas.length > 0
+      ? `Não executei: ${recusadas.join(', ')}.`
+      : 'Só rodaram operações compatíveis.',
+    recusadas.length > 0
+      ? 'Elas ficam para uma sessão aberta na raiz instalada; nada foi reiniciado.'
+      : 'Nada foi reiniciado.'
+  ].join(' ')
 }
 
 /**
@@ -103,22 +156,12 @@ export function consultarManifesto(compatibilidade, operacoes) {
   if (!primeira.avisar) return { pode, decisoes, recusadas, saida: {} }
   const carregada = texto(raizes.carregado?.raiz?.versao)
   const instalada = texto(raizes.atual?.versao)
-  const pedeReinicio = recusadas.some((id) => decisoes[id].decisao === 'recusar-e-pedir-reinicio')
-  const aviso = [
-    `Omni: este hook roda a raiz ${carregada} e a instalada é ${instalada} (divergência: ${primeira.divergencia}).`,
-    recusadas.length > 0
-      ? `Não executei: ${recusadas.join(', ')}.`
-      : 'Só rodaram operações compatíveis.',
-    pedeReinicio || recusadas.length > 0
-      ? 'Elas ficam para uma sessão aberta na raiz instalada; nada foi reiniciado.'
-      : 'Nada foi reiniciado.'
-  ].join(' ')
   return {
     pode,
     decisoes,
     recusadas,
     saida: {
-      systemMessage: aviso,
+      systemMessage: montarAviso({ carregada, instalada, divergencia: primeira.divergencia, q17: true, recusadas }),
       compatibilidade: {
         divergencia: primeira.divergencia,
         motivos: primeira.motivos.filter((m) => m !== 'operacao-sem-classe'),
@@ -129,4 +172,58 @@ export function consultarManifesto(compatibilidade, operacoes) {
       }
     }
   }
+}
+
+export const PASTA_AVISOS_DA_SESSAO = join('runtime', 'compatibilidade-avisos')
+
+// Marca, uma vez por sessão, o que já foi dito. Cada marca é um arquivo criado em modo exclusivo: dois
+// hooks da mesma sessão em paralelo (SessionStart roda o de release e o de varredura) não avisam em
+// dobro. Só a chave da sessão (hash) vai para o disco. Falha ao marcar não cala o aviso: avisa de novo.
+function marcadorDaSessao(casa, sessionId) {
+  if (typeof casa !== 'string' || !casa || typeof sessionId !== 'string' || !sessionId) return null
+  const pasta = join(casa, PASTA_AVISOS_DA_SESSAO, createHash('sha256').update(sessionId, 'utf8').digest('hex'))
+  return async (nome) => {
+    try {
+      await mkdir(pasta, { recursive: true })
+      await writeFile(join(pasta, `${nome}.json`), `${JSON.stringify({ schemaVersion: 1, marcadoEm: new Date().toISOString() })}\n`, { encoding: 'utf8', flag: 'wx' })
+      return true
+    } catch (erro) {
+      return erro?.code !== 'EEXIST'
+    }
+  }
+}
+
+/**
+ * EN4.1 · Saída do hook com a política do manifesto: Q17 (a divergência) avisa uma vez por sessão; V21
+ * (o que não rodou) é contado uma vez por operação na sessão, mas o bloco `compatibilidade` sai em toda
+ * chamada, e a recusa em si nunca depende do aviso. Recusas dentro da trava (a instalada mudou no meio
+ * da operação) sempre avisam. Sem sessão, avisa como no EN1.7. Raiz certa e nada recusado: saída vazia.
+ */
+export async function saidaDaCompatibilidade(manifesto, conferente, { casa, sessionId } = {}) {
+  const naTrava = conferente?.recusas ?? []
+  const inicial = manifesto?.saida?.compatibilidade ?? null
+  if (!inicial && naTrava.length === 0) return {}
+  const compatibilidade = inicial ? { ...inicial } : {}
+  const linhas = []
+  if (inicial) {
+    const marcar = marcadorDaSessao(casa, sessionId)
+    const q17 = marcar ? await marcar('q17') : true
+    const novas = []
+    for (const { operacao } of inicial.recusadas) if (!marcar || await marcar(`v21.${operacao}`)) novas.push(operacao)
+    compatibilidade.aviso = { q17: !marcar ? 'sem-sessao' : q17 ? 'emitido' : 'ja-emitido-na-sessao', v21: novas }
+    const aviso = montarAviso({ ...inicial, q17, recusadas: novas })
+    if (aviso) linhas.push(aviso)
+  }
+  if (naTrava.length > 0) {
+    compatibilidade.recusadasNaTrava = naTrava.map((r) => ({ ...r }))
+    const operacoes = (motivo) => [...new Set(naTrava.filter((r) => r.motivo === motivo).map((r) => r.operacao))]
+    const trocadas = operacoes('raiz-trocada')
+    const divergentes = operacoes('raiz-divergente')
+    const partes = ['Omni:']
+    if (trocadas.length > 0) partes.push(`a raiz instalada mudou durante a operação; não executei: ${trocadas.join(', ')} (conferido dentro da trava).`)
+    if (divergentes.length > 0) partes.push(`com a raiz divergente, a trava também recusou: ${divergentes.join(', ')}.`)
+    partes.push('Elas ficam para uma sessão aberta na raiz instalada; nada foi reiniciado.')
+    linhas.push(partes.join(' '))
+  }
+  return linhas.length > 0 ? { systemMessage: linhas.join(' '), compatibilidade } : { compatibilidade }
 }
