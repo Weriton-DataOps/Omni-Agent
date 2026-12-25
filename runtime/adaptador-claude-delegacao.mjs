@@ -8,7 +8,8 @@ import {
   devolverBriefingNaoEntregueFalha,
   lerAutomacaoFalhas,
   localizarDespachoAtivoAutomacaoFalha,
-  prepararDespachoAutomaticoFalha
+  prepararDespachoAutomaticoFalha,
+  registrarRelatoAutomacaoFalha
 } from './automacao-falhas.mjs'
 import {
   adiarDespachoAutomaticoMelhoria,
@@ -595,7 +596,9 @@ export async function adaptarFimSubagenteClaude(casa, input, { at } = {}) {
   if (!delegation || delegation.sessionFingerprint !== hash(input?.session_id ?? 'session-unknown')) {
     throw new Error('Relato Claude nao corresponde a delegacao da sessao atual.')
   }
-  if (TERMINAL_DELEGATION_STATES.has(delegation.state)) {
+  // blocked: o lease venceu sem relato e a delegação espera a leitura de volta; o relato tardio
+  // vira anotação, como o de delegação terminal (EN3.1, X9).
+  if (TERMINAL_DELEGATION_STATES.has(delegation.state) || delegation.state === 'blocked') {
     return { result: 'ignored-stale', delegation, audit: null, automation: null }
   }
 
@@ -622,10 +625,13 @@ export async function adaptarFimSubagenteClaude(casa, input, { at } = {}) {
     },
     at
   })
-  const automation = await registrarRelatoAutomacaoMelhoria(casa, {
+  const improvement = await registrarRelatoAutomacaoMelhoria(casa, {
     delegationId,
     lastAssistantMessage: input?.last_assistant_message
   }, { at })
+  const automation = improvement.result !== 'ignored'
+    ? improvement
+    : await registrarRelatoAutomacaoFalha(casa, { delegationId }, { at })
   await observarEvento(casa, {
     eventType: 'delegation-report',
     sessionId: input?.session_id,

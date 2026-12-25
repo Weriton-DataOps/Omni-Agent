@@ -5,7 +5,8 @@ import { isAbsolute, join } from 'node:path'
 import { pareceConterSegredo } from './memoria.mjs'
 import {
   resolverImplementacaoDelegadaAuditoria,
-  resolverVerificacaoDelegacaoAuditoria
+  resolverVerificacaoDelegacaoAuditoria,
+  resolverVerificacaoTrabalhoDelegadoAuditoria
 } from './auditoria-autocorrecao.mjs'
 
 export const OPERATIONAL_CYCLE_SCHEMA_VERSION = 1
@@ -1171,54 +1172,6 @@ function delegacaoPreparada(input, prompt, target, timestamp, policy) {
   }
 }
 
-function delegacaoNaoRastreada(input, agentFingerprint, evidence, timestamp) {
-  const target = textoSeguro(input?.agentType, 240) ?? 'agent'
-  const id = `delegation-${randomUUID()}`
-  const authorityEnvelope = envelopeLegado({ id, target })
-  authorityEnvelope.source = 'untracked-delegation'
-  authorityEnvelope.fingerprint = fingerprintEnvelope(authorityEnvelope)
-  const evidenceFingerprint = hash(evidence)
-  return {
-    lifecycleVersion: 2,
-    id,
-    sessionFingerprint: hash(input?.sessionId || 'session-unknown'),
-    agentFingerprint,
-    target,
-    promptSummary: null,
-    promptFingerprint: null,
-    state: 'failed',
-    visiblePromptConfirmed: false,
-    visibilityEvidenceFingerprint: null,
-    executionEvidenceFingerprint: evidenceFingerprint,
-    reportEvidenceFingerprint: null,
-    verificationEvidenceFingerprint: null,
-    evidenceFingerprint: null,
-    reasonFingerprint: hash('executor-observed-without-prepared-visible-delegation'),
-    checkpointFingerprint: null,
-    rollbackFingerprint: null,
-    correlationFingerprint: null,
-    reportAuditActionId: null,
-    reportAuditEvidenceId: null,
-    verificationAuditActionId: null,
-    verificationAuditEvidenceId: null,
-    authorityEnvelope,
-    authorityFingerprint: authorityEnvelope.fingerprint,
-    resultSummary: null,
-    verificationSummary: null,
-    finalOutcome: 'failed',
-    legacyUnverified: false,
-    transitionHistory: [{
-      from: null,
-      to: 'failed',
-      evidenceFingerprint,
-      kind: 'untracked-executor-observed',
-      recordedAt: timestamp
-    }],
-    createdAt: timestamp,
-    updatedAt: timestamp
-  }
-}
-
 function fingerprintAutoridadePermanente(policy) {
   return hash(JSON.stringify(policy.authority.standingSelfCorrection))
 }
@@ -1513,65 +1466,42 @@ export async function verificarEFecharDelegacaoImplementacao(casa, id, {
   })
 }
 
-export async function observarDelegacao(casa, input, { at } = {}) {
-  const observedState = input?.state === 'completed' ? 'reported' : input?.state
+// Retorno delegado de falhas (EN3.1, r34 X1 e Q22): relatada -> verificada -> encerrada na mesma
+// escrita, quando a leitura do Omni acha no livro auditado da sessao o relato correlacionado do
+// executor e uma verificacao real (readback do estado) gravada durante esta delegacao. A conclusao
+// pedida pelo executor e degrau 1 e nao chega aqui sozinha. Sem relato: awaiting-report; prova que
+// nao confere: unverified. Nos dois casos nada muda; o consumidor decide o que fica registrado.
+export async function verificarEFecharDelegacaoFalha(casa, id, {
+  verificationActionId,
+  verificationEvidenceId,
+  notBefore
+} = {}, { at } = {}) {
   const timestamp = agora(at)
-  return alterar(casa, (store, policy) => {
-    const agentId = textoIntegralSeguro(input?.agentId, 'Identificador do executor', 500)
-    if (!agentId) return { result: 'ignored', delegation: null }
-    const agentFingerprint = hash(agentId)
-    const sessionFingerprint = hash(input?.sessionId || 'session-unknown')
-    let item = store.delegations.find((candidate) => candidate.agentFingerprint === agentFingerprint)
-
-    if (!item && observedState === 'running') {
-      const candidates = store.delegations.filter((candidate) =>
-        candidate.sessionFingerprint === sessionFingerprint &&
-        candidate.state === 'visible' &&
-        candidate.agentFingerprint === null
-      )
-      if (candidates.length === 1) {
-        item = candidates[0]
-        item.agentFingerprint = agentFingerprint
-      } else {
-        item = delegacaoNaoRastreada(input, agentFingerprint, `agent-start:${agentId}`, timestamp)
-        store.delegations = [...store.delegations, item].slice(-policy.delegationRetention)
-        return { result: 'failed', delegation: item }
-      }
+  return alterar(casa, async (store, policy) => {
+    const item = store.delegations.find((candidate) => candidate.id === id)
+    if (!item) return { result: 'not-found', delegation: null }
+    if (item.state === 'closed' && item.finalOutcome === 'verified') {
+      return { result: 'duplicate', delegation: item }
     }
-
-    if (!item) {
-      item = delegacaoNaoRastreada(input, agentFingerprint, `agent-stop:${agentId}`, timestamp)
-      store.delegations = [...store.delegations, item].slice(-policy.delegationRetention)
+    if (item.state !== 'reported') return { result: 'awaiting-report', delegation: item }
+    if (item.reportAuditActionId === null || item.reportAuditEvidenceId === null) {
+      return { result: 'unverified', delegation: item }
     }
-
-    if (observedState === 'running') {
-      return aplicarTransicao(item, 'running', {
-        ...input,
-        evidence: input?.evidence ?? `agent-start:${agentId}`
-      }, policy, timestamp)
-    }
-
-    if (observedState === 'reported') {
-      const evidence = textoIntegralSeguro(input?.evidence, 'Evidencia do relato', 2000)
-      if (item.state !== 'running') {
-        if (evidence) item.reportEvidenceFingerprint = hash(evidence)
-        item.resultSummary = textoSeguro(input?.summary, 500)
-        item.updatedAt = timestamp
-        return { result: item.state, delegation: item }
-      }
-      if (!evidence) {
-        return aplicarTransicao(item, 'failed', {
-          reason: 'SubagentStop sem evidencia verificavel do relato.',
-          evidence: `agent-stop:${agentId}`
-        }, policy, timestamp)
-      }
-      return aplicarTransicao(item, 'reported', {
-        ...input,
-        evidence
-      }, policy, timestamp)
-    }
-
-    return aplicarTransicao(item, observedState, input, policy, timestamp)
+    const proof = await resolverVerificacaoTrabalhoDelegadoAuditoria(casa, {
+      sessionFingerprint: item.sessionFingerprint,
+      reportActionId: item.reportAuditActionId,
+      reportEvidenceId: item.reportAuditEvidenceId,
+      verificationActionId,
+      verificationEvidenceId,
+      notBefore
+    })
+    if (proof.result !== 'verified') return { result: 'unverified', delegation: item }
+    aplicarTransicao(item, 'verified', {
+      auditProof: proof,
+      summary: 'Retorno delegado confirmado pela leitura do Omni da verificacao auditada desta geracao.'
+    }, policy, timestamp)
+    aplicarTransicao(item, 'closed', {}, policy, timestamp)
+    return { result: 'closed', delegation: item }
   })
 }
 

@@ -28,10 +28,10 @@ import {
   registrarAcaoAuditoria
 } from '../runtime/auditoria-autocorrecao.mjs'
 import {
+  atualizarDelegacao,
   fingerprintSemanticoMelhoria,
   lerCicloOperacional,
   marcarMelhoriaOperacional,
-  observarDelegacao,
   prepararDelegacao,
   proporMelhoriaOperacional
 } from '../runtime/ciclo-operacional.mjs'
@@ -480,11 +480,15 @@ test('detecta lacunas a partir dos stores e do payload reais, sem flags sintéti
       session_id: session,
       last_assistant_message: `Corrigi ${marker}.`
     })
-    await observarDelegacao(casa, {
-      state: 'running',
-      agentId: 'executor-nao-preparado',
-      sessionId: session,
-      agentType: 'general-purpose'
+    // Delegação terminal sem sucesso pela API viva (observarDelegacao saiu no EN3.1, F12).
+    const semSucesso = await prepararDelegacao(casa, {
+      prompt: 'Execute a etapa que termina sem sucesso.',
+      target: 'executor-terminal-sem-sucesso',
+      sessionId: session
+    })
+    await atualizarDelegacao(casa, semSucesso.delegation.id, 'failed', {
+      reason: 'Executor terminou sem sucesso com evidencia do destino.',
+      evidence: 'falha-sintetica-do-destino'
     })
     await prepararDelegacao(casa, {
       prompt: 'Execute a pendência ativa e produza readback independente.',
