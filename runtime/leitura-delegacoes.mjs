@@ -70,6 +70,17 @@ export function projetarDelegacao(delegacao) {
   return resultado(legado, 'estado-gravado')
 }
 
+// Cancelamento sem leitura de volta (X11, revisão do #43): o pedido ainda sem término do host, ou o
+// término confirmado com o efeito incerto. O executor pode seguir de pé e o efeito pode ter
+// acontecido; até a leitura de volta (EN5.6) fechar em "cancelada", a vaga de execução segue
+// ocupada e nenhum consumidor repete o efeito por cima. Função pura sobre o store lido.
+const SEM_LEITURA_DE_VOLTA = new Set(['cancelamento-pedido', 'cancelamento-incerto'])
+
+export function cancelamentosSemLeituraDeVolta(store) {
+  const delegacoes = Array.isArray(store?.delegations) ? store.delegations : []
+  return Object.freeze(delegacoes.map(projetarDelegacao).filter((item) => SEM_LEITURA_DE_VOLTA.has(item.projetado)))
+}
+
 const contar = (lista, chave) => Object.freeze(lista.reduce((acc, item) => {
   const valor = String(item[chave])
   acc[valor] = (acc[valor] ?? 0) + 1

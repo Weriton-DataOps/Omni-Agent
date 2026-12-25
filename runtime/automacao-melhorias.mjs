@@ -21,6 +21,7 @@ import { lerChaveIsolamento } from './ramo-isolado.mjs'
 import { marcarArtefatoAusente, registrarLicoesDasEntidades } from './registro-entidades.mjs'
 import { verificarIntegridadeRelease } from './integridade-release.mjs'
 import { criarSolicitacaoDelegacao } from './porta-delegacao.mjs'
+import { cancelamentosSemLeituraDeVolta } from './leitura-delegacoes.mjs'
 import { aprenderMelhoria } from './aprendizado-resultados.mjs'
 import {
   capturarBaselineReleaseOperacional,
@@ -707,6 +708,17 @@ export async function prepararDespachoAutomaticoMelhoria(casa, {
   if (!job) return { result: 'idle', job: null }
   if (job.state !== 'queued') return { result: 'pipeline-busy', job: null }
   const cycle = await lerCicloOperacional(casa)
+  // X11 (revisão do #43): cancelamento sem leitura de volta ainda ocupa a vaga de execução, como no
+  // despacho de falhas. Antes do baseline, que já grava no store do job.
+  const semLeituraDeVolta = cancelamentosSemLeituraDeVolta(cycle)
+  if (semLeituraDeVolta.length > 0) {
+    return {
+      result: 'pipeline-busy',
+      reason: 'cancellation-without-readback',
+      blockingDelegations: semLeituraDeVolta.map((item) => item.id),
+      job: null
+    }
+  }
   const candidate = cycle.improvementCandidates.find((item) =>
     item.id === job.candidateId && item.status === 'implementation-required'
   )

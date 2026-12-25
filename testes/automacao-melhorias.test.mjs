@@ -33,6 +33,7 @@ import {
   atualizarDelegacao,
   lerCicloOperacional,
   marcarMelhoriaOperacional,
+  pedirCancelamentoDelegacao,
   prepararDelegacao,
   proporMelhoriaOperacional,
   reconciliarDelegacoesOperacionais
@@ -1013,5 +1014,35 @@ test('job que so espera despacho nao segura a delegacao alem do lease de orfa', 
     assert.equal(ciclo.delegations.find((item) => item.id === preparada.delegation.id).state, 'cancelled')
   } finally {
     await rm(casa, { recursive: true, force: true })
+  }
+})
+
+// X11 até a EN5.6 (revisão do #43): um executor de pé com o cancelamento pedido e sem término do host
+// ainda ocupa a vaga de execução. A melhoria pronta espera: não captura baseline nem abre delegação.
+test('X11 até a EN5.6: com cancelamento sem leitura de volta, a melhoria pronta não despacha por cima nem captura baseline', async () => {
+  const { casa, repo } = await fixture()
+  try {
+    await sincronizarAutomacaoMelhorias(casa, { at: '2026-08-29T10:02:00.000Z' })
+    assert.equal((await lerAutomacaoMelhorias(casa)).jobs[0].state, 'queued')
+    const antigo = await prepararDelegacao(casa, {
+      target: 'executor-validacao-falha',
+      prompt: 'Valide o padrao de falha.',
+      sessionId: 'sessao-do-executor-antigo'
+    }, { at: '2026-08-29T10:02:10.000Z' })
+    await atualizarDelegacao(casa, antigo.delegation.id, 'visible', { evidence: 'visivel-executor-antigo' }, { at: '2026-08-29T10:02:11.000Z' })
+    await atualizarDelegacao(casa, antigo.delegation.id, 'running', { evidence: 'inicio-executor-antigo' }, { at: '2026-08-29T10:02:12.000Z' })
+    const pedido = await pedirCancelamentoDelegacao(casa, antigo.delegation.id, { reason: 'job substituido' }, { at: '2026-08-29T10:02:13.000Z' })
+    assert.equal(pedido.result, 'cancellation-requested')
+
+    const segurada = await prepararDespachoAutomaticoMelhoria(casa, { sessionId: 'sessao-da-melhoria' }, { at: '2026-08-29T10:03:00.000Z' })
+    assert.deepEqual({ result: segurada.result, reason: segurada.reason, blockingDelegations: segurada.blockingDelegations },
+      { result: 'pipeline-busy', reason: 'cancellation-without-readback', blockingDelegations: [antigo.delegation.id] })
+    const job = (await lerAutomacaoMelhorias(casa)).jobs[0]
+    assert.equal(job.state, 'queued')
+    assert.equal(job.baselineCommitSha ?? null, null, 'o baseline não foi capturado por cima do executor de pé')
+    assert.deepEqual((await lerCicloOperacional(casa)).delegations.map((item) => item.id), [antigo.delegation.id])
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+    await rm(repo, { recursive: true, force: true })
   }
 })

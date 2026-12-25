@@ -14,6 +14,7 @@ import {
 import {
   adaptarFimSubagenteClaude,
   adaptarInicioSubagenteClaude,
+  contextoProximaAutomacaoClaude,
   linhaDeVinculoDelegacao,
   registrarEntregaClaude
 } from '../runtime/adaptador-claude-delegacao.mjs'
@@ -35,7 +36,7 @@ import {
   decidirTransicao,
   transicaoPermitida
 } from '../runtime/fundacao/estados.mjs'
-import { projetarDelegacao } from '../runtime/leitura-delegacoes.mjs'
+import { cancelamentosSemLeituraDeVolta, projetarDelegacao } from '../runtime/leitura-delegacoes.mjs'
 import { TERMINACAO_PELO_HOST, decidirCancelamentoDelegado, estadoNoCancelamento } from '../runtime/retorno-delegado.mjs'
 import { gravarTranscritoSubagente } from './fixtures/transcrito-subagente.mjs'
 
@@ -305,6 +306,79 @@ test('o que nunca começou fecha direto: despacho expirado sem início cancela a
     assert.equal(fechada.state, 'cancelled')
     assert.equal(fechada.cancellationRequest, undefined)
     assert.equal(projetarDelegacao(fechada).projetado, 'cancelada')
+  } finally {
+    await rm(casa)
+  }
+})
+
+// Fronteira do legado até a EN5.6 (revisão do #43): o `cancelled` que o SubagentStop grava no ciclo é
+// término confirmado com efeito incerto, não fim limpo. Nenhum consumidor repete o efeito nem abre
+// outra execução por cima sem a leitura de volta. O host não é dado como interrompido: o executor
+// antigo segue de pé até o fim dele chegar, e depois disso só a leitura de volta (EN5.6, o `todo`
+// abaixo) devolve a vaga.
+test('fronteira até a EN5.6: cancelamento sem leitura de volta segura a vaga; nada repete o efeito nem roda por cima', async () => {
+  const pura = (item) => cancelamentosSemLeituraDeVolta({ delegations: [item] }).map((d) => `${d.projetado}|${d.motivo}`)
+  assert.deepEqual(pura(comPedido()), ['cancelamento-pedido|cancelamento-pedido:aguarda-o-host'])
+  assert.deepEqual(pura(terminada()), ['cancelamento-incerto|terminacao-confirmada:efeito-incerto'])
+  const antiga = { ...vivo(), state: 'cancelled', transitionHistory: [...vivo().transitionHistory, { from: 'running', to: 'cancelled', kind: 'explicit-transition' }] }
+  assert.deepEqual(pura(antiga), ['cancelamento-pedido|cancelada-em-execucao-sem-terminacao-do-host'])
+  // O que nunca começou não segura nada, e o executor vivo sem pedido já ocupa a vaga como job em execução.
+  const naoComecou = { ...vivo(), state: 'cancelled', transitionHistory: [vivo().transitionHistory[0], { from: 'prepared', to: 'cancelled', kind: 'explicit-transition' }] }
+  assert.deepEqual(pura(naoComecou), [])
+  assert.deepEqual(pura(vivo()), [])
+  assert.deepEqual(cancelamentosSemLeituraDeVolta({}), [])
+
+  const casa = await mkdtemp(join(tmpdir(), 'omni-x11-fronteira-'))
+  try {
+    const falha = { agent: 'omni', action: 'executar Bash', failureClass: 'permission', signature: 'permissao negada x11 fronteira' }
+    for (const n of [1, 2, 3]) await registrarFalha(casa, { ...falha, evidenceId: `x11-fr-${n}` })
+    const patternId = (await lerFalhas(casa)).patterns[0].id
+    const trabalho = await iniciarJobReal(casa)
+    await avaliarComDoisTestes(casa, patternId, trabalho.job, trabalho.sessionId)
+    await registrarFalha(casa, { ...falha, evidenceId: 'x11-fr-4' })
+    const jobs = (await sincronizarAutomacaoFalhas(casa)).jobs
+    assert.equal(jobs.find((item) => item.id === trabalho.job.id).state, 'superseded')
+    const novo = jobs.find((item) => item.patternId === patternId && item.id !== trabalho.job.id)
+    assert.equal(novo?.state, 'queued', 'a ocorrência nova abriu outro job do mesmo padrão, pronto para despachar')
+    const delegacoesAntes = (await lerCicloOperacional(casa)).delegations.map((item) => item.id)
+    const esperado = { result: 'busy', reason: 'cancellation-without-readback', blockingDelegations: [trabalho.delegationId] }
+    const despachar = async (sessionId) => {
+      await abrirTurnoAuditoria(casa, { session_id: sessionId, prompt: 'Siga com a fila.' })
+      const { result, reason, blockingDelegations } = await prepararDespachoAutomaticoFalha(casa, { sessionId })
+      return { result, reason, blockingDelegations }
+    }
+
+    // 1. Pedido sem término do host: o executor antigo segue de pé e a vaga é dele.
+    assert.equal(projetarDelegacao(await delegacaoNoCiclo(casa, trabalho.delegationId)).projetado, 'cancelamento-pedido')
+    assert.deepEqual(await despachar('x11-fr-com-pedido'), esperado)
+
+    // 2. O host confirma o fim: o ciclo grava `cancelled` (legado) e o efeito segue incerto.
+    const fimDoHost = {
+      hook_event_name: 'SubagentStop', session_id: trabalho.sessionId, transcript_path: trabalho.transcriptPath,
+      agent_id: trabalho.agentId, agent_transcript_path: trabalho.agentTranscriptPath, last_assistant_message: 'Terminei.'
+    }
+    assert.equal((await adaptarFimSubagenteClaude(casa, fimDoHost)).result, 'cancelled')
+    const gravada = await delegacaoNoCiclo(casa, trabalho.delegationId)
+    assert.equal(gravada.state, 'cancelled')
+    assert.equal(projetarDelegacao(gravada).projetado, 'cancelamento-incerto')
+    assert.deepEqual(await despachar('x11-fr-com-efeito-incerto'), esperado)
+
+    // O árbitro do hook, no ponto ocioso do PostToolUse, também não convida executor.
+    await abrirTurnoAuditoria(casa, { session_id: 'x11-fr-arbitro', prompt: 'Siga com a fila.' })
+    const arbitro = await contextoProximaAutomacaoClaude(casa, {
+      sessionId: 'x11-fr-arbitro', hookEventName: 'PostToolUse', onlyIfIdle: true, entregaAposMontagem: true
+    })
+    assert.equal(arbitro.context, null)
+
+    // Nada repetiu o efeito nem abriu execução: o job novo não foi pedido, nenhuma delegação nasceu,
+    // o substituído segue terminal e o mesmo fim chegando de novo é tardio.
+    const depois = (await lerAutomacaoFalhas(casa)).jobs
+    const novoDepois = depois.find((item) => item.id === novo.id)
+    assert.deepEqual({ state: novoDepois.state, dispatchState: novoDepois.dispatchState, delegationId: novoDepois.delegationId ?? null },
+      { state: 'queued', dispatchState: 'not-requested', delegationId: null })
+    assert.equal(depois.find((item) => item.id === trabalho.job.id).state, 'superseded')
+    assert.deepEqual((await lerCicloOperacional(casa)).delegations.map((item) => item.id), delegacoesAntes)
+    assert.equal((await adaptarFimSubagenteClaude(casa, { ...fimDoHost, last_assistant_message: 'De novo.' })).result, 'ignored-stale')
   } finally {
     await rm(casa)
   }

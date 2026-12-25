@@ -9,9 +9,11 @@ import { criarSolicitacaoDelegacao } from './porta-delegacao.mjs'
 import {
   atualizarDelegacao,
   lerCicloOperacional,
+  lerCicloOperacionalSemGravar,
   pedirCancelamentoDelegacao,
   verificarEFecharDelegacaoFalha
 } from './ciclo-operacional.mjs'
+import { cancelamentosSemLeituraDeVolta } from './leitura-delegacoes.mjs'
 import { decidirCancelamentoDelegado, decidirRetornoDelegado } from './retorno-delegado.mjs'
 import { lerAuditoriaAutocorrecao } from './auditoria-autocorrecao.mjs'
 import { carregarTextoDoEstado, gravarTextoDoEstado } from './estados.mjs'
@@ -935,6 +937,23 @@ export async function prepararDespachoAutomaticoFalha(casa, input, { at } = {}) 
     if (store.jobs.filter((item) => item.state === 'running').length >= contract.maximumConcurrentJobs) {
       await save(casa, store)
       return { result: 'busy', job: null, prompt: null, delegation: null }
+    }
+    // X11 (revisão do #43): o job substituído sai de `running`, mas o executor dele pode seguir de pé
+    // (pedido sem término do host) ou ter deixado efeito incerto (término confirmado). Até a leitura
+    // de volta (EN5.6), a delegação ocupa a vaga: outro executor seria execução concorrente, ou o mesmo
+    // efeito repetido por cima. Fecha a fila (fail-closed) e diz quem a segura.
+    const semLeituraDeVolta = cancelamentosSemLeituraDeVolta((await lerCicloOperacionalSemGravar(casa)).store)
+    if (store.jobs.filter((item) => item.state === 'running').length + semLeituraDeVolta.length >=
+      contract.maximumConcurrentJobs) {
+      await save(casa, store)
+      return {
+        result: 'busy',
+        reason: 'cancellation-without-readback',
+        blockingDelegations: semLeituraDeVolta.map((item) => item.id),
+        job: null,
+        prompt: null,
+        delegation: null
+      }
     }
 
     let job = null
