@@ -27,6 +27,7 @@
 // versão futura faz esta raiz lançar sem gravar.
 
 import { randomUUID } from 'node:crypto'
+import { renameSync, rmSync, writeFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { homedir, hostname } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -592,6 +593,127 @@ export async function revogarAutoridade(casa, entrada) {
     registro.revogacoes.push(revogacao)
     return { valor: structuredClone(revogacao) }
   })
+}
+
+// EN4.5 · Autoridade entre máquinas (r35; NM56; 106.2b). Do registro, viajam no pacote da casa só as
+// concessões (cada uma já diz a máquina dela e, para as outras, o frescor) e as revogações. Comandos do
+// dono, consumos e recibos são presos à máquina onde o efeito acontece e ficam. Na importação nada é
+// substituído: só restrição cresce sozinha (revogação, vencida, revogada); permissão nunca é promovida
+// pelo pacote (EN2.5: nenhum código promove). A concessão que só existe no pacote entra como registro da
+// máquina de origem, com o escopo de máquina e o frescor dela. O avaliador continua o único que decide: a
+// concessão de outra máquina vale aqui só se nomear esta máquina e só até o frescor dela (julgarConcessao).
+export const AUTORIDADE_QUE_VIAJA = Object.freeze(['concessoes', 'revogacoes'])
+export const AUTORIDADE_QUE_FICA = Object.freeze(['comandos', 'consumos', 'recibos'])
+const ORDEM_DO_ESTADO_DA_CONCESSAO = Object.freeze(['proposta', 'vigente', 'vencida', 'revogada'])
+// Só restrição cresce sozinha na união: o pacote nunca promove permissão local (EN2.5).
+const ESTADOS_QUE_RESTRINGEM = Object.freeze(['vencida', 'revogada'])
+
+/** A parte do registro que viaja (cópia). */
+export function autoridadeQueViaja(registro) {
+  return { concessoes: structuredClone(registro.concessoes.concessoes), revogacoes: structuredClone(registro.revogacoes) }
+}
+
+function erroDeUniao(codigo, mensagem) {
+  return Object.assign(new Error(mensagem), { code: codigo })
+}
+
+const chaveDaConcessao = (item) => `${item.id}\u0000${item.geracao}`
+const chaveDaRevogacao = (item) => `${item.alvo.tipo}\u0000${item.alvo.id}\u0000${item.alvo.geracao}`
+const ordemDoEstado = (item) => ORDEM_DO_ESTADO_DA_CONCESSAO.indexOf(item.estado)
+// A concessão que chegou só substitui a local se a restringe (vencida ou revogada, e mais adiante).
+const restringe = (chegou, local) => ESTADOS_QUE_RESTRINGEM.includes(chegou.estado) && ordemDoEstado(chegou) > ordemDoEstado(local)
+
+/**
+ * Une ao registro da casa a autoridade que chegou de outra máquina (pura; devolve o registro novo).
+ * Revogação: acréscimo por alvo; a que a casa já tem para o mesmo alvo fica. Concessão: acréscimo por ID e
+ * geração; a mesma concessão nos dois lados só muda se o que chegou a restringe (vencida ou revogada,
+ * mais adiante que a local): revogada e vencida nunca voltam, e vigente do pacote não promove proposta
+ * local (a local fica; a aprovação é do dono, nesta máquina). Lança OMNI_AUTORIDADE_RECEBIDA_FORA_DO_CONTRATO se o
+ * que chegou não passa no validador, e OMNI_AUTORIDADE_UNIAO_PERDERIA se a união não cabe no registro ou
+ * deixaria de fora qualquer revogação ou concessão dos dois lados: nada é cortado para caber.
+ */
+export function unirAutoridadeRecebida(atual, recebida) {
+  const erros = []
+  if (conferirChaves(recebida, 'recebida', erros, AUTORIDADE_QUE_VIAJA)) {
+    if (!Array.isArray(recebida.concessoes)) erros.push('recebida.concessoes: precisa ser lista')
+    else recebida.concessoes.forEach((item, i) => { for (const erro of validarConcessao(item).erros) erros.push(`recebida.concessoes[${i}]/${erro}`) })
+    if (!Array.isArray(recebida.revogacoes)) erros.push('recebida.revogacoes: precisa ser lista')
+    else recebida.revogacoes.forEach((item, i) => { for (const erro of validarRevogacao(item).erros) erros.push(`recebida.revogacoes[${i}]/${erro}`) })
+  }
+  if (erros.length > 0) {
+    throw erroDeUniao('OMNI_AUTORIDADE_RECEBIDA_FORA_DO_CONTRATO', `Autoridade recebida fora do contrato: ${erros.slice(0, 3).join('; ')}`)
+  }
+  const proximo = structuredClone(atual)
+  const concessoes = proximo.concessoes.concessoes
+  for (const chegou of recebida.concessoes) {
+    const i = concessoes.findIndex((item) => chaveDaConcessao(item) === chaveDaConcessao(chegou))
+    if (i === -1) concessoes.push(structuredClone(chegou))
+    else if (restringe(chegou, concessoes[i])) concessoes[i] = structuredClone(chegou)
+  }
+  const alvos = new Set(proximo.revogacoes.map(chaveDaRevogacao))
+  const ids = new Set(proximo.revogacoes.map((item) => item.id))
+  for (const chegou of recebida.revogacoes) {
+    if (alvos.has(chaveDaRevogacao(chegou))) continue
+    const revogacao = structuredClone(chegou)
+    if (ids.has(revogacao.id)) revogacao.id = `revogacao-${randomUUID()}`
+    proximo.revogacoes.push(revogacao)
+    alvos.add(chaveDaRevogacao(revogacao))
+    ids.add(revogacao.id)
+  }
+  // Conferência da união: cada revogação e cada concessão dos dois lados está no resultado; nenhuma
+  // concessão local voltou de estado nem foi promovida, e a restrição que chegou valeu. Falhou, nada é gravado.
+  const unidas = new Set(proximo.revogacoes.map(chaveDaRevogacao))
+  const porChave = new Map(concessoes.map((item) => [chaveDaConcessao(item), item]))
+  const locais = new Map(atual.concessoes.concessoes.map((item) => [chaveDaConcessao(item), item]))
+  const final = (item) => porChave.get(chaveDaConcessao(item))
+  const faltou = [
+    ...[...atual.revogacoes, ...recebida.revogacoes].filter((item) => !unidas.has(chaveDaRevogacao(item))).map(chaveDaRevogacao),
+    ...atual.concessoes.concessoes
+      .filter((item) => !final(item) || ordemDoEstado(final(item)) < ordemDoEstado(item) ||
+        (final(item).estado !== item.estado && !ESTADOS_QUE_RESTRINGEM.includes(final(item).estado)))
+      .map(chaveDaConcessao),
+    ...recebida.concessoes
+      .filter((item) => !final(item) ||
+        (locais.has(chaveDaConcessao(item)) ? restringe(item, locais.get(chaveDaConcessao(item))) && ordemDoEstado(final(item)) < ordemDoEstado(item) : false))
+      .map(chaveDaConcessao)
+  ]
+  if (concessoes.length > MAXIMO_CONCESSOES || proximo.revogacoes.length > MAXIMO_REVOGACOES || faltou.length > 0) {
+    throw erroDeUniao('OMNI_AUTORIDADE_UNIAO_PERDERIA',
+      `A uniao da autoridade perderia registro: ${concessoes.length} concessoes (ate ${MAXIMO_CONCESSOES}), ` +
+      `${proximo.revogacoes.length} revogacoes (ate ${MAXIMO_REVOGACOES}), ${faltou.length} de fora.`)
+  }
+  const validacao = validarRegistroAutoridade(proximo)
+  if (!validacao.ok) {
+    throw erroDeUniao('OMNI_AUTORIDADE_RECEBIDA_FORA_DO_CONTRATO', `Uniao fora do contrato: ${validacao.erros.slice(0, 3).join('; ')}`)
+  }
+  return proximo
+}
+
+/**
+ * Para quem precisa de outra troca dentro do mesmo lock (a importação do pacote da casa): segura o lock do
+ * registro, lê o atual e chama `uso(atual, gravar)`. `gravar(proximo)` é síncrono: valida e troca o arquivo
+ * inteiro por rename, com o instante real em atualizadoEm. Sem `gravar`, o registro fica como estava.
+ */
+export async function comRegistroDeAutoridadeTravado(casa, uso) {
+  const caminho = caminhoRegistroAutoridade(casa)
+  await mkdir(dirname(caminho), { recursive: true })
+  return withLocalFileLock(`${caminho}.lock`, async () => {
+    const atual = await lerRegistroAutoridade(casa)
+    const gravar = (proximo) => {
+      const registro = { ...structuredClone(proximo), atualizadoEm: agoraReal().toISOString() }
+      const validacao = validarRegistroAutoridade(registro)
+      if (!validacao.ok) throw new Error(`Registro de autoridade recusado: ${validacao.erros.slice(0, 3).join('; ')}`)
+      const temporario = `${caminho}.${process.pid}.${randomUUID()}.tmp`
+      writeFileSync(temporario, `${JSON.stringify(registro, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' })
+      try {
+        renameSync(temporario, caminho)
+      } catch (error) {
+        rmSync(temporario, { force: true })
+        throw error
+      }
+    }
+    return uso(structuredClone(atual), gravar)
+  }, POLITICA_DO_LOCK)
 }
 
 // EN2.5 · Concessão de política A/B1 preparada, não vigente (r34 AC17; D4 resolvida: preparo agora,
