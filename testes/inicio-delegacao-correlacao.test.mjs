@@ -268,7 +268,14 @@ test('(a) citação do vínculo e dos ids fora do bloco canônico não inicia: f
       { agentId: 'auditor-vinculo-e-trabalho', prompt: `${vinculo}\nAudite este despacho sem executar nada.\nTrabalho: ${job.id}` },
       { agentId: 'auditor-trabalho-alheio', prompt: `${vinculo}\n${abertura}\n\nTrabalho: failure-job-00000000-0000-4000-8000-000000000000` },
       { agentId: 'auditor-frase-sobre-o-bloco', prompt: `Analise o briefing abaixo do ${vinculo} sem executar:\n${abertura}\n\nTrabalho: ${job.id}` },
-      { agentId: 'auditor-bloco-recuado', prompt: `Bloco recebido no turno, só para leitura:\n\n${recuado(bloco)}` }
+      { agentId: 'auditor-bloco-recuado', prompt: `Bloco recebido no turno, só para leitura:\n\n${recuado(bloco)}` },
+      // Cerca de código Markdown (crases ou tis, fechada ou não, ou aberta no meio do bloco) é citação,
+      // não briefing recebido: nenhum dos 263 executores reais medidos recebeu o briefing em cerca.
+      { agentId: 'auditor-bloco-cercado', prompt: `Trecho do turno, só para análise:\n\`\`\`\n${bloco}\n\`\`\`\nNão execute nada.` },
+      { agentId: 'auditor-bloco-cercado-tis', prompt: `~~~text\n${bloco}\n~~~` },
+      { agentId: 'auditor-cerca-sem-fechamento', prompt: `Copiei o bloco:\n\`\`\`\n${bloco}` },
+      { agentId: 'auditor-cerca-no-meio', prompt: `${vinculo}\n\`\`\`\n${bloco.split('\n').slice(1).join('\n')}\n\`\`\`` },
+      { agentId: 'auditor-cerca-entre-vinculo-e-abertura', prompt: `${vinculo}\n\`\`\`\nnota do auditor\n\`\`\`\n${abertura}\n\nTrabalho: ${job.id}` }
     ]
     for (const caso of casos) {
       await gravarTranscritoSubagente(casa, { sessionId, agentId: caso.agentId, prompt: caso.prompt })
@@ -323,6 +330,32 @@ test('(b) executor real com preâmbulo da sessão-mãe antes do bloco canônico 
   }
 })
 
+// Guarda do fechamento da cerca: um bloco de código fechado no preâmbulo não esconde o bloco canônico
+// que vem depois dele, fora da cerca.
+test('(b) cerca fechada no preâmbulo da sessão-mãe não esconde o bloco canônico que vem depois', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-inicio-cerca-fechada-'))
+  try {
+    await candidatoFalha(casa, 'cerca-fechada')
+    const sessionId = 'sessao-cerca-fechada'
+    const { context, job } = await despachoFalha(casa, sessionId, '2099-03-11T10:00:00.000Z')
+    const preambulo = 'Formato do relatório final:\n```text\nCausa: <texto>\nEvidência: <id>\n```\n\n'
+    await gravarTranscritoSubagente(casa, {
+      sessionId,
+      agentId: 'executor-cerca-fechada',
+      prompt: `${preambulo}${briefingDoContexto(context)}`
+    })
+    const real = eventos(casa, sessionId, 'executor-cerca-fechada')
+    const primeira = await registrarAcaoSubagenteClaude(casa, real.ferramenta(1), { at: '2099-03-11T10:00:06.000Z' })
+    assert.equal(primeira.delegationId, job.delegationId)
+    assert.equal(primeira.start.automation.result, 'started')
+    const iniciado = (await lerAutomacaoFalhas(casa)).jobs[0]
+    assert.equal(iniciado.state, 'running')
+    assert.equal(iniciado.executorFingerprint, sha('executor-cerca-fechada'))
+  } finally {
+    await rm(casa)
+  }
+})
+
 test('(a) melhoria: citar a candidata e o vínculo fora do bloco canônico não inicia nem relata', async () => {
   const casa = await mkdtemp(join(tmpdir(), 'omni-inicio-melhoria-citacao-'))
   const repo = await mkdtemp(join(tmpdir(), 'omni-inicio-melhoria-citacao-repo-'))
@@ -331,14 +364,15 @@ test('(a) melhoria: citar a candidata e o vínculo fora do bloco canônico não 
     const { context, job } = await despachoMelhoria(casa, repo, sessionId)
     const vinculo = `[omni-vinculo] ${job.delegationId}`
     // O bloco canônico da melhoria: o vínculo e, logo abaixo, a abertura com o id da candidata.
-    assert.ok(briefingDoContexto(context, 'operational-improvement-dispatch-briefing')
-      .startsWith(`${vinculo}\nImplemente a autocorrecao operacional ${job.candidateId} no repositorio canonico configurado do Omni.\n`))
+    const blocoMelhoria = briefingDoContexto(context, 'operational-improvement-dispatch-briefing')
+    assert.ok(blocoMelhoria.startsWith(`${vinculo}\nImplemente a autocorrecao operacional ${job.candidateId} no repositorio canonico configurado do Omni.\n`))
     const storeAntes = await readFile(caminhoDaAutomacaoMelhorias(casa), 'utf8')
     const casos = [
       { agentId: 'revisor-frase', prompt: `Revise a candidata ${job.candidateId}: a linha ${vinculo} veio no turno. Não altere arquivos.` },
       { agentId: 'revisor-linhas-soltas', prompt: `${vinculo}\nCandidata: ${job.candidateId}\nSó descreva o estado.` },
       // A abertura precisa ser a desta candidata.
-      { agentId: 'revisor-candidata-alheia', prompt: `${vinculo}\nImplemente a autocorrecao operacional improvement-00000000-0000-4000-8000-000000000000 no repositorio canonico configurado do Omni.` }
+      { agentId: 'revisor-candidata-alheia', prompt: `${vinculo}\nImplemente a autocorrecao operacional improvement-00000000-0000-4000-8000-000000000000 no repositorio canonico configurado do Omni.` },
+      { agentId: 'revisor-bloco-cercado', prompt: `Revise sem executar:\n\`\`\`\n${blocoMelhoria}\n\`\`\`` }
     ]
     for (const caso of casos) {
       await gravarTranscritoSubagente(casa, { sessionId, agentId: caso.agentId, prompt: caso.prompt })

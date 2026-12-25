@@ -359,18 +359,39 @@ async function promptDoSubagente(caminho, agentId) {
   }
 }
 
-// Prova do despacho pendente: o bloco canônico do briefing no prompt do subagente. A linha de
-// vínculo sozinha e sem recuo (recuo é bloco de código ou citação no markdown), a abertura do
-// briefing na linha não vazia seguinte e, no de falha, `Trabalho: <job>` na próxima. Linha em
-// branco entre elas e espaço no fim da linha não contam; preâmbulo antes do bloco é aceito.
+// Linhas dentro de cerca de código Markdown (``` ou ~~~ com até 3 espaços de recuo; sem o fechamento
+// a cerca vai até o fim do texto) viram null: briefing citado num bloco de código não é briefing
+// recebido. Nenhum dos 263 executores reais medidos em 25/12 recebeu o briefing em cerca.
+function linhasForaDeCerca(linhas) {
+  let aberta = null
+  return linhas.map((linha) => {
+    const cerca = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(linha)
+    if (aberta) {
+      if (cerca && cerca[1][0] === aberta[0] && cerca[1].length >= aberta.length && !cerca[2].trim()) aberta = null
+      return null
+    }
+    // Crase no texto depois da cerca de crases não abre cerca (CommonMark).
+    if (cerca && !(cerca[1][0] === '`' && cerca[2].includes('`'))) {
+      aberta = cerca[1]
+      return null
+    }
+    return linha
+  })
+}
+
+// Prova do despacho pendente: o bloco canônico do briefing no prompt do subagente, fora de cerca de
+// código. A linha de vínculo sozinha e sem recuo (recuo também é bloco de código no markdown), a
+// abertura do briefing na linha não vazia seguinte e, no de falha, `Trabalho: <job>` na próxima.
+// Linha em branco entre elas e espaço no fim da linha não contam; preâmbulo antes do bloco é aceito.
+// Cerca aberta no meio do bloco também é citação: a linha cercada entra como null e não casa.
 function promptTemVinculo(prompt, pendente) {
   const abertura = ABERTURA_DO_BRIEFING[pendente.automation]?.(pendente.workId)
   if (!abertura) return false
   const vinculo = linhaDeVinculoDelegacao(pendente.delegationId)
-  const linhas = prompt.split(/\r?\n/u).map((linha) => linha.trimEnd())
+  const linhas = linhasForaDeCerca(prompt.split(/\r?\n/u).map((linha) => linha.trimEnd()))
   return linhas.some((linha, indice) => {
     if (linha !== vinculo) return false
-    const [primeira, segunda] = linhas.slice(indice + 1).filter(Boolean)
+    const [primeira, segunda] = linhas.slice(indice + 1).filter((proxima) => proxima !== '')
     if (primeira !== abertura) return false
     return pendente.automation !== 'failure' || segunda === `Trabalho: ${pendente.workId}`
   })
