@@ -180,6 +180,20 @@ test('V2: reconciliação acusa órfão e duplicata e deixa a colisão ambígua,
   assert.deepEqual(repetido.duplicatas, [{ kind: 'candidate', reason: 'repeated-id', entityId: ENTIDADE_A, ids: [A.id] }])
 })
 
+test('EN3.3 (achado do EN3.6): job terminal não conta como vivo na checagem de jobs vivos duplicados', () => {
+  const { A, B } = fontes()
+  const job = (sufixo, candidateId, state) => ({ id: `improvement-job-0000000${sufixo}-0000-4000-8000-00000000000${sufixo}`, candidateId, state })
+  // Terminais do store (completed, learned do legado, exhausted, unrecoverable) ao lado de um vivo: sem duplicata.
+  const terminais = derivarEntidades({
+    candidatos: [A, B],
+    jobs: [job('1', A.id, 'learned'), job('2', A.id, 'queued'), job('3', B.id, 'exhausted'), job('4', B.id, 'unrecoverable'), job('5', B.id, 'completed'), job('6', B.id, 'awaiting-release')]
+  })
+  assert.deepEqual(terminais.duplicatas, [])
+  // Dois vivos na mesma candidata seguem acusados, inclusive a release preparada que espera o dono.
+  const vivos = derivarEntidades({ candidatos: [A], jobs: [job('7', A.id, 'prepared-awaiting-owner'), job('8', A.id, 'queued')] })
+  assert.deepEqual(vivos.duplicatas.map((item) => item.reason), ['live-jobs'])
+})
+
 test('V2: candidata nascida de falha nasce com patternId pelo caminho real do observador', async () => {
   const casa = await mkdtemp(join(tmpdir(), 'omni-entidades-padrao-'))
   try {
