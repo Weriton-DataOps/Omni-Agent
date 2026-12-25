@@ -35,6 +35,7 @@ import {
 import { APLICACAO } from '../runtime/fundacao/estados.mjs'
 import { CONTRATO_PORTA_DELEGACAO, receberEventoDelegacao } from '../runtime/porta-delegacao.mjs'
 import { decidirRetornoDelegado } from '../runtime/retorno-delegado.mjs'
+import { projetarDelegacao } from '../runtime/leitura-delegacoes.mjs'
 import { abrirBanco } from '../runtime/casa/banco.mjs'
 import { MIGRACOES_ACTIONS } from '../runtime/casa/esquemas.mjs'
 import { importarActions } from '../runtime/actions/importar.mjs'
@@ -174,6 +175,7 @@ async function delegacao(casa, id) {
 }
 
 const historico = (item) => item.transitionHistory.map((transicao) => `${transicao.to}:${transicao.kind}`)
+const projecaoDe = (item) => { const { projetado, motivo } = projetarDelegacao(item); return `${projetado}|${motivo}` }
 
 test('aplicador registrado no contrato de estados: retorno-delegado-por-geracao', async () => {
   const aplicador = APLICACAO['retorno-delegado-por-geracao']
@@ -236,6 +238,8 @@ test('X1: executor pede a conclusão, relata e o Omni verifica: relatada, verifi
     ])
     assert.equal(fechada.finalOutcome, 'verified')
     assert.equal(fechada.verificationAuditActionId, acoes.at(-1))
+    // Costura com a leitura derivada (EN3.2): o fechamento verificado lê como concluída.
+    assert.equal(projetarDelegacao(fechada).projetado, 'concluida')
     // Vínculo preservado: a delegação encerrada continua apontando o executor real.
     assert.equal(fechada.agentFingerprint, sha(trabalho.agentId))
     const job = (await lerAutomacaoFalhas(casa)).jobs.find((item) => item.id === trabalho.job.id)
@@ -286,6 +290,7 @@ test('X6 e Q6: sem verificação da geração no livro da sessão o retorno fica
     const sem = await delegacao(casa, trabalho.delegationId)
     assert.equal(sem.state, 'archived')
     assert.equal(sem.finalOutcome, 'historical-unverifiable')
+    assert.equal(projetarDelegacao(sem).projetado, 'nao-verificado')
     assert.equal(sem.verificationAuditActionId, null)
     assert.equal(depois.jobs.find((item) => item.id === trabalho.job.id).state, 'completed')
     assert.equal((await lerCicloOperacional(casa)).delegations.filter((item) => item.state === 'closed' || item.state === 'failed').length, 0)
@@ -305,6 +310,8 @@ test('X9, X10 e Q22: executor some sem relato: aguarda a leitura de volta; relat
     const aguardando = await delegacao(casa, trabalho.delegationId)
     assert.equal(aguardando.state, 'blocked')
     assert.equal(aguardando.finalOutcome, null)
+    // Início correlacionado: a leitura derivada mostra aguardando, não não verificado.
+    assert.equal(projecaoDe(aguardando), 'aguardando|estado-gravado')
 
     // O executor antigo volta e relata depois do lease: anotação, sem relato nem efeito no job.
     const tardio = await adaptarFimSubagenteClaude(casa, trabalho.ev.fim('Terminei atrasado.'), { at: instante(inicio, 3_700) })
@@ -393,7 +400,9 @@ test('X3: com o trabalho em execução, subagente alheio não inicia, não relat
     assert.equal((await adaptarInicioSubagenteClaude(casa, alheio.inicio, { at: instante(inicio, 150) })).result, 'uncorrelated')
     await gravarTranscritoSubagente(casa, { sessionId: trabalho.sessionId, agentId: 'subagente-alheio-x3', prompt: 'Resuma os testes do projeto.' })
     assert.equal((await adaptarFimSubagenteClaude(casa, alheio.fim('Tudo concluido.'), { at: instante(inicio, 160) })).result, 'uncorrelated')
-    assert.equal((await delegacao(casa, trabalho.delegationId)).state, 'running')
+    const corrente = await delegacao(casa, trabalho.delegationId)
+    assert.equal(corrente.state, 'running')
+    assert.equal(projecaoDe(corrente), 'em-execucao|estado-gravado')
     assert.equal((await lerAutomacaoFalhas(casa)).jobs[0].state, 'running')
   } finally {
     await rm(casa)

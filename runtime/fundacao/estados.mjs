@@ -211,6 +211,7 @@ export const LEGADO = congelar({
 export const APLICACAO = congelar({
   'terminal-nao-regride-actions': { en: 'EN1.3', modulo: 'runtime/actions/execucoes.mjs', exportacao: 'responderExecucao' },
   'retorno-delegado-por-geracao': { en: 'EN3.1', modulo: 'runtime/retorno-delegado.mjs', exportacao: 'decidirRetornoDelegado' },
+  'delegacao-por-evidencia': { en: 'EN3.2', modulo: 'runtime/leitura-delegacoes.mjs', exportacao: 'projetarDelegacao' },
   'ativacao-falha-parcial': { en: 'EN4.2', modulo: null, exportacao: null },
   'missao-geracao-e-lease': { en: 'EN5.5', modulo: null, exportacao: null }
 })

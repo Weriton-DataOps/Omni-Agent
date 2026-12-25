@@ -590,6 +590,11 @@
       "modulo": "runtime/retorno-delegado.mjs",
       "exportacao": "decidirRetornoDelegado"
     },
+    "delegacao-por-evidencia": {
+      "en": "EN3.2",
+      "modulo": "runtime/leitura-delegacoes.mjs",
+      "exportacao": "projetarDelegacao"
+    },
     "ativacao-falha-parcial": {
       "en": "EN4.2",
       "modulo": null,

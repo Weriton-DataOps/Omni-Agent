@@ -920,6 +920,13 @@ async function alterar(casa, mutate) {
 }
 
 // Ler não grava (V30, EN1.6): só persiste quando a migração de legado muda o conteúdo lido.
+// Leitura que nunca grava (EN3.2; G3 "ler não grava"): migra só em memória e valida, sem travar,
+// sem regravar e sem criar o arquivo. lerCicloOperacional, abaixo, regrava quando a migração muda.
+export async function lerCicloOperacionalSemGravar(casa) {
+  const { store } = await carregar(casa)
+  return { fonte: caminhoDoCiclo(casa), store }
+}
+
 export async function lerCicloOperacional(casa) {
   const release = await travar(casa)
   try {
