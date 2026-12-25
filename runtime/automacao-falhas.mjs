@@ -351,7 +351,9 @@ function validateStore(store, path) {
     !Number.isFinite(Date.parse(store.store?.updatedAt)) ||
     !Array.isArray(store.jobs) ||
     !store.jobs.every(validJob)
-  ) throw new Error(`Automação de falhas fora do contrato v5: ${path}`)
+  ) throw Object.assign(new Error(`Automação de falhas fora do contrato v5: ${path}`), {
+    code: store?.schemaVersion > FAILURE_AUTOMATION_SCHEMA_VERSION ? 'OMNI_FALHAS_CONTRATO_FUTURO' : 'OMNI_FALHAS_FORA_DO_CONTRATO'
+  })
 }
 
 async function lock(casa) {
@@ -387,7 +389,9 @@ async function load(casa) {
   if (raw === null) return emptyStore()
   let store = JSON.parse(raw)
   if (store.schemaVersion > FAILURE_AUTOMATION_SCHEMA_VERSION) {
-    throw new Error(`Automação de falhas v${store.schemaVersion} é mais nova que este plugin.`)
+    throw Object.assign(new Error(`Automação de falhas v${store.schemaVersion} é mais nova que este plugin.`), {
+      code: 'OMNI_FALHAS_CONTRATO_FUTURO'
+    })
   }
   if ([1, 2, 3].includes(store.schemaVersion)) {
     await backupBeforeMigration(path, raw, store.schemaVersion)

@@ -852,7 +852,9 @@ function valido(store, path) {
     !Array.isArray(store.events) ||
     !Array.isArray(store.improvementCandidates) ||
     !store.improvementCandidates.every(melhoriaValida)
-  ) throw new Error(`Ciclo operacional fora do contrato v1: ${path}`)
+  ) throw Object.assign(new Error(`Ciclo operacional fora do contrato v1: ${path}`), {
+    code: 'OMNI_CICLO_FORA_DO_CONTRATO'
+  })
 }
 
 async function travar(casa) {
@@ -888,7 +890,9 @@ async function carregar(casa) {
       migrarDelegacoesLegadas(JSON.parse(await readFile(path, 'utf8')))
     )
     if (store.schemaVersion > OPERATIONAL_CYCLE_SCHEMA_VERSION) {
-      throw new Error(`Ciclo operacional v${store.schemaVersion} e mais novo que este plugin.`)
+      throw Object.assign(new Error(`Ciclo operacional v${store.schemaVersion} e mais novo que este plugin.`), {
+        code: 'OMNI_CICLO_CONTRATO_FUTURO'
+      })
     }
     valido(store, path)
     return { store, initialized: false }
