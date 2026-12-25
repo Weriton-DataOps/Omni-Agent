@@ -292,6 +292,18 @@ efeito, inclusive na volta. Contrato: `contratos/fundacao/compatibilidade.json`,
 `compatibilidade.schema.json` e `runtime/fundacao/compatibilidade.mjs`. **[aplica: EN1.7]** nos
 hooks, **[aplica: EN4.1]** dentro da trava e **[aplica: EN4.4]** na migração só pela porta de ativação.
 
+**[aplica: EN4.6]** A volta da porta de ativação só prova recuperação quando há foto da trava
+(`trava.json` em `runtime/porta-ativacao.mjs`). Nesse caso, o banco que a ativação migrou volta pela
+foto tirada dentro do `BEGIN IMMEDIATE`, que já contém todo commit feito antes do DDL. Sem foto da
+trava (aplicador que não fotografa, foto ausente ou registro antigo), a volta restaura pela cópia do
+preparo. O banco de depois fica inteiro em `depois-da-ativacao-*` (V19), mas os commits feitos entre o
+preparo e a volta não são reaplicados. Essa contingência preserva, mas não restaura: não pode ser
+lida como restauração integral, e a recuperação desses commits fica pendente. Hoje o código devolve
+`voltou` com estado `preparado` também nessa contingência. Por isso a porta não tem chamador em
+produção, e ativá-la (concessão B2) tem um gate explícito: antes, a contingência sem foto precisa ser
+sinalizada como efeito incerto ou degradado, com recuperação necessária. O mesmo gate vale para a
+importação sobre banco que não está em WAL (seção 10).
+
 ## 10. Privacidade e segurança
 
 - nunca persistir conversa, prompt, resposta de modelo, segredo ou resultado bruto de ferramenta;
@@ -314,7 +326,16 @@ hooks, **[aplica: EN4.1]** dentro da trava e **[aplica: EN4.4]** na migração s
   da casa entre máquinas é um arquivo cifrado pela frase-mestra (`exportarPacoteCifrado` em
   `runtime/casa/pacote-casa.mjs`, mesmo selo do cofre); a pasta em claro é só o retrato local e não
   atravessa máquina. Na importação só restrição cresce (vetos, revogações, concessão vencida ou
-  revogada); permissão nunca é promovida pelo pacote;
+  revogada); permissão nunca é promovida pelo pacote; **[aplica: EN4.6]** depois da troca, a
+  importação só conta como uso aprovado se o banco antigo, já guardado ao lado, provar que ninguém
+  o mantém aberto (`exigirQuiescencia` em `runtime/casa/banco.mjs`: `PRAGMA journal_mode = DELETE`
+  só vinga sem outra conexão, e o `-wal` bruto fica guardado como `-wal.original`). Essa prova vale
+  só para banco em WAL, o modo que a casa abre. Banco que já está em outro modo de diário passa pela
+  mesma chamada mesmo com conexão aberta (medido em 25/12/2026); a chamada não prova nada nesse caso.
+  Importação sobre banco que não está em WAL, sem outra prova de quiescência, não é uso aprovado,
+  e este contrato não declara equivalência portátil entre os modos. A abertura concorrente durante a
+  importação também não está demonstrada fora desse caso. A recusa honesta em código (falhar fechado
+  quando o banco não estiver em WAL) é gate de ativação junto da B2 (seção 9);
 - modelos mais novos de store falham de modo explícito, sem sobrescrita por runtime antigo.
 
 ## 11. Elementos adiados
