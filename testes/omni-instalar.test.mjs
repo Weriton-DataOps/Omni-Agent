@@ -602,6 +602,37 @@ test('atualizar troca a versão atual, repontua os atalhos e guarda só a anteri
   assert.deepEqual(pastasDeVersao(r.base), [shaB, shaC].sort())
 })
 
+// EN4.2: o ponteiro é o último passo da ativação. Até aqui o atual.json mudava logo depois do download, e
+// um passo que falhava depois (casa, agente, plugin) deixava o ponteiro na versão nova com o resto na velha.
+test('ponteiro por último: atualizar que falha depois de baixar deixa o atual.json na versão de antes', { skip: !windows }, async (t) => {
+  const falso = agenteFalso(t)
+  const shaA = origem.sha
+  const r = instalar(t, ['instalar', '-Origem', origem.repo, '-Sha', shaA, ...BASICO])
+  assert.equal(r.status, 0, r.erro)
+  const shaB = await origem.commitar((repo) => appendFileSync(join(repo, 'runtime', 'servir.mjs'), '\n// versao de teste ponteiro\n'))
+  const b = instalar(t, ['atualizar', '-Origem', origem.repo, '-Sha', shaB, '-Agente', falso, ...BASICO], { base: r.base, casa: r.casa, env: { FALSO_SAIR: '3' } })
+  assert.equal(b.status, 1, b.erro)
+  assert.equal(passo(b.json, 'agente:falso').ok, false)
+  assert.equal(passo(b.json, 'ponteiro'), undefined, 'o ponteiro não chega a ser trocado')
+  assert.deepEqual([lerAtual(r.base).sha, lerAtual(r.base).anterior], [shaA, null], 'o ponteiro fica na versão de antes')
+})
+
+// EN4.2: degradado com contenção (a volta falhou) trava toda troca de versão até o dono decidir, inclusive
+// a que vem pelo instalador.
+test('contenção da porta de ativação: atualizar recusa antes de baixar e não mexe no ponteiro', { skip: !windows }, async (t) => {
+  const shaA = origem.sha
+  const r = instalar(t, ['instalar', '-Origem', origem.repo, '-Sha', shaA, ...BASICO])
+  assert.equal(r.status, 0, r.erro)
+  writeFileSync(join(r.base, 'versoes', 'contencao.json'), JSON.stringify({ schemaVersion: 1, item: 'ativacao-teste', estado: 'degradado', motivo: 'plugin: falhou', em: '2026-12-25T00:00:00.000Z', decide: 'dono' }))
+  const shaB = await origem.commitar((repo) => appendFileSync(join(repo, 'runtime', 'servir.mjs'), '\n// versao de teste contencao\n'))
+  const b = instalar(t, ['atualizar', '-Origem', origem.repo, '-Sha', shaB, ...BASICO], { base: r.base, casa: r.casa })
+  assert.equal(b.status, 1, b.erro)
+  assert.equal(passo(b.json, 'contencao')?.ok, false)
+  assert.match(passo(b.json, 'contencao').detalhe, /degradado/)
+  assert.equal(lerAtual(r.base).sha, shaA)
+  assert.deepEqual(pastasDeVersao(r.base), [shaA], 'nada é baixado')
+})
+
 // A ilha no logon: quem a quer subindo sozinha põe um "Omni Ilha.lnk" na pasta de inicialização à mão — o
 // instalar nunca cria esse, e continua não criando. Mas o que já existe precisa ser reapontado junto com os
 // do Desktop: ele ficava na versão do dia em que foi posto, a poda apaga aquela pasta, e no logon seguinte a

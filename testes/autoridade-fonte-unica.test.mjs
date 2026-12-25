@@ -428,6 +428,7 @@ test('no mesmo registro: revogação entre a reserva e o efeito, recibo correlac
 const MAPA = Object.freeze({
   'runtime/release-autonoma.mjs': { caminho: 'direto (C) e rotina (B1)', posicoes: ['antes-do-efeito', 'despacho', 'recibo'], protege: true },
   'runtime/publicacao.mjs': { caminho: 'consumidor da release; a posição vem de quem chama', posicoes: [], protege: true },
+  'runtime/porta-ativacao.mjs': { caminho: 'porta de ativação (EN4.2): trocar e voltar a versão, B2, concessão na conferência antes', posicoes: ['antes-do-efeito'], protege: true },
   'servicos/whatsapp/omni/terceiros.mjs': { caminho: 'WhatsApp, sexto juiz (antes e recibo pelo executarEfeitoComAutoridade)', posicoes: ['antes-do-efeito', 'despacho'], protege: true },
   'servicos/whatsapp/omni/aprovacoes.mjs': { caminho: 'WhatsApp, sétimo juiz', posicoes: ['antes-do-efeito', 'despacho', 'recibo'], protege: true },
   'scripts/omni-actions.mjs': { caminho: 'visita: aprovacao, usar e recibo do sétimo juiz', posicoes: [], protege: true },

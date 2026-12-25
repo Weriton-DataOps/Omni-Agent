@@ -661,8 +661,8 @@
     },
     "ativacao-falha-parcial": {
       "en": "EN4.2",
-      "modulo": null,
-      "exportacao": null
+      "modulo": "runtime/porta-ativacao.mjs",
+      "exportacao": "decidirEstadoDaAtivacao"
     },
     "missao-geracao-e-lease": {
       "en": "EN5.5",
