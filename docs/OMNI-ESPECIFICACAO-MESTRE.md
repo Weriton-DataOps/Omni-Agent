@@ -310,8 +310,11 @@ hooks, **[aplica: EN4.1]** dentro da trava e **[aplica: EN4.4]** na migração s
   **[aplica: EN2.2]** evidência que não concede;
 - reproduções duráveis e linha de base guardam só fixture sintética, hash e contagem; o relatório
   posterior (AO.5, RF.3) leva impacto, versão e evidência por referência, sem texto bruto; o pacote
-  entre máquinas vai cifrado. Nada disso sai para repositório público. **[aplica: EN4.5]** a cifra
-  do pacote: hoje só o cofre viaja cifrado, o pacote da casa (`runtime/casa/pacote-casa.mjs`) não;
+  entre máquinas vai cifrado. Nada disso sai para repositório público. **[aplica: EN4.5]** o pacote
+  da casa entre máquinas é um arquivo cifrado pela frase-mestra (`exportarPacoteCifrado` em
+  `runtime/casa/pacote-casa.mjs`, mesmo selo do cofre); a pasta em claro é só o retrato local e não
+  atravessa máquina. Na importação só restrição cresce (vetos, revogações, concessão vencida ou
+  revogada); permissão nunca é promovida pelo pacote;
 - modelos mais novos de store falham de modo explícito, sem sobrescrita por runtime antigo.
 
 ## 11. Elementos adiados

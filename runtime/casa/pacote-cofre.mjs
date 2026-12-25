@@ -2,6 +2,8 @@
 // chave e o AES-256-GCM cifra e autentica; o cabeçalho (formato, versão, parâmetros, sal, iv) vai em
 // claro e entra como AAD. Os parâmetros lidos do pacote são conferidos antes de derivar, para um
 // pacote forjado não pedir memória sem fim. String do JS não se zera; os Buffers sim.
+// O formato do cabeçalho é do chamador (o pacote da casa usa o mesmo selo, EN4.5): como vai no AAD, um
+// pacote de um formato nunca abre como o de outro.
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto'
 
 export const FORMATO_PACOTE = 'omni-cofre-pacote'
@@ -42,13 +44,13 @@ function derivar(frase, sal, { N, r, p }) {
   }
 }
 
-export function selarPacote(conteudo, frase, parametros = PARAMETROS_PADRAO) {
+export function selarPacote(conteudo, frase, parametros = PARAMETROS_PADRAO, { formato = FORMATO_PACOTE } = {}) {
   conferirFrase(frase)
   conferirParametros(parametros)
   const { N, r, p } = parametros
   const sal = randomBytes(16)
   const iv = randomBytes(12)
-  const cabecalho = JSON.stringify({ formato: FORMATO_PACOTE, versao: 1, kdf: { nome: 'scrypt', N, r, p, sal: sal.toString('base64') }, cifra: { nome: 'aes-256-gcm', iv: iv.toString('base64') } })
+  const cabecalho = JSON.stringify({ formato, versao: 1, kdf: { nome: 'scrypt', N, r, p, sal: sal.toString('base64') }, cifra: { nome: 'aes-256-gcm', iv: iv.toString('base64') } })
   const chave = derivar(frase, sal, parametros)
   const claro = Buffer.from(JSON.stringify(conteudo), 'utf8')
   try {
@@ -62,7 +64,7 @@ export function selarPacote(conteudo, frase, parametros = PARAMETROS_PADRAO) {
   }
 }
 
-export function abrirPacote(texto, frase) {
+export function abrirPacote(texto, frase, { formato = FORMATO_PACOTE } = {}) {
   conferirFrase(frase)
   let externo
   let cab
@@ -72,7 +74,7 @@ export function abrirPacote(texto, frase) {
   } catch {
     throw new PacoteCofreError('formato', NAO_E_PACOTE)
   }
-  const ok = cab?.formato === FORMATO_PACOTE && cab.versao === 1 && cab.kdf?.nome === 'scrypt' && cab.cifra?.nome === 'aes-256-gcm' &&
+  const ok = cab?.formato === formato && cab.versao === 1 && cab.kdf?.nome === 'scrypt' && cab.cifra?.nome === 'aes-256-gcm' &&
     typeof cab.kdf.sal === 'string' && typeof cab.cifra.iv === 'string' && typeof externo.dados === 'string' && typeof externo.etiqueta === 'string'
   if (!ok) throw new PacoteCofreError('formato', NAO_E_PACOTE)
   conferirParametros(cab.kdf)
