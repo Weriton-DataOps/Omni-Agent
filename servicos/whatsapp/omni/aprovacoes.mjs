@@ -22,13 +22,14 @@ import { readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { arquivo, api, sessaoBot, dono, usuario, enviarAoDono, anotar } from './config.mjs'
 import {
+  FONTE_PEDIDO_DO_DONO,
   casaDaAutoridade,
   consultarAvaliador,
   consumirComandoDoDono,
   lerRegistroAutoridade,
   maquinaAtual,
   origemDoDono,
-  registrarComandoDoDono,
+  registrarPedidoDoDono,
   registrarReciboDoConsumo,
   resumoDaConsulta,
   revogarAutoridade
@@ -189,14 +190,18 @@ async function sincronizarComando({ waId, commit, comando, estado, mensagem, cas
     }
     if (ultima && !foiRevogada(ultima)) return { comando: ultima, citado: ultima }
     const quando = instante(mensagem)
-    const novo = await registrarComandoDoDono(casa, {
-      missao: { id: missaoId, geracao: (ultima?.missao.geracao ?? 0) + 1 },
-      classes: [EFEITO_DA_APROVACAO.classe],
-      alvos: [{ recurso: recursoDaAprovacao(commit, comando), operacoes: [OPERACAO_RODAR_APROVADO], ambiente: 'casa' }],
-      janela: { de: new Date(quando).toISOString(), ate: new Date(quando + VALIDADE_MS).toISOString() },
-      canal: CANAL_DA_REACAO,
-      evidencia: { algoritmo: 'sha256', valor: sha(waId) },
-      usoUnico: true
+    // EN2.2: o polegar do número do dono é o pedido dele com origem verificada; entra pela porta única.
+    const novo = await registrarPedidoDoDono(casa, {
+      fonte: { tipo: FONTE_PEDIDO_DO_DONO, origem: origemDoDono(CANAL_DA_REACAO) },
+      comando: {
+        missao: { id: missaoId, geracao: (ultima?.missao.geracao ?? 0) + 1 },
+        classes: [EFEITO_DA_APROVACAO.classe],
+        alvos: [{ recurso: recursoDaAprovacao(commit, comando), operacoes: [OPERACAO_RODAR_APROVADO], ambiente: 'casa' }],
+        janela: { de: new Date(quando).toISOString(), ate: new Date(quando + VALIDADE_MS).toISOString() },
+        canal: CANAL_DA_REACAO,
+        evidencia: { algoritmo: 'sha256', valor: sha(waId) },
+        usoUnico: true
+      }
     }, { unicoPorMissao: true })
     return { comando: novo, citado: novo }
   }

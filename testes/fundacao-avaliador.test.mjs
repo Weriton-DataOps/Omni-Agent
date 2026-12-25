@@ -234,23 +234,41 @@ test('paridade: esquemas do avaliador e do registro descrevem os mesmos campos e
 })
 
 // EN2.1: o inventário passa a sete juízes e a consulta nos três momentos ganha o consumidor declarado
-// (no mesmo commit em que este teste deixa de exigir módulo nulo). O sexto (envio a terceiro) e o
-// sétimo (aprovação por reação no WhatsApp) ficam para o inventário do EN2.4. Errata do inventário do
-// G0: o sétimo juiz não estava na lista; foi achado na execução do EN2.1, não pelo inventário.
-test('os sete juízes de hoje estão onde o inventário diz; a consulta nos três momentos tem o consumidor declarado (EN2.1)', async () => {
+// (no mesmo commit em que este teste deixa de exigir módulo nulo). O envio a terceiro e a aprovação
+// por reação no WhatsApp ficam para o inventário do EN2.4. Errata do inventário do G0: o juiz da
+// aprovação por reação não estava na lista; foi achado na execução do EN2.1, não pelo inventário.
+// EN2.2: a prosa do turno sai dos juízes atuais para os aposentados (a marca retirada não volta à fonte
+// nem ao dist que o hook carrega) e a evidência que não concede ganha o consumidor declarado: a porta do
+// pedido do dono no módulo do avaliador, no mesmo commit em que este teste deixa de exigir módulo nulo.
+test('os seis juízes de hoje estão onde o inventário diz; a prosa do turno está aposentada e não volta; consulta (EN2.1) e evidência que não concede (EN2.2) têm consumidor declarado', async () => {
   const politica = await lerJson('contratos', 'fundacao', 'avaliador.json')
-  assert.equal(politica.juizesAtuais.length, 7)
-  assert.deepEqual(politica.juizesAtuais.slice(5).map((juiz) => juiz.onde),
+  assert.deepEqual(politica.juizesAtuais.map((juiz) => juiz.id), [
+    'evaluate-authority-overcore', 'envelope-delegacao-autocorrecao', 'limites-do-despacho-actions',
+    'portao-needs-owner', 'autorizacao-de-envio-a-terceiro', 'aprovacao-por-reacao-no-whatsapp'
+  ])
+  assert.deepEqual(politica.juizesAtuais.slice(4).map((juiz) => juiz.onde),
     ['servicos/whatsapp/omni/terceiros.mjs', 'servicos/whatsapp/omni/aprovacoes.mjs'])
   for (const juiz of politica.juizesAtuais) {
     const fonte = await readFile(join(RAIZ_REPO, ...juiz.onde.split('/')), 'utf8')
     assert.ok(fonte.includes(juiz.marca), `${juiz.id}: ${juiz.marca} em ${juiz.onde}`)
   }
+  assert.deepEqual(politica.juizesAposentados.map((juiz) => [juiz.id, juiz.en, juiz.onde, juiz.marcaRetirada]),
+    [['prosa-do-turno', 'EN2.2', 'src/application/build-turn-context/build-turn-context.ts', 'autoridade operacional']])
+  for (const juiz of politica.juizesAposentados) {
+    for (const onde of [juiz.onde, juiz.onde.replace(/^src\//, 'dist/').replace(/\.ts$/, '.js')]) {
+      const fonte = await readFile(join(RAIZ_REPO, ...onde.split('/')), 'utf8')
+      assert.ok(!fonte.includes(juiz.marcaRetirada), `${juiz.id}: a marca retirada "${juiz.marcaRetirada}" voltou em ${onde}`)
+    }
+  }
   assert.deepEqual(politica.interface.momentos, MOMENTOS)
-  const { 'consulta-nos-tres-momentos': consulta, ...outras } = politica.aplicacao
+  const { 'consulta-nos-tres-momentos': consulta, 'evidencia-nao-concede': evidencia, ...outras } = politica.aplicacao
   assert.deepEqual(consulta, { en: 'EN2.1', modulo: 'runtime/autoridade-efeito.mjs', exportacao: 'consultarAvaliador' })
   assert.equal(typeof await consumidorDaConsulta(), 'function')
-  // O que é do EN2.2 e do EN2.4 continua sem consumidor.
+  assert.deepEqual(evidencia, { en: 'EN2.2', modulo: 'runtime/autoridade-efeito.mjs', exportacao: 'registrarPedidoDoDono' })
+  const daEvidencia = await import(new URL(`../${evidencia.modulo}`, import.meta.url))
+  assert.equal(typeof daEvidencia[evidencia.exportacao], 'function', `${evidencia.modulo}#${evidencia.exportacao}`)
+  // O que é do EN2.4 continua sem consumidor.
+  assert.deepEqual(Object.keys(outras), ['inventario-das-autorizacoes-permanentes'])
   for (const [nome, regra] of Object.entries(outras)) assert.equal(regra.modulo, null, nome)
   assert.match(politica.registroVivo.guarda, /<casa>\/autoridade\/registro\.json/)
   assert.match(politica.registroVivo.guarda, /fora do omni\.db/)

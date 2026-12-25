@@ -135,8 +135,9 @@ export function recursoDoPreparo(caminho) {
 
 /**
  * Escopo que o comando do dono precisa ter para publicar um item: preparar (B1) a release do
- * caminho e publicar (C) este item, com a fronteira de publicação externa aceita. É o que o EN2.2
- * (ou a tela) registra pelo `registrarComandoDoDono` depois de verificar o canal do dono.
+ * caminho e publicar (C) este item, com a fronteira de publicação externa aceita. É o que o pedido do
+ * dono com origem verificada registra pela porta do EN2.2 (`registrarPedidoDoDono`), depois de quem
+ * chama verificar o canal dele.
  */
 export function escopoDoComandoDePublicacao({ caminho, identidade, ambiente = AMBIENTE_PADRAO } = {}) {
   return {

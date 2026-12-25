@@ -4,10 +4,12 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
 import {
+  FONTE_PEDIDO_DO_DONO,
   caminhoRegistroAutoridade,
   lerRegistroAutoridade,
   maquinaAtual,
-  registrarComandoDoDono,
+  origemDoDono,
+  registrarPedidoDoDono,
   revogarAutoridade
 } from '../runtime/autoridade-efeito.mjs'
 import {
@@ -68,8 +70,9 @@ export function concederPreparoDaRotina(casa, { caminhos = ['personalidade', 'op
 }
 
 /**
- * Registra o comando do dono para publicar um item (pela API que o EN2.2 vai chamar) e devolve o
- * pedido de publicação que o cita. Nada é declarado pelo chamador além da citação.
+ * Registra o comando do dono para publicar um item pela porta do EN2.2 (o pedido do dono com origem
+ * verificada no canal dado) e devolve o pedido de publicação que o cita. Nada é declarado pelo
+ * chamador além da citação.
  */
 export async function comandoDePublicacao(casa, {
   caminho,
@@ -78,12 +81,15 @@ export async function comandoDePublicacao(casa, {
   janela = JANELA_LARGA,
   canal = 'sessao-pc-do-dono'
 } = {}) {
-  const comando = await registrarComandoDoDono(casa, {
-    missao,
-    ...escopoDoComandoDePublicacao({ caminho, identidade }),
-    janela,
-    canal,
-    evidencia: EVIDENCIA_DE_TESTE
+  const comando = await registrarPedidoDoDono(casa, {
+    fonte: { tipo: FONTE_PEDIDO_DO_DONO, origem: origemDoDono(canal) },
+    comando: {
+      missao,
+      ...escopoDoComandoDePublicacao({ caminho, identidade }),
+      janela,
+      canal,
+      evidencia: EVIDENCIA_DE_TESTE
+    }
   })
   return { publicar: true, classe: 'C', comando: { id: comando.id, geracao: comando.geracao }, missao: { ...missao } }
 }

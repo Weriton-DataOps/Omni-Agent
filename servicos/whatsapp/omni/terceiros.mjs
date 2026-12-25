@@ -24,13 +24,14 @@ import { api, arquivo, sessaoBot, sessaoPessoal, dono, usuario, voz, enviarAoDon
 import { turnosHumanosRecentes } from './sessao-pc.mjs'
 import {
   CANAIS_DO_DONO,
+  FONTE_PEDIDO_DO_DONO,
   casaDaAutoridade,
   consultarAvaliador,
   executarEfeitoComAutoridade,
   maquinaAtual,
   origemDoDono,
   reciboDeAutoridade,
-  registrarComandoDoDono,
+  registrarPedidoDoDono,
   resumoDaConsulta
 } from '../../../runtime/autoridade-efeito.mjs'
 
@@ -220,14 +221,18 @@ export async function registrarAutorizacaoDoEnvio({ casa = casaDaAutoridade(), c
   const missao = missaoDoEnvio(chave)
   let comando
   try {
-    comando = await registrarComandoDoDono(casa, {
-      missao,
-      classes: [EFEITO_ENVIO_TERCEIRO.classe],
-      alvos: [{ recurso: recursoDoEnvio(contato), operacoes: [OPERACAO_ENVIO_TERCEIRO], ambiente: 'casa' }],
-      fronteiras: [...EFEITO_ENVIO_TERCEIRO.fronteiras],
-      janela: { de: new Date(quando).toISOString(), ate: new Date(quando + JANELA_MS).toISOString() },
-      canal,
-      evidencia: { algoritmo: 'sha256', valor: sha(chave) }
+    // EN2.2: a autorização literal, verificada no canal do dono, é o pedido dele com origem verificada.
+    comando = await registrarPedidoDoDono(casa, {
+      fonte: { tipo: FONTE_PEDIDO_DO_DONO, origem: origemDoDono(canal) },
+      comando: {
+        missao,
+        classes: [EFEITO_ENVIO_TERCEIRO.classe],
+        alvos: [{ recurso: recursoDoEnvio(contato), operacoes: [OPERACAO_ENVIO_TERCEIRO], ambiente: 'casa' }],
+        fronteiras: [...EFEITO_ENVIO_TERCEIRO.fronteiras],
+        janela: { de: new Date(quando).toISOString(), ate: new Date(quando + JANELA_MS).toISOString() },
+        canal,
+        evidencia: { algoritmo: 'sha256', valor: sha(chave) }
+      }
     }, { unicoPorMissao: true })
   } catch (e) {
     // Registro indisponível (lock ocupado, EPERM do Windows, versão futura): nega, não atravessa como exceção.

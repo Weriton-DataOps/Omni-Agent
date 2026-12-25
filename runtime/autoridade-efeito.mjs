@@ -10,6 +10,8 @@
 // - concessão de política no formato de 106.2b (vigente, no escopo, na máquina e no prazo).
 // Nunca concede: memória, texto de missão, pedido citado, comentário de agente, envelope montado pelo
 // próprio solicitante, configuração do host (autoMode). Origem indeterminada só lê.
+// EN2.2: o pedido do dono com origem verificada é uma das fontes que o avaliador lê e entra no registro
+// por uma porta só (registrarPedidoDoDono); a evidência é recusada nessa porta, sem gravar.
 // A autorização permanente antiga de autocorreção (autoridade.json, standingSelfCorrection) e as
 // fontes legacy-unscoped e untracked-delegation são reconhecidas e nunca viram concessão: a decisão
 // D5 do dono ainda não saiu, e este módulo não cria, amplia nem extingue nenhuma delas.
@@ -454,10 +456,11 @@ const ENTRADA_COMANDO_OBRIGATORIA = Object.freeze(['missao', 'classes', 'alvos',
 const ENTRADA_COMANDO_OPCIONAL = Object.freeze(['fronteiras', 'maquina', 'usoUnico'])
 
 /**
- * API que o EN2.2 chama depois de verificar o comando do dono no canal dele: grava o comando direto
- * autenticado. A entrada é fechada e não tem lugar para texto: a evidência é só a referência por hash.
- * Quem chama responde pela verificação do canal; memória, missão, pedido citado, comentário de agente,
- * envelope do solicitante e configuração do host nunca chegam aqui (guarda de chamadores no teste).
+ * Grava o comando direto autenticado do dono. Em produção só a porta do EN2.2 (`registrarPedidoDoDono`)
+ * chama esta função, depois de conferir que a fonte é o pedido do dono com origem verificada. A entrada
+ * é fechada e não tem lugar para texto: a evidência é só a referência por hash. Memória, missão, pedido
+ * citado, comentário de agente, envelope do solicitante e configuração do host nunca chegam aqui
+ * (recusados na porta; guarda de chamadores no teste).
  * `unicoPorMissao`: se a missão (ID e geração) já tem comando, devolve o que existe, sem gravar outro;
  * assim uma revogação do dono não se contorna registrando a mesma autorização de novo. `usoUnico`
  * (entrada): o comando vale um consumo só, gravado no registro por `consumirComandoDoDono`. O instante
@@ -501,6 +504,55 @@ export async function registrarComandoDoDono(casa, entrada, { unicoPorMissao = f
     registro.comandos.push(comando)
     return { valor: structuredClone(comando) }
   })
+}
+
+// EN2.2 · Evidência não concede (r34 RI.5, linha "45 (fim)"; 65; 106.2). Memória, decisão recuperada,
+// missão retomada e pedido citado são evidência, nunca concessão; o pedido do dono com origem verificada
+// é uma das fontes que o avaliador lê. Aqui isso é executável: uma fonte só vira comando no registro se
+// for o pedido do dono com a origem verificada no canal dele; qualquer outra (inclusive tipo
+// desconhecido) é evidência e a porta recusa, sem gravar. O avaliador continua um só (decidirAutoridade).
+export const FONTE_PEDIDO_DO_DONO = 'pedido-do-dono'
+export const FONTES_SO_EVIDENCIA = Object.freeze([
+  'memoria', 'decisao-recuperada', 'missao-retomada', 'pedido-citado',
+  'texto-de-terceiro', 'comentario-de-agente', 'envelope-do-solicitante', 'configuracao-do-host'
+])
+export const PAPEL_FONTE_DO_AVALIADOR = 'fonte-do-avaliador'
+export const PAPEL_EVIDENCIA = 'evidencia'
+
+/**
+ * Papel de uma fonte para o avaliador. Só `{ tipo: 'pedido-do-dono', origem }` com a origem do dono
+ * verificada (modo direto, canal do dono, verificada) é fonte; o resto é evidência. A fonte é fechada:
+ * campo a mais (texto, autorização declarada) também a torna evidência. Nunca lança.
+ */
+export function papelDaFonte(fonte) {
+  const erros = []
+  if (!conferirChaves(fonte, 'fonte', erros, ['tipo', 'origem']) || erros.length > 0) return PAPEL_EVIDENCIA
+  if (fonte.tipo !== FONTE_PEDIDO_DO_DONO) return PAPEL_EVIDENCIA
+  if (!conferirChaves(fonte.origem, 'fonte.origem', erros, ['modo', 'canal', 'verificada']) || erros.length > 0) return PAPEL_EVIDENCIA
+  const { modo, canal, verificada } = fonte.origem
+  return modo === 'direto' && verificada === true && CANAIS_DO_DONO.includes(canal) ? PAPEL_FONTE_DO_AVALIADOR : PAPEL_EVIDENCIA
+}
+
+function evidenciaNaoConcede(mensagem) {
+  return Object.assign(new Error(mensagem), { code: 'OMNI_EVIDENCIA_NAO_CONCEDE' })
+}
+
+/**
+ * A porta do EN2.2: o pedido do dono, com a origem já verificada por quem chama no canal dele (reação
+ * do número do dono, autorização literal no chat do bot ou na sessão do PC), entra no registro como
+ * comando direto: a fonte que o avaliador lê. Evidência nunca entra por aqui. O canal gravado no
+ * comando é o da origem verificada; declarar um canal e gravar outro é recusado. Mesmas opções e mesmo
+ * retorno de `registrarComandoDoDono`, que só esta porta chama em produção (guarda no teste).
+ */
+export async function registrarPedidoDoDono(casa, { fonte, comando } = {}, opcoes = {}) {
+  if (papelDaFonte(fonte) !== PAPEL_FONTE_DO_AVALIADOR) {
+    const tipo = ehObjeto(fonte) && typeof fonte.tipo === 'string' && SEM_ESPACO.test(fonte.tipo) ? fonte.tipo.slice(0, 60) : 'fonte-sem-tipo'
+    throw evidenciaNaoConcede(`Evidencia nao concede: ${tipo} nao vira comando do dono; so o pedido do dono com origem verificada entra no registro.`)
+  }
+  if (!ehObjeto(comando) || comando.canal !== fonte.origem.canal) {
+    throw evidenciaNaoConcede('O comando do dono grava o mesmo canal verificado da origem do pedido.')
+  }
+  return registrarComandoDoDono(casa, comando, opcoes)
 }
 
 /**
