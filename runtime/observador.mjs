@@ -413,7 +413,8 @@ export async function observarPrompt(casa, input) {
       const improvement = await proporMelhoriaOperacional(casa, {
         category: 'owner-correction',
         destination: correction.destination,
-        statement: correction.statement
+        statement: correction.statement,
+        patternId: failure.pattern?.id ?? null
       })
       let materialization = null
       if (improvement.candidate?.status === 'ready') {
@@ -474,7 +475,8 @@ export async function observarFerramenta(casa, input) {
     improvement = await proporMelhoriaOperacional(casa, {
       category: 'repeated-tool-failure',
       destination: 'procedure',
-      statement: `Quando ${toolName} falhar por ${failureClass}, ${recuperacaoParaClasse(failureClass)}.`
+      statement: `Quando ${toolName} falhar por ${failureClass}, ${recuperacaoParaClasse(failureClass)}.`,
+      patternId: failure.pattern?.id ?? null
     })
     if (improvement.candidate?.status === 'ready') {
       materialization = await materializarMelhoriaComBaselineConfigurada(casa, improvement.candidate.id)

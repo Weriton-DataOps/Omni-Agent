@@ -25,7 +25,7 @@
           "approval", "promotion", "createdAt", "updatedAt"
         ],
         "properties": {
-          "id": { "type": "string", "pattern": "^improvement-" },
+          "id": { "type": "string", "pattern": "^(?:improvement|proposal)-" },
           "category": {
             "enum": ["learning", "shortcut", "bug-fix", "new-knowledge", "new-procedure", "new-capability", "failure-pattern", "agent-improvement"]
           },

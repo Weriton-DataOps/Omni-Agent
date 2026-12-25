@@ -40,7 +40,7 @@
       "validation": { "mode": "json-schema", "decoder": "runtime/autoaperfeicoamento.mjs", "schema": "contratos/aprendizado/autoaperfeicoamento.schema.json", "parityTest": "testes/autoaperfeicoamento.test.mjs" },
       "privacy": { "classification": "public-contract", "rawUserData": false },
       "payload": { "mode": "direct", "target": null },
-      "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/aprendizado/autoaperfeicoamento.schema.json", "canonicalSha256": "13c2f12238bded8fbad2164fa06037386a51a77a2ed6ab190e81462e7978393e", "typeMode": "runtime-structural", "typeSource": "runtime/autoaperfeicoamento.mjs", "bindingSource": null, "parityTest": "testes/autoaperfeicoamento.test.mjs" }
+      "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/aprendizado/autoaperfeicoamento.schema.json", "canonicalSha256": "8acc82d150ca472add05bc5764e41bafb4b416ed2b255e0668f64abb2bbe878a", "typeMode": "runtime-structural", "typeSource": "runtime/autoaperfeicoamento.mjs", "bindingSource": null, "parityTest": "testes/autoaperfeicoamento.test.mjs" }
     },
     {
       "path": "contratos/aprendizado/falhas.json",

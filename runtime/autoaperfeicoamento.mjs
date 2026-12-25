@@ -12,6 +12,10 @@ import { recibosAtivos, registrarRecibo } from './recibos-evolucao.mjs'
 
 export const SELF_IMPROVEMENT_SCHEMA_VERSION = 1
 export const SELF_IMPROVEMENT_PIPELINE_VERSION = 1
+// EN3.3 (V2): proposta nova nasce com prefixo próprio, distinto da candidata operacional
+// (improvement-). As antigas seguem válidas com o prefixo de origem: nada é renomeado.
+export const PREFIXO_PROPOSTA = 'proposal-'
+const PREFIXO_PROPOSTA_VALIDO = /^(?:improvement|proposal)-/
 
 const POLICY_PATH = new URL('../contratos/aprendizado/autoaperfeicoamento.json', import.meta.url)
 const STATUS = new Set(['draft', 'evaluated', 'approved', 'rejected', 'materialized-pending-version', 'retracted'])
@@ -168,7 +172,7 @@ function propostaValida(item, policy) {
   return Boolean(
     item &&
       typeof item.id === 'string' &&
-      item.id.startsWith('improvement-') &&
+      PREFIXO_PROPOSTA_VALIDO.test(item.id) &&
       policy.categories.includes(item.category) &&
       policy.destinations.includes(item.destination) &&
       STATUS.has(item.status) &&
@@ -411,7 +415,7 @@ export async function proporMelhoriaDeAtalho(casa, shortcutId, { now } = {}) {
     )
     if (existing) return { result: 'existing', proposal: existing }
     const proposal = {
-      id: `improvement-${randomUUID()}`,
+      id: `proposal-${randomUUID()}`,
       category: 'shortcut',
       destination: classificarAprendizado({ useful: true, reusable: true }),
       status: 'draft',
@@ -461,7 +465,7 @@ export async function proporMelhoriaDeFalha(casa, patternId, { now } = {}) {
     const successfulFixTests = pattern.fixTests.filter((item) => item.success && item.consistent).length
     const destination = classificarDestinoFalha(pattern)
     const proposal = {
-      id: `improvement-${randomUUID()}`,
+      id: `proposal-${randomUUID()}`,
       category: 'failure-pattern',
       destination,
       status: 'draft',
