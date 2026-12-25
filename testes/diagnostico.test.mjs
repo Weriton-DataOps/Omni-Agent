@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -76,6 +77,30 @@ test('diagnostico sem store nao cria nada nem inventa sessao carregada', async (
     assert.equal(result.overcore.status, 'unverified')
     assert.equal(result.degradacoes?.registro, 'ausente')
     assert.deepEqual(await readdir(home), [])
+  } finally { await rm(home, { recursive: true, force: true }) }
+})
+
+// EN4.3 (r35; V20): o diagnóstico mostra numa linha o estado do guardião lido do readback da sessão
+// carregada; não lê nenhum artefato de guarda por conta própria.
+test('diagnostico mostra uma linha do estado do guardiao lida do readback da sessao', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'omni-diagnostic-guardiao-'))
+  try {
+    const root = fileURLToPath(new URL('../', import.meta.url))
+    const sessao = 'sessao-diagnostico-guardiao'
+    const id = createHash('sha256').update(sessao).digest('hex')
+    await mkdir(join(home, 'runtime', 'loaded-sessions'), { recursive: true })
+    await writeFile(join(home, 'runtime', 'loaded-sessions', `${id}.json`), JSON.stringify({
+      schemaVersion: 1, version: '0.0.0', integrity: 'verified',
+      guardiao: { estado: 'divergente', versaoPreparada: '9.9.9', preparado: true, ativo: false,
+        trocaBloqueada: 'equivalencia-nao-provada', divergencias: ['guardiao-global-x-versionado-instalado'], avisos: [],
+        itens: [], troca: { classe: 'D', dono: 'proprietario', automatica: false } }
+    }))
+    const result = await diagnosticarRuntime(home, root, sessao, {})
+    assert.match(result.guardiao, /^guardião: divergente/)
+    assert.match(result.guardiao, /equivalencia-nao-provada/)
+    assert.doesNotMatch(result.guardiao, /\n/)
+    const semSessao = await diagnosticarRuntime(home, root, 'sessao-sem-readback', {})
+    assert.match(semSessao.guardiao, /^guardião: sem readback/)
   } finally { await rm(home, { recursive: true, force: true }) }
 })
 

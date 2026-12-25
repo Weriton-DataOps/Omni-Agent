@@ -17,6 +17,11 @@ import {
   verificarPasse
 } from './passe.mjs'
 
+// EN4.3 (r35; V20): carimbo da versão deste guardião. O readback por raiz (runtime/readback-guardiao.mjs)
+// lê esta linha sem importar o módulo e calcula o sha256 do arquivo na hora da leitura. Versão nova só
+// fica preparada na release: quem troca o guardião vivo é o dono.
+export const VERSAO_GUARDIAO = '1.0.0'
+
 const FORMAS_HISTORICAS = Object.freeze([
   {
     id: 'bash-heredoc-write',
