@@ -11,6 +11,7 @@ import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
+import { OPERACAO_MIGRACAO, exigirConferenciaNaTrava } from '../conferencia-raiz.mjs'
 import { BANCOS } from './esquemas.mjs'
 
 export const ESPERA_OCUPADO_MS = 5_000
@@ -183,6 +184,8 @@ export function aplicarMigracoes(db, migracoes) {
         conferir(outra.sha256)
         return
       }
+      // EN4.1: dentro de um hook, a raiz instalada é conferida de novo aqui, com a trava na mão.
+      exigirConferenciaNaTrava('antes-da-migracao', { operacao: OPERACAO_MIGRACAO })
       db.exec(migracao.sql)
       db.prepare('INSERT INTO _migracoes (versao, nome, sha256, aplicada_em) VALUES (?, ?, ?, ?)')
         .run(migracao.versao, migracao.nome, assinatura, agoraIso())
@@ -216,6 +219,8 @@ export function abrirBanco(arquivo, migracoes = [], env = process.env) {
   const { DatabaseSync } = carregarSqlite(env)
   const recusa = recusaDeMigracao.getStore()
   if (recusa && migracoes.length > 0 && !existsSync(arquivo)) throw new MigracaoRecusadaError(recusa.motivo)
+  // EN4.1: banco novo é migração inteira; dentro de um hook, confere antes de criar o arquivo.
+  if (migracoes.length > 0 && !existsSync(arquivo)) exigirConferenciaNaTrava('antes-da-migracao', { operacao: OPERACAO_MIGRACAO })
   mkdirSync(dirname(arquivo), { recursive: true })
   const db = new DatabaseSync(arquivo)
   try {

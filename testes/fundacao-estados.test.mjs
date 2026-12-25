@@ -1,6 +1,6 @@
 // EN0.5 · Contrato de estados com dono e validade; terminal como invariante. Verdes: a tabela é
 // coerente, o validador puro decide e recusa com motivo, o JSON canônico e o módulo são o mesmo
-// contrato. Todo: os consumidores que ainda não aplicam o contrato (ponte e porta de ativação).
+// contrato. Consumidores: a ponte (EN1.3) e a porta de ativação (EN4.2, runtime/porta-ativacao.mjs).
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -213,9 +213,7 @@ test('concluída → na fila por comentário é transição recusada: a ponte n�
   assert.deepEqual(recusadasPeloContrato, [], MSG_EN05_PONTE)
 })
 
-test('falha parcial com ponteiro mudado grava ativação incerta, nunca preparado', {
-  todo: 'EN4.2 · AC25 — a porta de ativação aplica o contrato de estados'
-}, async () => {
+test('falha parcial com ponteiro mudado grava ativação incerta, nunca preparado', async () => {
   const aplicador = APLICACAO['ativacao-falha-parcial']
   assert.ok(typeof aplicador.modulo === 'string' && typeof aplicador.exportacao === 'string', MSG_EN05_ATIVACAO)
   const modulo = await import(new URL(`../${aplicador.modulo}`, import.meta.url))

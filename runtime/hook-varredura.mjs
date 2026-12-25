@@ -5,7 +5,14 @@ import { fileURLToPath } from 'node:url'
 import { auditarSaudeSistema } from './auditoria-sistema.mjs'
 import { processarReleasePendenteMelhoria } from './automacao-melhorias.mjs'
 import { comMigracaoRecusada } from './casa/banco.mjs'
-import { OPERACAO_MIGRACAO, consultarManifesto, lerCompatibilidade } from './compatibilidade-raiz.mjs'
+import {
+  OPERACAO_MIGRACAO,
+  consultarManifesto,
+  criarConferente,
+  lerCompatibilidade,
+  saidaDaCompatibilidade
+} from './compatibilidade-raiz.mjs'
+import { comConferenciaNaTrava, conferirCom } from './conferencia-raiz.mjs'
 import { processarFilaEvalPersonalidade } from './executor-eval-personalidade.mjs'
 import { casaDoOmni } from './memoria.mjs'
 import { registrarTelemetriaAutocorrecao } from './telemetria-autocorrecao.mjs'
@@ -104,16 +111,24 @@ export async function tratarHookVarredura(input, env = process.env, deps = {}) {
       ]
       // EN1.7: manifesto consultado dentro da trava, antes de qualquer etapa. Etapa recusada diante da
       // raiz instalada não roda; migração recusada vale para tudo que abre banco. Nunca reinicia nada.
-      const manifesto = consultarManifesto(deps.compatibilidade ?? await lerCompatibilidade(env),
+      const compatibilidade = deps.compatibilidade ?? await lerCompatibilidade(env)
+      const manifesto = consultarManifesto(compatibilidade,
         [...stages.map((stage) => `varredura.${stage.id}`), OPERACAO_MIGRACAO])
-      const naRaiz = (run) => manifesto.pode(OPERACAO_MIGRACAO) ? run() : comMigracaoRecusada('raiz-divergente', run)
+      // EN4.1: o conferente leva a conferência inicial até a trava de cada efeito (etapa, migração,
+      // commit, push, instalação). Se a instalada mudar no meio, o que não é seguro deixa de rodar.
+      const conferente = criarConferente(compatibilidade, { env })
+      const naRaiz = (operacao, run) => comConferenciaNaTrava(conferente, operacao, () =>
+        manifesto.pode(OPERACAO_MIGRACAO) ? run() : comMigracaoRecusada('raiz-divergente', run))
       for (const stage of stages) {
-        if (!manifesto.pode(`varredura.${stage.id}`)) continue
+        const operacao = `varredura.${stage.id}`
+        if (!manifesto.pode(operacao)) continue
+        // EN4.1: de novo, dentro da trava da manutenção, imediatamente antes da etapa.
+        if (conferirCom(conferente, operacao, 'antes-da-etapa')) continue
         try {
           outcomes.push({
             stage: stage.id,
             status: 'fulfilled',
-            resultFingerprint: fingerprintResultado(await naRaiz(stage.run))
+            resultFingerprint: fingerprintResultado(await naRaiz(operacao, stage.run))
           })
         } catch (error) {
           outcomes.push({
@@ -123,23 +138,28 @@ export async function tratarHookVarredura(input, env = process.env, deps = {}) {
           })
         }
       }
+      let telemetryError = null
       try {
-        await naRaiz(() => (deps.registrarTelemetriaAutocorrecao ?? registrarTelemetriaAutocorrecao)(casa, {
+        await naRaiz('varredura.telemetria', () => (deps.registrarTelemetriaAutocorrecao ?? registrarTelemetriaAutocorrecao)(casa, {
           profile: 'maintenance',
           event: input.hook_event_name,
           stages: outcomes
         }))
-        return { suppressOutput: true, maintenance: 'completed', telemetry: 'persisted', stages: outcomes, ...manifesto.saida }
       } catch (error) {
-        return {
-          ...maintenanceDegradedOutput(error),
-          maintenance: 'completed-degraded',
-          telemetry: 'rejected',
-          telemetryErrorFingerprint: fingerprintErro(error),
-          ...codigoDaTelemetria(error),
-          stages: outcomes,
-          ...manifesto.saida
-        }
+        telemetryError = error
+      }
+      const saidaCompatibilidade = await saidaDaCompatibilidade(manifesto, conferente, { casa, sessionId: input.session_id })
+      if (!telemetryError) {
+        return { suppressOutput: true, maintenance: 'completed', telemetry: 'persisted', stages: outcomes, ...saidaCompatibilidade }
+      }
+      return {
+        ...maintenanceDegradedOutput(telemetryError),
+        maintenance: 'completed-degraded',
+        telemetry: 'rejected',
+        telemetryErrorFingerprint: fingerprintErro(telemetryError),
+        ...codigoDaTelemetria(telemetryError),
+        stages: outcomes,
+        ...saidaCompatibilidade
       }
     })
   } catch (error) {

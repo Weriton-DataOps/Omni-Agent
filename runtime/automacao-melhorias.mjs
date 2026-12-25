@@ -17,6 +17,7 @@ import {
   registrarReadbackOperacionalCarregado,
   registrarReadbackOperacionalInstalado
 } from './evolucao.mjs'
+import { RESULTADO_RECUSADO } from './conferencia-raiz.mjs'
 import { lerChaveIsolamento } from './ramo-isolado.mjs'
 import { marcarArtefatoAusente, registrarLicoesDasEntidades } from './registro-entidades.mjs'
 import { verificarIntegridadeRelease } from './integridade-release.mjs'
@@ -1293,6 +1294,11 @@ export async function processarReleasePendenteMelhoria(casa, {
   if (release.result === 'artifact-missing') {
     // A release confirmou a ausência (corrida depois da conferência de presença): mesmo terminal.
     return terminarPorArtefatoAusente(casa, job.id, candidate, release.reason ?? 'artifact-missing', timestamp)
+  }
+  if (release.result === RESULTADO_RECUSADO) {
+    // EN4.1: a raiz instalada mudou no meio e a trava da release recusou. Não é falha da release: sem
+    // tentativa gasta nem espera, a próxima varredura na raiz certa retoma.
+    return { result: release.result, releaseResult: release.result, job }
   }
   await sincronizarAutomacaoMelhorias(casa, { at: timestamp })
   const currentCycle = await lerCicloOperacional(casa)

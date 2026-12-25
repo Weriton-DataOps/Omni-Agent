@@ -793,8 +793,8 @@
     },
     "manifesto-aplicado-na-trava": {
       "en": "EN4.1",
-      "modulo": null,
-      "exportacao": null
+      "modulo": "runtime/compatibilidade-raiz.mjs",
+      "exportacao": "criarConferente"
     },
     "migracao-so-pela-porta": {
       "en": "EN4.4",

@@ -95,8 +95,9 @@ missão" exige versão nova de `avaliador.schema.json` na EN2.1, com teste e car
   `testes/v29-autoridade-fora-da-personalidade.test.mjs`); a entrada saiu do registro.
 - **F14** (`testes/self-repair-run.typescript.test.ts`, telemetria com 4 das 6 etapas): fora da lista
   da r34; só roda depois de `build:test:ts`, que o G0 não executou; inverte na **EN3.4**.
-- **C01** (`testes/release-session.test.mjs`): cobertura faltante, sem defeito afirmado; ganha o caso
-  do Q17 (divergência instalada × carregada vira aviso único) na **EN4.1**.
+- **C01** (`testes/release-session.test.mjs`): cobertura faltante, sem defeito afirmado; ganhou o caso
+  do Q17 (divergência instalada × carregada vira aviso único por sessão, sem bloquear a observação
+  segura) na **EN4.1**; a entrada saiu do registro.
 - **Cursor da varredura sem teste = cobertura faltante AOE3.** A r34 (AO E3, V36) fala em testes que
   fixam o cursor por data, mas nenhum caso de `testes/varredura-diaria.test.mjs` nem de
   `testes/hook-varredura.test.mjs` afirma o cursor (`examinadosSemFixador` em

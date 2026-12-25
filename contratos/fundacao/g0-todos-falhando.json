@@ -13,15 +13,6 @@
       "mensagem": "EN5.3/AC30: o evento que o ciclo operacional grava hoje (observarEvento) não passa no envelope v1: faltam esquema e contrato, máquina, produtor com versão e raiz, canal, tipo, sessão, projeto, referências e registradoEm"
     },
     {
-      "arquivo": "testes/fundacao-estados.test.mjs",
-      "teste": "falha parcial com ponteiro mudado grava ativação incerta, nunca preparado",
-      "contrato": "EN0.5",
-      "en": "EN4.2",
-      "ac": "AC25",
-      "erro": "AssertionError",
-      "mensagem": "EN4.2/AC25: nenhum consumidor aplica a regra ativacao-falha-parcial; falha parcial com ponteiro mudado não tem quem grave ativação incerta em vez de preparado"
-    },
-    {
       "arquivo": "testes/fundacao-registro-turno.test.mjs",
       "teste": "o compositor entrega o registro do turno com o hash do contexto composto",
       "contrato": "EN0.7",

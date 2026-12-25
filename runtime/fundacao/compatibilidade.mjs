@@ -133,7 +133,7 @@ export const OPERACOES = congelar([
 
 export const APLICACAO = congelar({
   'hook-consulta-manifesto': { en: 'EN1.7', modulo: 'runtime/compatibilidade-raiz.mjs', exportacao: 'consultarManifesto' },
-  'manifesto-aplicado-na-trava': { en: 'EN4.1', modulo: null, exportacao: null },
+  'manifesto-aplicado-na-trava': { en: 'EN4.1', modulo: 'runtime/compatibilidade-raiz.mjs', exportacao: 'criarConferente' },
   'migracao-so-pela-porta': { en: 'EN4.4', modulo: null, exportacao: null }
 })
 

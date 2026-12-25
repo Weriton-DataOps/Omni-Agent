@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -23,7 +24,9 @@ import * as avaliadorFundacao from '../runtime/fundacao/avaliador.mjs'
 const { decidirPublicacao, lerContratoPublicacao } = publicacaoModulo
 import { calcularFingerprintPayload } from '../runtime/integridade-release.mjs'
 import { tratarHookReleaseLoaded } from '../runtime/hook-release-loaded.mjs'
-import { compatibilidadeNaPropriaRaiz } from '../runtime/compatibilidade-raiz.mjs'
+import { compatibilidadeNaPropriaRaiz, criarConferente } from '../runtime/compatibilidade-raiz.mjs'
+import { comConferenciaNaTrava } from '../runtime/conferencia-raiz.mjs'
+import { manifestoDaRaiz } from '../runtime/fundacao/compatibilidade.mjs'
 import { revogarAutoridade } from '../runtime/autoridade-efeito.mjs'
 import {
   MISSAO_DE_TESTE,
@@ -1404,5 +1407,109 @@ test('revogada com a instalacao em curso: incerta, com a leitura de volta na rai
     assert.doesNotMatch(JSON.stringify(gravada.authority), /SEGREDO|personality-auto-release-test/)
   } finally {
     await cleanup(root, casa)
+  }
+})
+
+// EN4.1 · manifesto aplicado dentro da trava da release (r35; V21). O conferente nasce na conferência
+// inicial do hook; a release confere de novo, com a trava na mão, antes de cada efeito.
+async function instalacaoFixture() {
+  const base = await mkdtemp(join(tmpdir(), 'omni-en41-instalacao-'))
+  const instalar = async (versao, sha) => {
+    await mkdir(join(base, 'versoes'), { recursive: true })
+    await writeFile(join(base, 'versoes', 'atual.json'), JSON.stringify({ sha, versao }), 'utf8')
+  }
+  return { base, instalar, env: { OMNI_INSTALACAO: base } }
+}
+
+test('EN4.1 V21: release no contexto de um hook em raiz antiga recusa dentro da trava antes de preparar', async () => {
+  const { root, casa, evaluatedPayloadFingerprint } = await fixture()
+  const git = repositoryFixture()
+  const gateCalls = { count: 0 }
+  const installCalls = { count: 0 }
+  const pkgBefore = await readFile(join(root, 'package.json'), 'utf8')
+  try {
+    const { carregado } = compatibilidadeNaPropriaRaiz(SOURCE_PLUGIN_ROOT)
+    const sha = 'b'.repeat(40)
+    const atual = { versao: '99.0.0', sha, manifesto: manifestoDaRaiz({ versao: '99.0.0', sha, bancos: carregado.esquema.bancos }) }
+    const conferente = criarConferente({ carregado, atual }, { env: {} })
+    const publicacao = await classeC(casa, evaluatedPayloadFingerprint)
+    const result = await comConferenciaNaTrava(conferente, 'varredura.personality-eval', () => prepararReleaseAutonomaPersonalidade({
+      casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
+      runGates: gatesFixture(gateCalls), installAndReadback: installFixture(installCalls), publicacao
+    }))
+    assert.equal(result.result, 'recusado-pela-compatibilidade')
+    assert.deepEqual([result.compatibilidade.momento, result.compatibilidade.decisao, result.compatibilidade.motivo],
+      ['antes-do-preparo', 'recusar', 'raiz-divergente'])
+    assert.deepEqual([git.calls.status, git.calls.commit, git.calls.push, gateCalls.count, installCalls.count], [0, 0, 0, 0, 0])
+    assert.equal(await readFile(join(root, 'package.json'), 'utf8'), pkgBefore)
+    assert.equal(existsSync(caminhoDoEstadoReleaseAutonoma(casa)), false, 'nenhum estado de release gravado')
+  } finally {
+    await cleanup(root, casa)
+  }
+})
+
+test('EN4.1: troca de raiz entre a conferência e o commit é pega dentro da trava; a árvore volta e nada é gravado', async () => {
+  const { root, casa, evaluatedPayloadFingerprint } = await fixture()
+  const { base, instalar, env } = await instalacaoFixture()
+  const git = repositoryFixture()
+  const installCalls = { count: 0 }
+  const pkgBefore = await readFile(join(root, 'package.json'), 'utf8')
+  try {
+    await instalar('0.45.1', 'c'.repeat(40))
+    const conferente = criarConferente(compatibilidadeNaPropriaRaiz(SOURCE_PLUGIN_ROOT), { env })
+    const publicacao = await classeC(casa, evaluatedPayloadFingerprint)
+    const result = await comConferenciaNaTrava(conferente, 'varredura.personality-eval', () => prepararReleaseAutonomaPersonalidade({
+      casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
+      // Os gates rodam com a trava da release na mão; outra sessão instala a raiz nova nesse intervalo.
+      runGates: async (...args) => {
+        await instalar('99.0.0', 'b'.repeat(40))
+        return gatesFixture({ count: 0 })(...args)
+      },
+      installAndReadback: installFixture(installCalls),
+      publicacao
+    }))
+    assert.equal(result.result, 'recusado-pela-compatibilidade')
+    assert.deepEqual([result.compatibilidade.momento, result.compatibilidade.motivo], ['antes-do-commit', 'raiz-trocada'])
+    assert.equal(result.workingTree, 'restored')
+    assert.deepEqual([git.calls.commit, git.calls.push, installCalls.count], [0, 0, 0])
+    assert.equal(await readFile(join(root, 'package.json'), 'utf8'), pkgBefore, 'a árvore volta ao que era')
+    assert.equal(existsSync(caminhoDoEstadoReleaseAutonoma(casa)), false, 'nenhum estado de release gravado')
+  } finally {
+    await cleanup(root, casa, base)
+  }
+})
+
+test('EN4.1: troca de raiz entre o commit e o push: nada sai, a transação fica committed para a raiz certa retomar', async () => {
+  const { root, casa, evaluatedPayloadFingerprint } = await fixture()
+  const { base, instalar, env } = await instalacaoFixture()
+  const git = repositoryFixture()
+  const installCalls = { count: 0 }
+  try {
+    await instalar('0.45.1', 'c'.repeat(40))
+    const conferente = criarConferente(compatibilidadeNaPropriaRaiz(SOURCE_PLUGIN_ROOT), { env })
+    const publicacao = await classeC(casa, evaluatedPayloadFingerprint)
+    const commitOriginal = git.adapter.commit
+    git.adapter.commit = async (...args) => {
+      const feito = await commitOriginal(...args)
+      await instalar('99.0.0', 'b'.repeat(40))
+      return feito
+    }
+    const pedido = {
+      casa, sourceRepository: root, run: passedRun(evaluatedPayloadFingerprint), repository: git.adapter,
+      runGates: gatesFixture({ count: 0 }), installAndReadback: installFixture(installCalls), publicacao
+    }
+    const result = await comConferenciaNaTrava(conferente, 'varredura.personality-eval', () => prepararReleaseAutonomaPersonalidade(pedido))
+    assert.equal(result.result, 'recusado-pela-compatibilidade')
+    assert.deepEqual([result.compatibilidade.momento, result.compatibilidade.motivo], ['antes-do-push', 'raiz-trocada'])
+    assert.equal(result.stage, 'committed')
+    assert.deepEqual([git.calls.commit, git.calls.push, installCalls.count], [1, 0, 0])
+    const gravada = Object.values(JSON.parse(await readFile(caminhoDoEstadoReleaseAutonoma(casa), 'utf8')).releases)[0]
+    assert.equal(gravada.stage, 'committed')
+    // A sessão na raiz certa (sem conferente divergente) retoma do commit, sem novo commit.
+    const retomada = await prepararReleaseAutonomaPersonalidade(pedido)
+    assert.equal(retomada.result, 'published-loaded-verified')
+    assert.deepEqual([git.calls.commit, git.calls.push, installCalls.count], [1, 1, 1])
+  } finally {
+    await cleanup(root, casa, base)
   }
 })
