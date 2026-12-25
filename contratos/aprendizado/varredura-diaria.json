@@ -26,7 +26,28 @@
     "lag": "now-minus-covered-until-per-source",
     "newerStore": "ler-degradado-sem-gravar",
     "migrationUnderDivergentRoot": "refused-read-only-without-backup",
-    "migrationBackup": "learning/daily-scan.json.v<from>.backup"
+    "migrationBackup": "learning/daily-scan.json.v<from>.backup",
+    "historicalRecovery": {
+      "inheritedRange": "file-start-to-v2-offset-per-file",
+      "inheritedIsCovered": false,
+      "method": "idempotent-replay-deduplicated-by-processed-evidence",
+      "budget": "remaining-scan-budget-capped-by-maximumBytesPerScan",
+      "maximumBytesPerScan": 134217728,
+      "resumesAcrossScans": true,
+      "completedWhileUnreconciled": false,
+      "openActivityAtInheritedOffset": "handed-to-new-coverage-cursor",
+      "filesModifiedBeforeFloor": "reconciled-without-reading",
+      "invalidLinesInInheritedRange": "counted-not-held",
+      "statuses": ["nao-se-aplica", "nao-comprovada", "reconciliada"],
+      "states": ["pendente", "em-recuperacao", "reconciliado", "fonte-ausente", "inacessivel"],
+      "exit": ["reconciled", "archived-with-reason"]
+    },
+    "gapPersistence": {
+      "states": ["aberta", "fonte-ausente", "inacessivel"],
+      "missingOrInaccessibleFile": "kept-with-state-and-date",
+      "exit": ["resolved-when-listed-without-gap", "archived-with-reason"],
+      "archive": "coverage.archivedGaps"
+    }
   },
   "targets": ["memory", "failures", "shortcuts", "operational-improvements"],
   "requestedWorkflow": {

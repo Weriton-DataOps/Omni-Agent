@@ -78,6 +78,11 @@ async function contrato() {
     value.coverage.completedNeverWithGaps !== true ||
     JSON.stringify(value.coverage.results) !== JSON.stringify(RESULTADOS_DA_COBERTURA) ||
     !Array.isArray(value.coverage.gapReasons) ||
+    !Number.isInteger(value.coverage.historicalRecovery?.maximumBytesPerScan) ||
+    value.coverage.historicalRecovery.maximumBytesPerScan <= 0 ||
+    value.coverage.historicalRecovery.completedWhileUnreconciled !== false ||
+    JSON.stringify(value.coverage.historicalRecovery.states) !== JSON.stringify(ESTADOS_DO_HISTORICO) ||
+    JSON.stringify(value.coverage.gapPersistence?.states) !== JSON.stringify(ESTADOS_DA_LACUNA) ||
     value.requestedWorkflow?.publishOnlyPortableArtifacts !== true ||
     value.requestedWorkflow?.requireGreenGatesBeforeCommit !== true ||
     value.requestedWorkflow?.requireOriginMainConfirmation !== true ||
@@ -107,9 +112,53 @@ export function caminhoDaCoberturaAoVivo(casa) {
 
 // Registro de cobertura do store v3. `floor` é o piso declarado do escopo (antes dele nada vira
 // atividade, e isso é contado em cada varredura); `sources` guarda, por fonte, até onde está coberto,
-// o atraso e desde quando está fora; `openGaps` são as lacunas da última varredura, retomadas na próxima.
+// o atraso e desde quando está fora; `openGaps` são as lacunas abertas, retomadas na próxima.
+// EN5.12b: lacuna de arquivo que some da listagem ou fica sem acesso continua aberta, com estado e
+// data, até ser resolvida ou ir para `archivedGaps` com motivo. `historical` é a recuperação do
+// trecho herdado do v2 (antes do offset herdado), por fonte e por arquivo: enquanto não reconcilia,
+// a cobertura histórica é não comprovada e nada diz completo.
 function coberturaDoIntervaloVazia() {
-  return { method: COVERAGE_METHOD, floor: null, migratedFrom: null, sources: [], openGaps: [] }
+  return { method: COVERAGE_METHOD, floor: null, migratedFrom: null, sources: [], openGaps: [], archivedGaps: [], historical: [] }
+}
+
+export const ESTADOS_DA_LACUNA = Object.freeze(['aberta', 'fonte-ausente', 'inacessivel'])
+export const ESTADOS_DO_HISTORICO = Object.freeze(['pendente', 'em-recuperacao', 'reconciliado', 'fonte-ausente', 'inacessivel'])
+export const SITUACOES_DO_HISTORICO = Object.freeze(['nao-se-aplica', 'nao-comprovada', 'reconciliada'])
+
+function chaveDoHistorico(pathFingerprint) {
+  return hash(`${SOURCE}|historico|${pathFingerprint}`)
+}
+
+// Trecho herdado de cada arquivo: [0, offset herdado). O replay relê de `next` até `until` e só
+// processa a evidência que ainda não foi processada.
+function recuperacaoHistorica(cursores, origin, at) {
+  const files = (Array.isArray(cursores) ? cursores : [])
+    .filter((item) => /^[a-f0-9]{64}$/.test(item?.pathFingerprint ?? '') && Number.isInteger(item?.offset) && item.offset > 0)
+    .map((item) => ({
+      key: chaveDoHistorico(item.pathFingerprint),
+      pathFingerprint: item.pathFingerprint,
+      next: 0,
+      until: item.offset,
+      state: 'pendente',
+      stateSince: at,
+      detail: null,
+      invalidLines: 0,
+      handedOverAt: null,
+      lastScanId: null
+    }))
+  return {
+    source: SOURCE,
+    status: files.length ? 'nao-comprovada' : 'nao-se-aplica',
+    origin,
+    since: at,
+    reconciledAt: files.length ? null : at,
+    files
+  }
+}
+
+function situacaoDoHistorico(entry) {
+  if (!entry || (!entry.files.length && entry.status === 'nao-se-aplica')) return 'nao-se-aplica'
+  return entry.files.every((file) => file.state === 'reconciliado') ? 'reconciliada' : 'nao-comprovada'
 }
 
 function vazio(at = agora()) {
@@ -156,19 +205,48 @@ function pisoDoV2(store) {
   return null
 }
 
-// v2 → v3: o cursor perde a data e fica só o offset por arquivo (o que a v2 leu continua lido); as
-// varreduras gravadas ficam como estão, para quem mede a janela perdida da v2.
+// v2 → v3: o cursor perde a data e fica só o offset por arquivo; a cobertura nova começa nele. O
+// trecho antes do offset herdado NÃO conta como coberto: foi ali que a v2 passou por cima de linhas
+// de outro dia. Ele vira recuperação histórica pendente (replay idempotente) e, até reconciliar, a
+// cobertura histórica é não comprovada. As varreduras gravadas ficam como estão.
 function migrarV2(store, at) {
   const { fileCursors, ...resto } = structuredClone(store)
+  const cursores = (Array.isArray(fileCursors) ? fileCursors : []).map((item) => ({
+    pathFingerprint: item?.pathFingerprint,
+    offset: item?.offset,
+    size: item?.size
+  }))
   return {
     ...resto,
     schemaVersion: DAILY_SCAN_SCHEMA_VERSION,
-    fileCursors: (Array.isArray(fileCursors) ? fileCursors : []).map((item) => ({
-      pathFingerprint: item?.pathFingerprint,
-      offset: item?.offset,
-      size: item?.size
-    })),
-    coverage: { ...coberturaDoIntervaloVazia(), floor: pisoDoV2(store), migratedFrom: { schemaVersion: 2, at } }
+    fileCursors: cursores,
+    coverage: {
+      ...coberturaDoIntervaloVazia(),
+      floor: pisoDoV2(store),
+      migratedFrom: { schemaVersion: 2, at },
+      historical: [recuperacaoHistorica(cursores, 'v2-offsets', at)]
+    }
+  }
+}
+
+// v3 gravado antes do EN5.12b: as lacunas ganham estado, a lista de arquivadas passa a existir e um
+// v3 que veio do v2 sem registro histórico relê do começo até o cursor atual (superconjunto do trecho
+// herdado; a evidência processada impede duplicar).
+function normalizarCobertura(store, at) {
+  const coverage = store.coverage
+  if (!coverage || typeof coverage !== 'object') return
+  if (!Array.isArray(coverage.archivedGaps)) coverage.archivedGaps = []
+  if (Array.isArray(coverage.openGaps)) {
+    coverage.openGaps = coverage.openGaps.map((gap) => ({
+      ...gap,
+      state: gap?.state ?? 'aberta',
+      stateSince: gap?.stateSince ?? gap?.firstSeenAt ?? at
+    }))
+  }
+  if (!Array.isArray(coverage.historical)) {
+    coverage.historical = coverage.migratedFrom?.schemaVersion === 2
+      ? [recuperacaoHistorica(store.fileCursors, 'v3-sem-registro-historico', at)]
+      : []
   }
 }
 
@@ -233,6 +311,16 @@ function validarStore(store, path) {
     !(store.coverage.floor === null || Number.isFinite(Date.parse(store.coverage.floor))) ||
     !Array.isArray(store.coverage.sources) ||
     !Array.isArray(store.coverage.openGaps) ||
+    !store.coverage.openGaps.every((gap) => ESTADOS_DA_LACUNA.includes(gap?.state)) ||
+    !Array.isArray(store.coverage.archivedGaps) ||
+    !Array.isArray(store.coverage.historical) ||
+    !store.coverage.historical.every((entry) =>
+      SITUACOES_DO_HISTORICO.includes(entry?.status) &&
+      Array.isArray(entry.files) &&
+      entry.files.every((file) =>
+        /^[a-f0-9]{64}$/.test(file?.pathFingerprint ?? '') &&
+        Number.isInteger(file.next) && Number.isInteger(file.until) && file.next >= 0 && file.next <= file.until &&
+        ESTADOS_DO_HISTORICO.includes(file.state))) ||
     !Array.isArray(store.scans)
   ) throw new Error(`Estado da varredura diaria fora do contrato v${DAILY_SCAN_SCHEMA_VERSION}: ${path}`)
 }
@@ -290,6 +378,7 @@ async function carregar(casa) {
     store = migrarV2(store, agora())
   }
   const discardedCursors = descartarCursoresInvalidos(store)
+  normalizarCobertura(store, agora())
   validarStore(store, path)
   return {
     store,
@@ -436,9 +525,10 @@ export async function lerEstadoVarredura(casa) {
   const release = await travar(casa)
   try {
     const { store, degraded } = await carregar(casa)
-    if (degraded) return { ...store, degraded }
+    // EN5.12b: a consulta separa cobertura nova, fim comprovado e recuperação histórica.
+    if (degraded) return { ...store, degraded, coverageSummary: resumoDaCobertura(store) }
     await salvar(casa, store)
-    return store
+    return { ...store, coverageSummary: resumoDaCobertura(store) }
   } finally {
     await release()
   }
@@ -524,11 +614,16 @@ function negado(error) {
 async function listarJsonl(root, limits, cursors, intervalos) {
   const candidates = []
   const gaps = []
+  // EN5.12b: o que a listagem viu (pastas e arquivos) e o que negou acesso, por impressão digital.
+  // Lacuna aberta de algo que não aparece aqui não some: fica com estado (registrarLacunas).
+  const seen = new Set()
+  const denied = new Set()
   let unavailable = null
   async function visit(directory, isRoot = false) {
     let entries
     try {
       entries = await readdir(directory, { withFileTypes: true })
+      seen.add(hash(directory.toLowerCase()))
     } catch (error) {
       if (isRoot && (error?.code === 'ENOENT' || error?.code === 'ENOTDIR')) {
         unavailable = { reason: 'fonte-ausente' }
@@ -540,6 +635,7 @@ async function listarJsonl(root, limits, cursors, intervalos) {
       }
       if (error?.code === 'ENOENT') return
       if (negado(error)) {
+        denied.add(hash(directory.toLowerCase()))
         gaps.push({ reason: 'sem-acesso', pathFingerprint: hash(directory.toLowerCase()), unreadBytes: null })
         return
       }
@@ -558,17 +654,20 @@ async function listarJsonl(root, limits, cursors, intervalos) {
       } catch (error) {
         if (error?.code === 'ENOENT') continue
         if (negado(error)) {
+          denied.add(hash(path.toLowerCase()))
           gaps.push({ reason: 'sem-acesso', pathFingerprint: hash(path.toLowerCase()), unreadBytes: null })
           continue
         }
         throw error
       }
+      seen.add(hash(path.toLowerCase()))
       candidates.push({ path, size: info.size, modifiedAt: info.mtime.toISOString() })
     }
   }
   await visit(root, true)
-  if (unavailable) return { files: [], totalBytes: 0, gaps: [], unavailable, recovered: [] }
+  if (unavailable) return { files: [], totalBytes: 0, gaps: [], unavailable, recovered: [], seen, denied, byFingerprint: new Map() }
   candidates.sort((left, right) => Date.parse(right.modifiedAt) - Date.parse(left.modifiedAt))
+  const byFingerprint = new Map(candidates.map((file) => [hash(file.path.toLowerCase()), file]))
   const files = []
   const recovered = []
   let totalBytes = 0
@@ -600,7 +699,7 @@ async function listarJsonl(root, limits, cursors, intervalos) {
     totalBytes += allotted
     if (allotted < unreadBytes) gaps.push({ reason: 'limite-de-bytes', ...base, unreadBytes: unreadBytes - allotted })
   }
-  return { files, totalBytes, gaps, unavailable: null, recovered }
+  return { files, totalBytes, gaps, unavailable: null, recovered, seen, denied, byFingerprint }
 }
 
 // Linhas de [start, end). A última linha sem quebra sai com terminated: false.
@@ -763,13 +862,16 @@ function chaveDoIntervalo(pathFingerprint, from, to) {
 // depois do corte (o cursor fica antes dela, para a varredura do dia dela). Linha anterior ao piso do
 // escopo não vira atividade e é contada. Atividade aberta no fim do que foi lido recua o cursor até o
 // pedido; linha inválida já terminada vira lacuna e segura o cursor nela.
-async function extrairAtividades(files, { cutMs, floorMs, settleMinutes, now, initialActivated = [] }) {
+// `holdOnInvalid: false` (só no replay do trecho herdado): linha inválida é contada por arquivo e não
+// segura o offset; ali não há o que recuperar dela, e segurar travaria o replay para sempre.
+async function extrairAtividades(files, { cutMs, floorMs, settleMinutes, now, initialActivated = [], holdOnInvalid = true }) {
   const activities = []
   const activatedSessions = new Set(initialActivated)
   const cursorUpdates = []
   const intervals = []
   const gaps = []
   const pending = []
+  const fileResults = []
   let parsedLines = 0
   let invalidLines = 0
   let beforeFloor = 0
@@ -783,6 +885,7 @@ async function extrairAtividades(files, { cutMs, floorMs, settleMinutes, now, in
     let stopKey = null
     let stopIsPrompt = false
     let lastInstant = null
+    let fileInvalid = 0
     for await (const line of linhasJsonl(file.path, file.start, file.readEnd)) {
       lineNumber += 1
       // Leitura cortada pelo orçamento: a linha pela metade fica para a próxima varredura.
@@ -796,6 +899,7 @@ async function extrairAtividades(files, { cutMs, floorMs, settleMinutes, now, in
         record = JSON.parse(line.text)
       } catch {
         invalidLines += 1
+        fileInvalid += 1
         invalidOffset = invalidOffset === null ? line.startOffset : Math.min(invalidOffset, line.startOffset)
         if (line.terminated && corruptOffset === null) corruptOffset = line.startOffset
         continue
@@ -853,11 +957,12 @@ async function extrairAtividades(files, { cutMs, floorMs, settleMinutes, now, in
         pending.push(activity)
       }
     }
-    if (invalidOffset !== null) safeOffset = Math.min(safeOffset, invalidOffset)
+    if (holdOnInvalid && invalidOffset !== null) safeOffset = Math.min(safeOffset, invalidOffset)
     if (corruptOffset !== null) {
       gaps.push({ reason: 'linha-invalida', pathFingerprint: file.pathFingerprint, unreadBytes: file.size - corruptOffset })
     }
     cursorUpdates.push({ pathFingerprint: file.pathFingerprint, offset: safeOffset, size: file.size })
+    fileResults.push({ pathFingerprint: file.pathFingerprint, offset: safeOffset, invalidLines: fileInvalid })
     if (safeOffset > file.start) {
       intervals.push({
         key: chaveDoIntervalo(file.pathFingerprint, file.start, safeOffset),
@@ -871,6 +976,8 @@ async function extrairAtividades(files, { cutMs, floorMs, settleMinutes, now, in
   // O cursor recua por toda atividade aberta; o fim coberto recua junto, ativada ou não.
   return {
     activities: activated,
+    completedActivities: activities,
+    fileResults,
     parsedLines,
     invalidLines,
     activatedSessions: activatedSessions.size,
@@ -1107,14 +1214,17 @@ function limitesEfetivos(policy, limits = {}) {
   const menor = (doContrato, pedido) => (Number.isInteger(pedido) && pedido > 0 ? Math.min(doContrato, pedido) : doContrato)
   return {
     maximumFilesPerScan: menor(policy.maximumFilesPerScan, limits?.maximumFilesPerScan),
-    maximumBytesPerScan: menor(policy.maximumBytesPerScan, limits?.maximumBytesPerScan)
+    maximumBytesPerScan: menor(policy.maximumBytesPerScan, limits?.maximumBytesPerScan),
+    maximumHistoricalBytesPerScan: menor(policy.coverage.historicalRecovery.maximumBytesPerScan, limits?.maximumHistoricalBytesPerScan)
   }
 }
 
-function resultadoDaCobertura(listed, gaps) {
+// Completo exige: fonte disponível, nenhuma lacuna (vista agora ou herdada de antes) e, quando há
+// trecho herdado, a recuperação histórica reconciliada.
+function resultadoDaCobertura(listed, gaps, { historicalPending = false, bytes = listed.totalBytes } = {}) {
   if (listed.unavailable) return 'unavailable'
-  if (gaps.length) return 'partial'
-  if (listed.totalBytes === 0) return 'no-new-work'
+  if (gaps.length || historicalPending) return 'partial'
+  if (bytes === 0) return 'no-new-work'
   return 'completed'
 }
 
@@ -1127,9 +1237,172 @@ function atividadesPorDia(activities) {
   return Object.fromEntries(Object.entries(porDia).sort(([a], [b]) => a.localeCompare(b)))
 }
 
-// Atualiza, por fonte, o fim coberto (só avança com resultado sem lacuna), o atraso, a
-// indisponibilidade (desde a primeira falta) e as lacunas abertas (cada uma com a primeira vez vista).
-function registrarCobertura(store, { result, scanId, coveredUntilRun, listed, gaps, now }) {
+function estadoDaFonteFora(listed) {
+  return listed.unavailable?.reason === 'fonte-sem-acesso' ? 'inacessivel' : 'fonte-ausente'
+}
+
+function mudarEstado(item, state, at, detail = null) {
+  if (item.state !== state) {
+    item.state = state
+    item.stateSince = at
+  }
+  item.detail = detail
+}
+
+// Decide quanto do trecho herdado esta varredura relê, com o que sobrou do orçamento da varredura e
+// nunca além do teto histórico do contrato. O que não cabe fica pendente (não é lido no hook). Arquivo
+// que sumiu, ficou sem acesso ou encolheu abaixo do trecho herdado não reconcilia: fica com estado.
+function planejarRecuperacao(entry, listed, budget, floorMs, at) {
+  const segments = []
+  const deferred = []
+  let bytes = 0
+  if (!entry || entry.status === 'nao-se-aplica') return { segments, deferred, bytes }
+  let bytesLeft = budget.bytes
+  let filesLeft = budget.files
+  const ordem = (file) => {
+    const candidate = listed.byFingerprint.get(file.pathFingerprint)
+    return candidate ? -Date.parse(candidate.modifiedAt) : Number.POSITIVE_INFINITY
+  }
+  const abertos = entry.files.filter((file) => file.state !== 'reconciliado').sort((a, b) => ordem(a) - ordem(b))
+  for (const file of abertos) {
+    if (listed.unavailable) {
+      mudarEstado(file, estadoDaFonteFora(listed), at, listed.unavailable.reason)
+      continue
+    }
+    if (listed.denied.has(file.pathFingerprint)) {
+      mudarEstado(file, 'inacessivel', at, 'sem-acesso')
+      continue
+    }
+    const candidate = listed.byFingerprint.get(file.pathFingerprint)
+    if (!candidate) {
+      mudarEstado(file, 'fonte-ausente', at, 'fora-da-listagem')
+      continue
+    }
+    if (candidate.size < file.until) {
+      mudarEstado(file, 'fonte-ausente', at, 'arquivo-menor-que-o-trecho-herdado')
+      continue
+    }
+    // Arquivo parado desde antes do piso só tem linhas fora do escopo: nada a recuperar nele.
+    if (floorMs !== null && Date.parse(candidate.modifiedAt) < floorMs) {
+      file.next = file.until
+      mudarEstado(file, 'reconciliado', at, 'antes-do-piso')
+      continue
+    }
+    const unreadBytes = file.until - file.next
+    const aguardando = file.next > 0 ? 'em-recuperacao' : 'pendente'
+    if (unreadBytes === 0) {
+      mudarEstado(file, 'reconciliado', at)
+      continue
+    }
+    if (filesLeft <= 0 || bytesLeft <= 0) {
+      deferred.push({ reason: filesLeft <= 0 ? 'limite-de-arquivos' : 'limite-de-bytes', pathFingerprint: file.pathFingerprint, unreadBytes })
+      mudarEstado(file, aguardando, at)
+      continue
+    }
+    const allotted = Math.min(unreadBytes, bytesLeft)
+    segments.push({
+      path: candidate.path,
+      size: candidate.size,
+      modifiedAt: candidate.modifiedAt,
+      pathFingerprint: file.pathFingerprint,
+      start: file.next,
+      readEnd: file.next + allotted,
+      partial: allotted < unreadBytes,
+      unreadBytes,
+      historical: file
+    })
+    bytesLeft -= allotted
+    filesLeft -= 1
+    bytes += allotted
+    if (allotted < unreadBytes) {
+      deferred.push({ reason: 'limite-de-bytes', pathFingerprint: file.pathFingerprint, unreadBytes: unreadBytes - allotted })
+    }
+  }
+  return { segments, deferred, bytes }
+}
+
+// Fecha o que o replay leu. Fatia cortada pelo orçamento: o próximo replay retoma do offset seguro
+// (linha inteira; atividade aberta recua até o pedido). Fatia que chegou ao offset herdado: o arquivo
+// reconcilia; atividade aberta na fronteira (pedido antes, resposta depois) passa à cobertura nova,
+// cujo cursor recua até o pedido; a evidência processada impede duplicar.
+function concluirRecuperacao(entry, segments, fileResults, cursors, scanId, at) {
+  const porArquivo = new Map(fileResults.map((item) => [item.pathFingerprint, item]))
+  const intervals = []
+  let handedOver = 0
+  for (const segment of segments) {
+    const file = segment.historical
+    const lido = porArquivo.get(segment.pathFingerprint)
+    const offset = lido?.offset ?? segment.start
+    file.invalidLines += lido?.invalidLines ?? 0
+    file.lastScanId = scanId
+    if (offset > segment.start) intervals.push({ pathFingerprint: segment.pathFingerprint, from: segment.start, to: offset })
+    if (segment.partial) {
+      file.next = Math.max(file.next, offset)
+      mudarEstado(file, file.next > 0 ? 'em-recuperacao' : 'pendente', at)
+      continue
+    }
+    if (offset < file.until) {
+      const cursor = cursors.get(segment.pathFingerprint)
+      if (!cursor || cursor.offset > offset) {
+        cursors.set(segment.pathFingerprint, { pathFingerprint: segment.pathFingerprint, offset, size: segment.size })
+      }
+      file.handedOverAt = offset
+      handedOver += 1
+    }
+    file.next = file.until
+    mudarEstado(file, 'reconciliado', at, offset < file.until ? 'atividade-aberta-passou-a-cobertura-nova' : null)
+  }
+  if (entry && entry.status !== 'nao-se-aplica') {
+    entry.status = situacaoDoHistorico(entry)
+    entry.reconciledAt = entry.status === 'reconciliada' ? entry.reconciledAt ?? at : null
+  }
+  return { intervals, handedOver }
+}
+
+// Lacunas abertas: as vistas nesta varredura e, das anteriores, as que não puderam ser conferidas.
+// Lacuna de arquivo (ou pasta) que sumiu da listagem ou ficou sem acesso não some: fica com estado e
+// data. Só sai quando o arquivo volta à listagem sem a lacuna (resolvida) ou quando é arquivada.
+function registrarLacunas(store, observadas, listed, at) {
+  const conhecidas = new Map(store.coverage.openGaps.map((gap) => [gap?.key, gap]))
+  const abertas = observadas.map((gap) => {
+    const key = hash(`${SOURCE}|${gap.reason}|${gap.pathFingerprint ?? ''}`)
+    const anterior = conhecidas.get(key)
+    return {
+      key,
+      source: SOURCE,
+      ...gap,
+      state: 'aberta',
+      stateSince: anterior?.state === 'aberta' ? anterior.stateSince : at,
+      firstSeenAt: anterior?.firstSeenAt ?? at,
+      lastSeenAt: at
+    }
+  })
+  const vistas = new Set(abertas.map((gap) => gap.key))
+  const carried = []
+  const resolved = []
+  for (const gap of store.coverage.openGaps) {
+    if (!gap || vistas.has(gap.key)) continue
+    const fp = gap.pathFingerprint ?? null
+    let state = null
+    if (fp !== null) {
+      if (listed.unavailable) state = estadoDaFonteFora(listed)
+      else if (listed.denied.has(fp)) state = 'inacessivel'
+      else if (!listed.seen.has(fp)) state = 'fonte-ausente'
+    }
+    if (state === null) {
+      resolved.push({ key: gap.key, reason: gap.reason, pathFingerprint: fp, state: gap.state, firstSeenAt: gap.firstSeenAt, resolvedAt: at })
+      continue
+    }
+    carried.push({ ...gap, state, stateSince: gap.state === state ? gap.stateSince : at, lastCheckedAt: at })
+  }
+  store.coverage.openGaps = [...abertas, ...carried]
+  return { carried, resolved }
+}
+
+// Atualiza, por fonte, o fim coberto comprovado (só avança com resultado sem lacuna e com o histórico
+// reconciliado), o fim da cobertura nova (o que a v3 leu desde o cursor, sem lacuna), os dois atrasos,
+// a situação do histórico e a indisponibilidade (desde a primeira falta).
+function registrarCobertura(store, { result, newResult, scanId, coveredUntilRun, newCoveredUntilRun, historicalCoverage, listed, now }) {
   const at = now.toISOString()
   let source = store.coverage.sources.find((item) => item?.source === SOURCE)
   if (!source) {
@@ -1143,22 +1416,104 @@ function registrarCobertura(store, { result, scanId, coveredUntilRun, listed, ga
     source.unavailableSince = null
     source.unavailableReason = null
   }
-  if (coveredUntilRun !== null) {
-    const anterior = Date.parse(source.coveredUntil ?? '')
-    source.coveredUntil = new Date(Number.isFinite(anterior) ? Math.max(anterior, coveredUntilRun) : coveredUntilRun).toISOString()
+  const avancar = (anteriorIso, run) => {
+    const anterior = Date.parse(anteriorIso ?? '')
+    return new Date(Number.isFinite(anterior) ? Math.max(anterior, run) : run).toISOString()
   }
+  if (coveredUntilRun !== null) source.coveredUntil = avancar(source.coveredUntil, coveredUntilRun)
+  if (newCoveredUntilRun !== null) source.newCoveredUntil = avancar(source.newCoveredUntil, newCoveredUntilRun)
+  source.newCoveredUntil ??= null
   source.lastResult = result
+  source.lastNewResult = newResult
+  source.historicalCoverage = historicalCoverage
   source.lastScanId = scanId
   source.lagMs = source.coveredUntil ? Math.max(0, now.getTime() - Date.parse(source.coveredUntil)) : null
-  const conhecidas = new Map(store.coverage.openGaps.map((gap) => [gap?.key, gap]))
-  const abertas = result === 'unavailable'
-    ? [{ reason: listed.unavailable.reason, pathFingerprint: null, unreadBytes: null }]
-    : gaps
-  store.coverage.openGaps = abertas.map((gap) => {
-    const key = hash(`${SOURCE}|${gap.reason}|${gap.pathFingerprint ?? ''}`)
-    return { key, source: SOURCE, ...gap, firstSeenAt: conhecidas.get(key)?.firstSeenAt ?? at, lastSeenAt: at }
-  })
+  source.newLagMs = source.newCoveredUntil ? Math.max(0, now.getTime() - Date.parse(source.newCoveredUntil)) : null
   return source
+}
+
+function contarPor(lista, campo) {
+  const contagem = {}
+  for (const item of lista) contagem[item?.[campo]] = (contagem[item?.[campo]] ?? 0) + 1
+  return contagem
+}
+
+// Leitura para consulta (lerEstadoVarredura, cli estado/varreduras): separa o fim coberto
+// comprovado, a cobertura nova e a recuperação histórica. Sem texto bruto nem caminho.
+export function resumoDaCobertura(store) {
+  const coverage = store?.coverage
+  if (!coverage || typeof coverage !== 'object') return null
+  const source = (Array.isArray(coverage.sources) ? coverage.sources : []).find((item) => item?.source === SOURCE) ?? null
+  const entry = (Array.isArray(coverage.historical) ? coverage.historical : []).find((item) => item?.source === SOURCE) ?? null
+  const files = Array.isArray(entry?.files) ? entry.files : []
+  const abertos = files.filter((file) => file?.state !== 'reconciliado')
+  const gaps = Array.isArray(coverage.openGaps) ? coverage.openGaps : []
+  const status = entry ? situacaoDoHistorico(entry) : 'nao-se-aplica'
+  return {
+    source: SOURCE,
+    provenCoverage: {
+      coveredUntil: source?.coveredUntil ?? null,
+      lagMs: source?.lagMs ?? null,
+      lastResult: source?.lastResult ?? null
+    },
+    newCoverage: {
+      coveredUntil: source?.newCoveredUntil ?? null,
+      lagMs: source?.newLagMs ?? null,
+      lastResult: source?.lastNewResult ?? null
+    },
+    historicalRecovery: {
+      status,
+      proven: status !== 'nao-comprovada',
+      origin: entry?.origin ?? null,
+      since: entry?.since ?? null,
+      reconciledAt: entry?.reconciledAt ?? null,
+      files: files.length,
+      pendingFiles: abertos.length,
+      pendingBytes: abertos.reduce((total, file) => total + Math.max(0, (file.until ?? 0) - (file.next ?? 0)), 0),
+      byState: contarPor(files, 'state')
+    },
+    openGaps: { total: gaps.length, byState: contarPor(gaps, 'state'), byReason: contarPor(gaps, 'reason') },
+    archivedGaps: Array.isArray(coverage.archivedGaps) ? coverage.archivedGaps.length : 0
+  }
+}
+
+const MAXIMO_DE_ARQUIVADAS = 1000
+
+// Saída explícita de uma lacuna aberta (ou de um arquivo do trecho herdado que não reconcilia): vai
+// para `archivedGaps` com motivo e data, nunca some calada. Sem motivo não arquiva.
+export async function arquivarLacunaDaVarredura(casa, { key, motivo, now = new Date() } = {}) {
+  if (!/^[a-f0-9]{64}$/.test(key ?? '')) throw new Error('A chave da lacuna precisa ser um SHA-256.')
+  const archiveReason = textoSeguro(motivo, 300)
+  if (!archiveReason) throw new Error('Arquivar uma lacuna exige um motivo (sem segredo).')
+  const release = await travar(casa)
+  try {
+    const { store, degraded } = await carregar(casa)
+    if (degraded) return { result: 'unavailable', reason: degraded.reason }
+    const archivedAt = agora(now)
+    const coverage = store.coverage
+    let archived = null
+    const gap = coverage.openGaps.find((item) => item?.key === key)
+    if (gap) {
+      coverage.openGaps = coverage.openGaps.filter((item) => item !== gap)
+      archived = { kind: 'lacuna', ...gap, archivedAt, archiveReason }
+    } else {
+      for (const entry of coverage.historical) {
+        const file = entry.files.find((item) => item?.key === key)
+        if (!file) continue
+        entry.files = entry.files.filter((item) => item !== file)
+        entry.status = situacaoDoHistorico(entry)
+        entry.reconciledAt = entry.status === 'reconciliada' ? entry.reconciledAt ?? archivedAt : null
+        archived = { kind: 'historico', source: entry.source, ...file, archivedAt, archiveReason }
+        break
+      }
+    }
+    if (!archived) return { result: 'not-found' }
+    coverage.archivedGaps = [...coverage.archivedGaps, archived].slice(-MAXIMO_DE_ARQUIVADAS)
+    await salvar(casa, store)
+    return { result: 'archived', archived }
+  } finally {
+    await release()
+  }
 }
 
 export async function varrerAtividadesDoDia(casa, {
@@ -1200,19 +1555,47 @@ export async function varrerAtividadesDoDia(casa, {
       ...cycle.sessions.map((session) => session.sessionFingerprint)
     ])
     const cursors = new Map(store.fileCursors.map((item) => [item.pathFingerprint, item]))
-    const listed = await listarJsonl(root, limitesEfetivos(policy, limits), cursors, ultimosIntervalos(store.scans))
+    const effective = limitesEfetivos(policy, limits)
+    const listed = await listarJsonl(root, effective, cursors, ultimosIntervalos(store.scans))
+    const at = now.toISOString()
+    const scanId = `daily-scan-${randomUUID()}`
+    // EN5.12b: o trecho herdado do v2 é relido com o que sobra do orçamento da cobertura nova, até o
+    // teto histórico do contrato. O corte do replay é agora: tudo ali já foi escrito.
+    const historicalEntry = store.coverage.historical.find((item) => item?.source === SOURCE) ?? null
+    const plano = planejarRecuperacao(historicalEntry, listed, {
+      bytes: Math.min(effective.maximumHistoricalBytesPerScan, effective.maximumBytesPerScan - listed.totalBytes),
+      files: effective.maximumFilesPerScan - listed.files.length
+    }, floorMs, at)
+    const historico = await extrairAtividades(plano.segments, {
+      cutMs: now.getTime(),
+      floorMs,
+      settleMinutes: policy.settleMinutes,
+      now,
+      initialActivated: activated,
+      holdOnInvalid: false
+    })
     const extracted = await extrairAtividades(listed.files, {
       cutMs,
       floorMs,
       settleMinutes: policy.settleMinutes,
       now,
-      initialActivated: activated
+      initialActivated: historico.activatedSessionFingerprints
     })
+    // A ativação vale nos dois trechos: sessão ativada no herdado vale no novo e vice-versa.
+    const ativadas = new Set(extracted.activatedSessionFingerprints)
+    const ativada = (activity) => ativadas.has(hash(activity.sessionId))
+    const newActivities = extracted.completedActivities.filter(ativada)
+    const historicalActivities = historico.completedActivities.filter(ativada)
     const processed = new Set(store.processedEvidence)
     const pendingByEvidence = new Map()
-    for (const activity of extracted.activities) {
+    const historicalEvidence = new Set()
+    for (const [activity, deHistorico] of [
+      ...newActivities.map((item) => [item, false]),
+      ...historicalActivities.map((item) => [item, true])
+    ]) {
       if (!processed.has(activity.evidence) && !pendingByEvidence.has(activity.evidence)) {
         pendingByEvidence.set(activity.evidence, activity)
+        if (deHistorico) historicalEvidence.add(activity.evidence)
       }
     }
     const pending = [...pendingByEvidence.values()]
@@ -1238,14 +1621,26 @@ export async function varrerAtividadesDoDia(casa, {
     store.activatedSessionFingerprints = extracted.activatedSessionFingerprints.slice(-policy.maximumProcessedEvidence)
     // O cursor avança no mesmo arquivo e na mesma escrita atômica do resultado (salvar abaixo).
     for (const cursor of extracted.cursorUpdates) cursors.set(cursor.pathFingerprint, cursor)
+    // Depois do cursor novo: atividade aberta na fronteira do trecho herdado recua o cursor até o pedido.
+    const recuperacao = concluirRecuperacao(historicalEntry, plano.segments, historico.fileResults, cursors, scanId, at)
     store.fileCursors = [...cursors.values()].slice(-policy.maximumProcessedEvidence)
     const gaps = [...listed.gaps, ...extracted.gaps]
-    const result = resultadoDaCobertura(listed, gaps)
-    const scanId = `daily-scan-${randomUUID()}`
-    const coveredUntilRun = result === 'completed' || result === 'no-new-work'
-      ? Math.min(cutMs, extracted.pendingSince)
+    const observadas = listed.unavailable
+      ? [{ reason: listed.unavailable.reason, pathFingerprint: null, unreadBytes: null }]
+      : gaps
+    const { carried, resolved } = registrarLacunas(store, observadas, listed, at)
+    const historicalCoverage = historicalEntry ? situacaoDoHistorico(historicalEntry) : 'nao-se-aplica'
+    const newResult = resultadoDaCobertura(listed, [...gaps, ...carried])
+    const result = resultadoDaCobertura(listed, [...gaps, ...carried], {
+      historicalPending: historicalCoverage === 'nao-comprovada',
+      bytes: listed.totalBytes + plano.bytes
+    })
+    const semLacuna = (value) => value === 'completed' || value === 'no-new-work'
+    const coveredUntilRun = semLacuna(result)
+      ? Math.min(cutMs, extracted.pendingSince, historico.pendingSince)
       : null
-    const source = registrarCobertura(store, { result, scanId, coveredUntilRun, listed, gaps, now })
+    const newCoveredUntilRun = semLacuna(newResult) ? Math.min(cutMs, extracted.pendingSince) : null
+    const source = registrarCobertura(store, { result, newResult, scanId, coveredUntilRun, newCoveredUntilRun, historicalCoverage, listed, now })
     const after = await contadores(casa, now)
     const materializationByResult = {}
     for (const item of observationTotals.materializations) {
@@ -1263,6 +1658,7 @@ export async function varrerAtividadesDoDia(casa, {
         candidates: observationTotals.materializations
       }
     }
+    const activitiesFound = newActivities.length + historicalActivities.length
     const scan = {
       id: scanId,
       date: targetDate,
@@ -1273,9 +1669,9 @@ export async function varrerAtividadesDoDia(casa, {
       parsedLines: extracted.parsedLines,
       invalidLines: extracted.invalidLines,
       activatedSessions: extracted.activatedSessions,
-      activitiesFound: extracted.activities.length,
+      activitiesFound,
       activitiesProcessed: pending.length,
-      activitiesAlreadyKnown: extracted.activities.length - pending.length,
+      activitiesAlreadyKnown: activitiesFound - pending.length,
       observations,
       desktopAudit,
       before,
@@ -1283,20 +1679,42 @@ export async function varrerAtividadesDoDia(casa, {
       changes: mudancas(before, after),
       // V36: por execução e por fonte, o escopo (corte e piso), o intervalo lido de cada arquivo, as
       // lacunas com motivo, a indisponibilidade, o fim coberto e o atraso. Sem texto bruto.
+      // EN5.12b: `newResult`/`newCoveredUntil` são só a cobertura nova; `historical` é o replay do
+      // trecho herdado; `persistedGaps` são lacunas anteriores que não puderam ser conferidas.
       coverage: {
         method: COVERAGE_METHOD,
         cut: new Date(cutMs).toISOString(),
         floor: store.coverage.floor,
         coveredUntil: coveredUntilRun === null ? null : new Date(coveredUntilRun).toISOString(),
         lagMs: source.lagMs,
+        newResult,
+        newCoveredUntil: newCoveredUntilRun === null ? null : new Date(newCoveredUntilRun).toISOString(),
         intervals: extracted.intervals,
         gaps,
+        persistedGaps: carried,
+        resolvedGaps: resolved,
         unavailable: listed.unavailable,
         recoveredCursors: listed.recovered,
         discardedCursors,
         pendingActivities: extracted.pendingActivities,
         beforeFloor: extracted.beforeFloor,
-        activitiesByDay: atividadesPorDia(extracted.activities)
+        activitiesByDay: atividadesPorDia(newActivities),
+        historical: {
+          status: historicalCoverage,
+          origin: historicalEntry?.origin ?? null,
+          files: plano.segments.length,
+          bytes: plano.bytes,
+          intervals: recuperacao.intervals,
+          deferred: plano.deferred,
+          handedOver: recuperacao.handedOver,
+          parsedLines: historico.parsedLines,
+          invalidLines: historico.invalidLines,
+          beforeFloor: historico.beforeFloor,
+          activitiesFound: historicalActivities.length,
+          activitiesProcessed: historicalEvidence.size,
+          activitiesByDay: atividadesPorDia(historicalActivities.filter((item) => historicalEvidence.has(item.evidence))),
+          byState: contarPor(historicalEntry?.files ?? [], 'state')
+        }
       },
       rawConversationStored: false,
       completedAt: now.toISOString()
