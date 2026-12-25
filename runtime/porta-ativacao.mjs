@@ -680,9 +680,18 @@ export async function ativarVersao({
     const bancoMudou = async () => !mesmoBanco(hashesDoBanco(casa, env), antes.banco)
     const naHora = { antesDoEfeito: concessaoNoEfeito(casa, autoridade, OPERACAO_ATIVAR, sha) }
     const passos = []
-    passos.push(await passo('banco', bancoMudou, async () => {
+    // EN4.6 · Banco ocupado por outro escritor além do prazo: a migração recusa antes de mudar qualquer
+    // banco (semEfeito). O que o escritor gravou não é efeito da porta; o item volta a preparado e a
+    // ativação pode ser tentada de novo, sem volta e sem matar o trabalho vivo.
+    let ocupadoSemEfeito = false
+    passos.push(await passo('banco', async () => (ocupadoSemEfeito ? false : bancoMudou()), async () => {
       if (typeof migrar !== 'function') return { efeito: false, detalhe: 'sem-migracao' }
-      await migrar({ pastaBanco, raiz: raizNova, versao: nova.versao })
+      try {
+        await migrar({ pastaBanco, raiz: raizNova, versao: nova.versao })
+      } catch (erro) {
+        ocupadoSemEfeito = erro?.code === 'OMNI_BANCO_OCUPADO' && erro.semEfeito === true
+        throw erro
+      }
       return { efeito: await bancoMudou() }
     }, naHora))
     if (!passos.at(-1).falhou) {
