@@ -651,6 +651,13 @@
         "Início de delegação só com o bloco canônico do briefing no prompt do executor: linha de vínculo sozinha, abertura logo abaixo e, na falha, Trabalho do job; citar a etiqueta e os ids numa frase, lista, citação, linhas soltas ou dentro de cerca de código não inicia nem relata.",
         "Preâmbulo da sessão-mãe antes do bloco continua aceito; o despacho segue decidindo por sessão, geração não vencida e casamento único."
       ]
+    },
+    {
+      "version": "0.45.0",
+      "changes": [
+        "Autoridade num avaliador único consultado no momento de cada efeito: memória, decisão recuperada, missão retomada, pedido citado e personalidade são evidência e nunca concedem; concessão de política A/B1 preparada, não vigente.",
+        "Delegação e funil que dizem a verdade: retorno delegado só fecha com evidência do destino e geração certa, relato de outro executor é recusado antes da auditoria, falha sem prova aparece como não verificada, registro canônico das entidades de melhoria, evolução materializada em ramo isolado fora do checkout do dono e telemetria da manutenção com as etapas reais e códigos estáveis."
+      ]
     }
   ]
 }
