@@ -354,6 +354,46 @@ test('EN4.6: pane depois da troca devolve o banco com o veto do meio, sem sobra,
   assert.deepEqual(await situacaoDosRecibos(a.casa), { [r.id]: 'vetoed' }, 'a retomada une o veto da casa ao pacote')
 }))
 
+// EN4.6 · O rename não é trava. Uma conexão aberta no banco antigo depois da troca (o escritor do Linux
+// com o descritor velho) faz a importação recusar: no Linux a devolução repõe tudo (casa-ocupada); no
+// Windows o arquivo aberto também segura a devolução e o erro diz isso (devolucao-incompleta por
+// casa-ocupada), com o banco anterior inteiro no backup. Nos dois, nenhum veto se perde.
+test('EN4.6: conexão aberta no banco antigo depois da troca recusa a importação sem perder veto', () => comDuasCasas(async ({ pasta, a }) => {
+  semear(a)
+  const r = await registrarRecibo(a.casa, recibo('quieto'))
+  await vetarRecibo(a.casa, r.id)
+  const pacote = join(pasta, 'pacote.omnicasa')
+  await exportarPacoteCifrado(a.casa, pacote, opcoes(a))
+  const { DatabaseSync } = carregarSqlite()
+  let presa = null
+  let guardado = null
+  let erro = null
+  await importarPacoteCifrado(a.casa, pacote, opcoes(a, {
+    substituir: true,
+    aoPasso: (passo) => {
+      if (passo !== 'banco-guardado') return
+      const pastaGuardada = readdirSync(join(a.casa, 'casa')).find((nome) => nome.startsWith('antes-de-importar'))
+      guardado = join(a.casa, 'casa', pastaGuardada, 'omni.db')
+      presa = new DatabaseSync(guardado)
+      presa.prepare('SELECT count(*) AS n FROM sqlite_master').get()
+    }
+  })).catch((e) => { erro = e })
+  presa?.close()
+  const recusou = erro?.code === 'casa-ocupada' || (erro?.code === 'devolucao-incompleta' && erro.causa === 'casa-ocupada')
+  assert.ok(recusou, `a importação recusa sem quiescência: ${String(erro?.stack ?? erro)}`)
+  if (erro.code === 'casa-ocupada') {
+    assert.deepEqual(await situacaoDosRecibos(a.casa), { [r.id]: 'vetoed' }, 'a casa voltou com o veto')
+  } else {
+    const db = new DatabaseSync(guardado, { readOnly: true })
+    try {
+      const store = JSON.parse(recomporEstado(db, RECIBOS_REL))
+      assert.equal(store.receipts.find((item) => item.id === r.id)?.status, 'vetoed', 'o veto está no banco anterior guardado')
+    } finally {
+      db.close()
+    }
+  }
+}))
+
 test('EN4.6: devolução que não repõe tudo diz isso (devolucao-incompleta) e guarda o banco anterior inteiro no backup', () => comDuasCasas(async ({ pasta, a }) => {
   semear(a)
   const r = await registrarRecibo(a.casa, recibo('guardado'))

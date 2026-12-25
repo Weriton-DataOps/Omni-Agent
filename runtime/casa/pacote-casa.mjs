@@ -21,7 +21,7 @@ import {
 import { recibosVetados, unirVetos } from '../recibos-evolucao.mjs'
 import { BANCOS } from './esquemas.mjs'
 import {
-  ESPERA_OCUPADO_MS, agoraIso, carregarSqlite, comBancoDaCasa, fotografarBanco, maquinaAtual, migrarBancosDaCasa, pastaDoBanco, sha256, transacao
+  ESPERA_OCUPADO_MS, agoraIso, carregarSqlite, comBancoDaCasa, exigirQuiescencia, fotografarBanco, maquinaAtual, migrarBancosDaCasa, pastaDoBanco, sha256, transacao
 } from './banco.mjs'
 import { escreverEstado, recomporEstado, shaDoEstado } from './loja-estados.mjs'
 import { PARAMETROS_PADRAO, PacoteCofreError, abrirPacote, conferirFrase, selarPacote } from './pacote-cofre.mjs'
@@ -283,6 +283,7 @@ function importarPastaDaCasa(casa, origem, manifesto, { substituir, env, agora, 
   const movidos = []
   const copiados = []
   const mexidos = []
+  const dobrados = new Set()
   // EN4.6 · Devolução honesta: cada passo é tentado mesmo que um anterior falhe, e o backup só some se
   // tudo voltou. Sobrou algo fora do lugar: devolucao-incompleta, com o backup inteiro e a lista do que
   // não voltou (nunca o erro de um rename no lugar do motivo real).
@@ -299,7 +300,12 @@ function importarPastaDaCasa(casa, origem, manifesto, { substituir, env, agora, 
       })
     }
     for (const arquivo of copiados) tentar(basename(arquivo), () => rmSync(arquivo, { force: true }))
-    for (const [de, para] of movidos.reverse()) tentar(basename(de), () => renameSync(para, de))
+    for (const [de, para] of movidos.reverse()) {
+      // Banco que saiu do WAL na prova de quiescência já assentou o -wal no arquivo principal: o -wal e o
+      // -shm dele podem não existir mais, e isso não é perda.
+      if (!existsSync(para) && dobrados.has(para.replace(/-(wal|shm)$/, ''))) continue
+      tentar(basename(de), () => renameSync(para, de))
+    }
     if (naoVoltou.length === 0) {
       if (backup) rmSync(backup, { recursive: true, force: true })
       return
@@ -329,6 +335,23 @@ function importarPastaDaCasa(casa, origem, manifesto, { substituir, env, agora, 
     // backup, ele traz o veto gravado entre a primeira leitura e a troca; a união leva os dois.
     let vetos = vetosAntes
     if (aoPasso) aoPasso('banco-guardado')
+    // EN4.6 · O rename não é trava: no Linux quem já tinha o banco aberto segue gravando no arquivo
+    // movido. Antes de reler e de substituir, a importação prova que nenhuma conexão segura o banco antigo
+    // (sair do WAL só passa sem outra conexão aberta, nem ociosa); sem prova, recusa e devolve tudo.
+    // Sair do WAL assenta o -wal no arquivo principal: o conteúdo fica, os bytes mudam. O -wal cru vai antes
+    // para <banco>-wal.original, para nem quadro órfão de processo morto (que o SQLite não aplicaria) sumir.
+    for (const [, para] of movidos) {
+      if (!para.endsWith('.db')) continue
+      if (existsSync(`${para}-wal`)) copyFileSync(`${para}-wal`, `${para}-wal.original`, constants.COPYFILE_EXCL)
+      try {
+        exigirQuiescencia(para, env)
+        dobrados.add(para)
+      } catch (erro) {
+        if (erro?.code !== 'OMNI_BANCO_COM_CONEXAO') throw erro
+        throw new PacoteCasaError('casa-ocupada',
+          `Uma conexão ainda segura o ${basename(para)} antigo depois da troca; a importação não substitui o que pode estar sendo gravado. Feche o Omni (servir, ilha e sessões) e tente de novo.`)
+      }
+    }
     if (backup && existsSync(join(backup, BANCOS.omni.arquivo))) {
       vetos = semRepetir([...vetosAntes, ...vetosDaCasa(casa, pastaBanco, env, join(backup, BANCOS.omni.arquivo))])
     }

@@ -212,10 +212,13 @@ test('--substituir guarda o banco atual num backup datado antes de copiar', () =
   const saida = pacotePronto(c)
   const d = destinoDe(c.pasta)
   comBancoDaCasa(d.casa, 'omni', (db) => registrarDespacho(db, { agente: 'oraculo', execucao: 'velho' }, { maquina: 'destino' }), d.env)
-  const antes = sha256(readFileSync(join(d.casa, 'casa', 'omni.db')))
+  // EN4.6: a prova de quiescência tira o banco guardado do WAL (assenta o -wal no arquivo principal), então
+  // o backup repete o conteúdo de antes, não os bytes.
+  const antes = comBancoDaCasa(d.casa, 'omni', (db) => retratoDoBanco(db), d.env)
   const r = importarCasa(d.casa, saida, { env: d.env, substituir: true, agora: '2026-11-10T01:02:03.004Z' })
   assert.equal(r.backup, join(d.casa, 'casa', 'antes-de-importar-2026-11-10T01-02-03-004Z'))
-  assert.equal(sha256(readFileSync(join(r.backup, 'omni.db'))), antes)
+  const guardado = new (carregarSqlite().DatabaseSync)(join(r.backup, 'omni.db'), { readOnly: true })
+  try { assert.deepEqual(compararRetratos(antes, retratoDoBanco(guardado)), [], 'o backup tem o conteúdo de antes') } finally { guardado.close() }
   const ids = comBancoDaCasa(d.casa, 'omni', (db) => db.prepare('SELECT id FROM despachos ORDER BY id').all().map((l) => l.id), d.env)
   assert.deepEqual(ids, ['oraculo/e1'])
 }))
@@ -269,7 +272,14 @@ test('-wal órfão da casa antiga vai para o backup e não contamina a cópia', 
   } finally { db.close() }
   writeFileSync(`${arquivo}-wal`, wal)
   const r = importarCasa(d.casa, saida, { env: d.env, substituir: true })
-  assert.ok(existsSync(join(r.backup, 'omni.db-wal')))
+  // EN4.6: o -wal cru fica intacto no backup (o banco guardado sai do WAL na prova de quiescência), e os
+  // quadros dele estão no conteúdo do banco guardado.
+  assert.ok(existsSync(join(r.backup, 'omni.db-wal.original')), 'o -wal cru foi para o backup')
+  assert.equal(sha256(readFileSync(join(r.backup, 'omni.db-wal.original'))), sha256(wal), 'com os mesmos bytes')
+  const guardado = new DatabaseSync(join(r.backup, 'omni.db'), { readOnly: true })
+  try {
+    assert.deepEqual(guardado.prepare('SELECT id FROM despachos ORDER BY id').all().map((l) => l.id), ['oraculo/velho'], 'nenhum quadro se perdeu')
+  } finally { guardado.close() }
   const ids = comBancoDaCasa(d.casa, 'omni', (db) => db.prepare('SELECT id FROM despachos ORDER BY id').all().map((l) => l.id), d.env)
   assert.deepEqual(ids, ['oraculo/e1'])
 }))

@@ -333,6 +333,31 @@ export function fotografarBanco(arquivo, destino, env = process.env) {
   return destino
 }
 
+/**
+ * EN4.6 · Quiescência comprovada de um banco da casa (todos vivem em WAL): sair do WAL (journal_mode =
+ * DELETE) só passa quando nenhuma outra conexão está aberta no arquivo, nem ociosa; o SQLite recusa com
+ * "database is locked" caso contrário. Passou: o -wal foi assentado no arquivo principal e removido, e
+ * conexão nova só nasceria abrindo este caminho de novo. Não depende de o rename recusar arquivo aberto
+ * (o Windows recusa; o Linux não). Recusa com OMNI_BANCO_COM_CONEXAO, sem mudar o conteúdo.
+ */
+export function exigirQuiescencia(arquivo, env = process.env, { esperaMs = 500 } = {}) {
+  const { DatabaseSync } = carregarSqlite(env)
+  let db = null
+  try {
+    db = new DatabaseSync(arquivo)
+    db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.trunc(esperaMs))}`)
+    const modo = String(Object.values(db.prepare('PRAGMA journal_mode = DELETE').get() ?? {})[0] ?? '').toLowerCase()
+    if (modo !== 'delete') throw new Error(`o banco ficou em ${modo || 'modo desconhecido'}`)
+    return { arquivo, modo }
+  } catch (erro) {
+    const falha = new Error(`Outra conexão ainda está aberta em ${basename(arquivo)}: ${erro?.message ?? erro}`, { cause: erro })
+    falha.code = 'OMNI_BANCO_COM_CONEXAO'
+    throw falha
+  } finally {
+    fecharSemLancar(db)
+  }
+}
+
 function copiarParaBackup(DatabaseSync, arquivo, destino) {
   mkdirSync(dirname(destino), { recursive: true })
   const origem = abrirComEspera(DatabaseSync, arquivo, { readOnly: true })
@@ -407,13 +432,15 @@ export class BancoOcupadoError extends Error {
  * mudar é fotografado para <pastaBanco>\antes-da-migracao-<carimbo> dentro da própria trava de escrita,
  * depois da conferência e antes do primeiro DDL (EN4.6: sem janela entre a foto e a migração). `aposFoto`
  * é o ponto de observação logo depois da foto, ainda com a trava na mão. Trava que não vem no prazo é
- * BancoOcupadoError, sem mudança. Devolve { pastaBanco, bancos: { nome: { migracao, aplicadas, criado,
- * backup } }, backup }.
+ * BancoOcupadoError, sem mudança. `fotoEm` troca a pasta das fotos (a porta de ativação as guarda junto
+ * da volta dela). Devolve { pastaBanco, bancos: { nome: { migracao, aplicadas, criado, backup } }, backup }.
  */
-export function migrarBancosDaCasa({ pastaBanco, bancos = BANCOS, env = process.env, backup = true, agora = agoraIso(), aposFoto = null } = {}) {
+export function migrarBancosDaCasa({
+  pastaBanco, bancos = BANCOS, env = process.env, backup = true, agora = agoraIso(), aposFoto = null, fotoEm = null
+} = {}) {
   if (typeof pastaBanco !== 'string' || pastaBanco === '') throw new Error('A migração da casa exige a pasta do banco.')
   const pasta = resolve(pastaBanco)
-  const pastaDoBackup = join(pasta, `antes-da-migracao-${String(agora).replace(/[:.]/g, '-')}`)
+  const pastaDoBackup = fotoEm ? resolve(fotoEm) : join(pasta, `antes-da-migracao-${String(agora).replace(/[:.]/g, '-')}`)
   const resultado = {}
   for (const [nome, { arquivo, migracoes }] of Object.entries(bancos)) {
     try {

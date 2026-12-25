@@ -3,9 +3,10 @@
 // é o passo de banco da porta de ativação: runtime/porta-ativacao.mjs chama `migrar({ pastaBanco, raiz,
 // versao })` depois de guardar a volta testada, e este aplicador sobe os bancos para o esquema da versão
 // que está sendo ativada, lido da raiz dela (runtime/casa/esquemas.mjs da versão nova, já conferida pela
-// porta). O backup é o da volta da porta (versoes\.volta\<N>\banco, com hash e ensaio): aqui não se tira
-// outro. A migração em si é a de banco.mjs: uma transação por banco, conferência da raiz na trava,
-// idempotente.
+// porta). EN4.6: o backup que a volta usa para o banco migrado é a foto tirada aqui dentro da trava de
+// escrita (versoes\.volta\<N>\trava, com hash registrado pela porta); a volta guardada no preparo
+// (versoes\.volta\<N>\banco) segue para o ensaio e para quem não migrou. A migração em si é a de
+// banco.mjs: uma transação por banco, conferência da raiz na trava, idempotente.
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -45,9 +46,14 @@ export async function esquemaDaRaiz(raiz = null) {
  * (nunca roda numa raiz divergente) e por isso só sai por aqui; se o contrato deixar de dizer isso, o
  * aplicador recusa em vez de migrar.
  */
-export async function migrarPelaPorta({ pastaBanco, raiz = null, versao = null, env = process.env } = {}) {
+export async function migrarPelaPorta({ pastaBanco, raiz = null, versao = null, env = process.env, fotoEm = null } = {}) {
   const classe = classeDaOperacao(OPERACAO_MIGRACAO)
   if (classe !== 'incompativel') throw new Error(`A migração está como ${classe} no contrato de compatibilidade; a porta só migra operação incompatível.`)
   const bancos = await esquemaDaRaiz(raiz)
-  return { regra: REGRA_MIGRACAO, versao, ...migrarBancosDaCasa({ pastaBanco, bancos, env, backup: false }) }
+  // EN4.6 · Com `fotoEm` (a porta passa a pasta da volta dela), cada banco que vai mudar é fotografado
+  // dentro da própria trava de escrita, antes do primeiro DDL: é essa foto, e não a volta guardada no
+  // preparo, que a volta da porta restaura. O que foi gravado entre o preparo e o DDL fica nela.
+  return { regra: REGRA_MIGRACAO, versao, ...migrarBancosDaCasa({ pastaBanco, bancos, env, backup: Boolean(fotoEm), fotoEm }) }
 }
+// A porta só usa a regra da foto da trava com um aplicador que a declara.
+migrarPelaPorta.fotografaNaTrava = true
