@@ -333,7 +333,8 @@ O bloco atual só fecha quando houver evidência repetível de que:
   classe C; promoção só com evidência de uso real (janela de 96.1, escada do 08), porque fixture e
   CI verdes não promovem. **[aplica: EN1.5]** o contrato único de publicação (NM58),
   **[aplica: EN4.2]** os estados de ativação (carregado ainda não é estado próprio em
-  `contratos/fundacao/estados.json` v2) e **[aplica: EN5.15 e EN6.2]** a escada e a promoção por
+  `contratos/fundacao/estados.json` v3, em que a volta manual que falha a partir de aplicado vai a
+  degradado) e **[aplica: EN5.15 e EN6.2]** a escada e a promoção por
   evidência;
 - falhas candidatas iniciam execução real e não morrem em fila, relatório ou estado falso;
 - pendências de turnos são retomadas ou terminalizadas honestamente entre sessões, sem estoque órfão;
