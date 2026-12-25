@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto'
+import { open } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 
 import { registrarAcaoAuditoria, registrarDelegacaoAuditoria } from './auditoria-autocorrecao.mjs'
 import {
@@ -6,7 +8,8 @@ import {
   devolverBriefingNaoEntregueFalha,
   lerAutomacaoFalhas,
   localizarDespachoAtivoAutomacaoFalha,
-  prepararDespachoAutomaticoFalha
+  prepararDespachoAutomaticoFalha,
+  registrarRelatoAutomacaoFalha
 } from './automacao-falhas.mjs'
 import {
   adiarDespachoAutomaticoMelhoria,
@@ -23,6 +26,23 @@ import {
 } from './porta-delegacao.mjs'
 
 const TERMINAL_DELEGATION_STATES = new Set(['verified', 'closed', 'failed', 'cancelled', 'archived'])
+
+// Correlação positiva do início (EN3.1, achado de 25/12): só o próprio subagente prova que
+// recebeu o briefing. O adaptador abre o bloco do briefing com a linha de vínculo da delegação;
+// o corpo do briefing já traz o id do trabalho (job de falha) ou da candidata (melhoria). O
+// início só é confirmado quando o prompt do subagente, lido do transcrito dele, traz os dois.
+// No SubagentStart o host ainda não criou esse transcrito (medido: 11 de 11 inícios reais, o
+// arquivo nasce 0,7 a 1,3 s depois), então a prova vem na primeira ferramenta ou no fim do
+// subagente. Subagente sem a linha não toca job nem delegação. A linha é curta de propósito:
+// o turno tem teto de 9.900 caracteres e o briefing de falha tinha 50 a 112 de folga.
+export const MARCA_VINCULO_DELEGACAO = 'omni-vinculo'
+const ETIQUETA_VINCULO = `[${MARCA_VINCULO_DELEGACAO}]`
+const LIMITE_LEITURA_TRANSCRITO = 512 * 1024
+const ID_DO_HOST = /^[A-Za-z0-9_-]{1,200}$/
+
+export function linhaDeVinculoDelegacao(delegationId) {
+  return `${ETIQUETA_VINCULO} ${delegationId}`
+}
 
 function hash(value) {
   return createHash('sha256').update(String(value ?? ''), 'utf8').digest('hex')
@@ -120,12 +140,13 @@ async function prepararContextoFalhasClaude(
   )
   if (dispatch.result !== 'dispatch-required') return null
   const context = [
-    `[failure-dispatch-required] AUTOMAÇÃO DE FALHAS: o trabalho ${dispatch.job.id} continua obrigatório até o adaptador registrar um início real.`,
+    '[failure-dispatch-required] AUTOMAÇÃO DE FALHAS: o trabalho abaixo continua obrigatório até o adaptador registrar um início real.',
     'TRABALHO DE FUNDO: não mencione este job, sua fila ou sua autorização na resposta ao proprietário, salvo se a mensagem atual pedir por ele ou se ele bloquear causalmente o pedido atual.',
     `Delegação explícita: ${dispatch.request.delegationId}. O briefing está visível abaixo.`,
     `O runtime registrou \`dispatch-required\` (geração ${dispatch.job.dispatchGeneration} do despacho); attempts continua em ${dispatch.job.attempts === 0 ? 'zero' : dispatch.job.attempts} e isso não alega execução.`,
     'O adaptador interno deve iniciar agora um subagente em segundo plano com o briefing integral abaixo, sem repassar esta etapa nem pedir nova autorização ao proprietário:',
     '<failure-dispatch-briefing>',
+    linhaDeVinculoDelegacao(dispatch.request.delegationId),
     dispatch.prompt,
     '</failure-dispatch-briefing>'
   ].join('\n')
@@ -168,6 +189,7 @@ async function prepararContextoMelhoriasClaude(
     `Delegacao explicita: ${dispatch.request.delegationId}. O briefing integral esta visivel abaixo.`,
     'O adaptador interno deve iniciar agora um subagente em segundo plano. A autoridade permanente cobre somente correcao reversivel no repositorio canonico do Omni; esta etapa nao deve ser repassada nem pedir nova aprovacao ao proprietario.',
     '<operational-improvement-dispatch-briefing>',
+    linhaDeVinculoDelegacao(dispatch.request.delegationId),
     dispatch.prompt,
     '</operational-improvement-dispatch-briefing>'
   ].join('\n')
@@ -273,44 +295,170 @@ export async function contextoProximaAutomacaoClaude(
   return improvement.context ? { kind: 'improvement', ...improvement } : { kind: null, context: null }
 }
 
-async function delegacaoDoInicio(casa, input) {
-  const explicit = texto(input?.delegation_id ?? input?.delegationId, 500)
-  if (explicit) return { delegationId: explicit, automationJob: null, source: 'explicit-hook-field' }
-  const [failure, improvement] = await Promise.all([
-    localizarDespachoAtivoAutomacaoFalha(casa, { sessionId: input?.session_id }),
-    localizarDespachoAtivoAutomacaoMelhoria(casa, { sessionId: input?.session_id })
-  ])
-  const pending = [
-    failure.job?.delegationId ? { job: failure.job, source: 'failure-job-binding' } : null,
-    improvement.job?.delegationId ? { job: improvement.job, source: 'improvement-job-binding' } : null
-  ].filter(Boolean)
-  if (pending.length === 0) return { delegationId: null, automationJob: null, source: null }
-  if (pending.length > 1) {
-    return { delegationId: null, automationJob: null, source: 'ambiguous-automation-binding' }
+function idDoHost(value) {
+  return typeof value === 'string' && ID_DO_HOST.test(value) ? value : null
+}
+
+function mesmoNomeDeArquivo(caminho, nome) {
+  const atual = basename(caminho)
+  return process.platform === 'win32' ? atual.toLowerCase() === nome.toLowerCase() : atual === nome
+}
+
+// Onde o host grava o transcrito do subagente: <projeto>/<sessao>/subagents/agent-<id>.jsonl.
+// O SubagentStop traz o caminho direto; os outros eventos trazem o transcrito da sessão-mãe,
+// <projeto>/<sessao>.jsonl, e o caminho do subagente é derivado dele.
+export function caminhoDoTranscritoDoSubagente(input) {
+  const agentId = idDoHost(input?.agent_id)
+  const sessionId = idDoHost(input?.session_id)
+  if (!agentId || !sessionId) return null
+  const arquivo = `agent-${agentId}.jsonl`
+  for (const direto of [input?.agent_transcript_path, input?.transcript_path]) {
+    if (typeof direto === 'string' && isAbsolute(direto) && mesmoNomeDeArquivo(direto, arquivo)) return direto
   }
-  return {
-    delegationId: pending[0].job.delegationId,
-    automationJob: pending[0].job,
-    source: pending[0].source
+  const mae = input?.transcript_path
+  if (typeof mae !== 'string' || !isAbsolute(mae) || !mesmoNomeDeArquivo(mae, `${sessionId}.jsonl`)) return null
+  return join(dirname(mae), sessionId, 'subagents', arquivo)
+}
+
+// O prompt do subagente é a primeira entrada `user` que não é resultado de ferramenta.
+// Ausente, ilegível, de outro agente ou ainda sem essa entrada: null. Só a presença do
+// vínculo é usada; nada do texto é gravado.
+async function promptDoSubagente(caminho, agentId) {
+  if (!caminho) return null
+  let handle = null
+  try {
+    handle = await open(caminho, 'r')
+    const buffer = Buffer.alloc(LIMITE_LEITURA_TRANSCRITO)
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+    for (const linha of buffer.subarray(0, bytesRead).toString('utf8').split('\n')) {
+      let entrada
+      try { entrada = JSON.parse(linha) } catch { continue }
+      if (entrada?.type !== 'user' || entrada.toolUseResult) continue
+      if (typeof entrada.agentId === 'string' && entrada.agentId !== agentId) return null
+      const content = entrada.message?.content
+      if (typeof content === 'string') return content
+      if (!Array.isArray(content)) return null
+      return content.map((parte) => (typeof parte?.text === 'string' ? parte.text : '')).join('\n')
+    }
+    return null
+  } catch {
+    return null
+  } finally {
+    await handle?.close().catch(() => undefined)
   }
 }
 
-export async function adaptarInicioSubagenteClaude(casa, input, { at } = {}) {
-  const executorRef = texto(input?.agent_id, 500)
-  if (!executorRef) return { result: 'ignored', delegation: null, automation: null }
-  const binding = await delegacaoDoInicio(casa, input)
-  if (!binding.delegationId) {
-    await observarEvento(casa, {
-      eventType: 'delegation-start-uncorrelated',
-      sessionId: input?.session_id,
-      evidenceId: `claude-uncorrelated-start:${executorRef}`,
-      cwd: input?.cwd,
-      status: 'rejected',
-      summary: 'Executor iniciou sem delegationId ou binding explicito do adaptador.'
-    }, { at })
-    return { result: 'uncorrelated', delegation: null, automation: null }
-  }
+function idsDoTexto(texto) {
+  // Crase, aspas ou citação em volta não contam como separação dos ids.
+  return new Set(texto.split(/[^A-Za-z0-9_[\]-]+/))
+}
 
+// Prova do despacho pendente: a linha de vínculo com o id da delegação e, no mesmo prompt, o
+// id do trabalho do briefing (job de falha ou candidata de melhoria).
+function promptTemVinculo(prompt, pendente) {
+  const linhaDeVinculo = prompt.split(/\r?\n/).some((linha) => {
+    const ids = idsDoTexto(linha)
+    return ids.has(ETIQUETA_VINCULO) && ids.has(pendente.delegationId)
+  })
+  if (!linhaDeVinculo) return false
+  const ids = idsDoTexto(prompt)
+  return ids.has(pendente.workId)
+}
+
+// Despachos desta sessão que esperam o início. Leitura pura, sem trava e sem sincronizar:
+// inícios simultâneos não disputam escrita só para descobrir que não são o executor.
+async function despachosPendentesDaSessao(casa, sessionId, at) {
+  const sessionFingerprint = hash(sessionId ?? 'session-unknown')
+  const instante = Date.parse(agora(at))
+  const [falhas, melhorias] = await Promise.all([lerAutomacaoFalhas(casa), lerAutomacaoMelhorias(casa)])
+  return [
+    ...falhas.jobs
+      .filter((job) =>
+        job.state === 'queued' && job.dispatchState === 'requested' &&
+        job.dispatchSessionFingerprint === sessionFingerprint && typeof job.delegationId === 'string' &&
+        !(Date.parse(job.dispatchExpiresAt) <= instante))
+      .map((job) => ({ delegationId: job.delegationId, workId: job.id, automation: 'failure' })),
+    ...melhorias.jobs
+      .filter((job) =>
+        job.state === 'dispatch-required' && job.dispatchSessionFingerprint === sessionFingerprint &&
+        typeof job.delegationId === 'string')
+      .map((job) => ({ delegationId: job.delegationId, workId: job.candidateId, automation: 'improvement' }))
+  ]
+}
+
+// Correlação positiva do executor: o campo explícito do evento ou a linha de vínculo no
+// prompt do próprio subagente. `evidence-pending`: há despacho esperando e o transcrito do
+// subagente ainda não existe (ou não tem o prompt). Nunca grava.
+async function correlacaoPositiva(casa, input, { at } = {}) {
+  const explicit = texto(input?.delegation_id ?? input?.delegationId, 500)
+  if (explicit) return { estado: 'correlated', delegationId: explicit, source: 'explicit-hook-field' }
+  const pendentes = await despachosPendentesDaSessao(casa, input?.session_id, at)
+  if (pendentes.length === 0) return { estado: 'no-pending-dispatch' }
+  const prompt = await promptDoSubagente(caminhoDoTranscritoDoSubagente(input), input?.agent_id)
+  if (prompt === null) return { estado: 'evidence-pending' }
+  const casados = pendentes.filter((pendente) => promptTemVinculo(prompt, pendente))
+  if (casados.length !== 1) {
+    return { estado: casados.length === 0 ? 'no-binding-evidence' : 'ambiguous-binding' }
+  }
+  return {
+    estado: 'correlated',
+    delegationId: casados[0].delegationId,
+    source: 'subagent-prompt-binding',
+    automation: casados[0].automation
+  }
+}
+
+// O início confirmado pela primeira ferramenta ou pelo fim do subagente é registrado como o
+// SubagentStart registraria: mesmos campos do host, sem os da ferramenta.
+function entradaDeInicio(input) {
+  return {
+    hook_event_name: 'SubagentStart',
+    session_id: input?.session_id,
+    agent_id: input?.agent_id,
+    agent_type: input?.agent_type,
+    cwd: input?.cwd,
+    transcript_path: input?.transcript_path
+  }
+}
+
+// Só o início provado deixa o executor atribuir ações e relato: a transição para running
+// gravada por este adaptador leva a marca da correlação (o vínculo antigo, da heurística da
+// única pendência, não leva e não atribui nada).
+function inicioCorrelacionado(delegation) {
+  return delegation.transitionHistory.some((item) => item.to === 'running' && item.kind === 'correlated-start')
+}
+
+// Retomada sem duplicata: se a trava de um store estourou entre o `started` e a confirmação do
+// job, a próxima ferramenta (ou o fim) do mesmo executor completa o início. Confirmar de novo é
+// idempotente e não conta tentativa a mais; sem despacho pendente desta delegação, nada é escrito.
+async function completarInicioDoJob(casa, input, executorRef, delegation, { at } = {}) {
+  if (delegation.state !== 'running') return null
+  const pendente = (await despachosPendentesDaSessao(casa, input?.session_id, at))
+    .find((item) => item.delegationId === delegation.id)
+  if (!pendente) return null
+  const confirmar = pendente.automation === 'failure' ? confirmarInicioAutomacaoFalha : confirmarInicioAutomacaoMelhoria
+  return confirmar(casa, { sessionId: input?.session_id, delegationId: delegation.id, executorId: executorRef }, { at })
+}
+
+// O início confirmado só vale para quem ficou como executor da delegação viva.
+function executorDaDelegacao(delegation, executorRef) {
+  return Boolean(delegation) &&
+    !TERMINAL_DELEGATION_STATES.has(delegation.state) &&
+    delegation.agentFingerprint === hash(executorRef)
+}
+
+function delegacaoDoExecutor(cycle, input, executorRef, { somenteVivas = false } = {}) {
+  const agentFingerprint = hash(executorRef)
+  const sessionFingerprint = hash(input?.session_id ?? 'session-unknown')
+  return cycle.delegations.find((item) =>
+    item.agentFingerprint === agentFingerprint &&
+    item.sessionFingerprint === sessionFingerprint &&
+    !(somenteVivas && TERMINAL_DELEGATION_STATES.has(item.state)) &&
+    inicioCorrelacionado(item)
+  ) ?? null
+}
+
+async function confirmarInicioCorrelacionado(casa, input, executorRef, binding, { at } = {}) {
   const cycle = await lerCicloOperacional(casa)
   const delegation = cycle.delegations.find((item) => item.id === binding.delegationId)
   if (!delegation) throw new Error('Delegacao Claude sem correlacao no ciclo operacional.')
@@ -335,7 +483,7 @@ export async function adaptarInicioSubagenteClaude(casa, input, { at } = {}) {
     evidenceRefs: referenciasDeInicio(input, delegation, executorRef),
     eventKey: `${binding.delegationId}:${executorRef}:start`,
     at
-  }))
+  }), { startCorrelation: binding.source, at })
   const audit = await registrarDelegacaoAuditoria(casa, input, 'running', { at })
   const [failureAutomation, improvementAutomation] = await Promise.all([
     confirmarInicioAutomacaoFalha(casa, {
@@ -363,51 +511,89 @@ export async function adaptarInicioSubagenteClaude(casa, input, { at } = {}) {
   return { ...transition, audit, automation, correlationSource: binding.source }
 }
 
+// SubagentStart. Sem correlação positiva nada muda no job nem na delegação: `uncorrelated`
+// quando não há despacho esperando ou o prompt não traz o vínculo; `start-deferred` quando há
+// despacho esperando e o transcrito do subagente ainda não existe (o caso real no host).
+export async function adaptarInicioSubagenteClaude(casa, input, { at } = {}) {
+  const executorRef = texto(input?.agent_id, 500)
+  if (!executorRef) return { result: 'ignored', delegation: null, automation: null }
+  const binding = await correlacaoPositiva(casa, input, { at })
+  if (binding.estado === 'evidence-pending') {
+    return { result: 'start-deferred', delegation: null, automation: null }
+  }
+  if (binding.estado !== 'correlated') {
+    await observarEvento(casa, {
+      eventType: 'delegation-start-uncorrelated',
+      sessionId: input?.session_id,
+      evidenceId: `claude-uncorrelated-start:${executorRef}`,
+      cwd: input?.cwd,
+      status: 'rejected',
+      summary: 'Executor iniciou sem delegationId nem vinculo do briefing no proprio prompt.'
+    }, { at })
+    return { result: 'uncorrelated', delegation: null, automation: null }
+  }
+  return confirmarInicioCorrelacionado(casa, input, executorRef, binding, { at })
+}
+
 // Acao de ferramenta de um executor delegado. So entra no ledger quando o
-// executor ja foi vinculado a uma delegacao viva desta sessao pelo evento
-// `started`; executor sem correlacao continua invisivel ao ledger.
+// executor esta vinculado por inicio correlacionado a uma delegacao viva desta
+// sessao. Na primeira ferramenta o transcrito ja existe: o vinculo do briefing no
+// prompt confirma o inicio adiado; sem ele, a acao nao e atribuida a ninguem.
 export async function registrarAcaoSubagenteClaude(casa, input, { at } = {}) {
   const executorRef = texto(input?.agent_id, 500)
   if (!executorRef) return { result: 'ignored', action: null, delegationId: null }
-  const cycle = await lerCicloOperacional(casa)
-  const agentFingerprint = hash(executorRef)
-  const sessionFingerprint = hash(input?.session_id ?? 'session-unknown')
-  const delegation = cycle.delegations.find((item) =>
-    item.agentFingerprint === agentFingerprint &&
-    item.sessionFingerprint === sessionFingerprint &&
-    !TERMINAL_DELEGATION_STATES.has(item.state)
-  )
-  if (!delegation) return { result: 'uncorrelated', action: null, delegationId: null }
+  const vinculada = delegacaoDoExecutor(await lerCicloOperacional(casa), input, executorRef, { somenteVivas: true })
+  let start = null
+  if (vinculada) await completarInicioDoJob(casa, input, executorRef, vinculada, { at })
+  else {
+    const binding = await correlacaoPositiva(casa, input, { at })
+    if (binding.estado !== 'correlated') return { result: 'uncorrelated', action: null, delegationId: null }
+    start = await confirmarInicioCorrelacionado(casa, entradaDeInicio(input), executorRef, binding, { at })
+    if (!executorDaDelegacao(start.delegation, executorRef)) {
+      return { result: 'uncorrelated', action: null, delegationId: null, start }
+    }
+  }
+  const delegationId = vinculada?.id ?? start.delegation.id
   const registered = await registrarAcaoAuditoria(casa, input, { at })
-  return { ...registered, delegationId: delegation.id }
+  return { ...registered, delegationId, ...(start ? { start } : {}) }
 }
 
-async function delegacaoDoFim(casa, input) {
+// Fim do subagente. O relato só vai para a delegação com correlação positiva: campo explícito,
+// início correlacionado deste executor ou, se ele terminou sem usar ferramenta, o vínculo no
+// próprio prompt (o início é confirmado antes do relato).
+async function delegacaoDoFim(casa, input, executorRef, { at } = {}) {
   const explicit = texto(input?.delegation_id ?? input?.delegationId, 500)
-  if (explicit) return explicit
-  const executorRef = texto(input?.agent_id, 500)
-  if (!executorRef) return null
-  const cycle = await lerCicloOperacional(casa)
-  const fingerprint = hash(executorRef)
-  const sessionFingerprint = hash(input?.session_id ?? 'session-unknown')
-  return cycle.delegations.find((item) =>
-    item.agentFingerprint === fingerprint && item.sessionFingerprint === sessionFingerprint
-  )?.id ?? null
+  if (explicit) return { delegationId: explicit, start: null }
+  if (!executorRef) return { delegationId: null, start: null }
+  const vinculada = delegacaoDoExecutor(await lerCicloOperacional(casa), input, executorRef)
+  if (vinculada) {
+    await completarInicioDoJob(casa, input, executorRef, vinculada, { at })
+    return { delegationId: vinculada.id, start: null }
+  }
+  const binding = await correlacaoPositiva(casa, input, { at })
+  if (binding.estado !== 'correlated') return { delegationId: null, start: null }
+  const start = await confirmarInicioCorrelacionado(casa, entradaDeInicio(input), executorRef, binding, { at })
+  return { delegationId: executorDaDelegacao(start.delegation, executorRef) ? binding.delegationId : null, start }
+}
+
+async function relatoSemCorrelacao(casa, input, executorRef, summary, { at } = {}) {
+  await observarEvento(casa, {
+    eventType: 'delegation-report-uncorrelated',
+    sessionId: input?.session_id,
+    evidenceId: `claude-uncorrelated-report:${executorRef ?? 'unknown'}`,
+    cwd: input?.cwd,
+    status: 'rejected',
+    summary
+  }, { at })
+  return { result: 'uncorrelated', delegation: null }
 }
 
 export async function adaptarFimSubagenteClaude(casa, input, { at } = {}) {
   const executorRef = texto(input?.agent_id, 500)
-  const delegationId = await delegacaoDoFim(casa, input)
+  const { delegationId, start } = await delegacaoDoFim(casa, input, executorRef, { at })
   if (!executorRef || !delegationId) {
-    await observarEvento(casa, {
-      eventType: 'delegation-report-uncorrelated',
-      sessionId: input?.session_id,
-      evidenceId: `claude-uncorrelated-report:${executorRef ?? 'unknown'}`,
-      cwd: input?.cwd,
-      status: 'rejected',
-      summary: 'Relato recusado sem correlacao explicita com uma delegacao iniciada.'
-    }, { at })
-    return { result: 'uncorrelated', delegation: null }
+    return relatoSemCorrelacao(casa, input, executorRef,
+      'Relato recusado sem correlacao explicita com uma delegacao iniciada.', { at })
   }
 
   const cycle = await lerCicloOperacional(casa)
@@ -415,8 +601,16 @@ export async function adaptarFimSubagenteClaude(casa, input, { at } = {}) {
   if (!delegation || delegation.sessionFingerprint !== hash(input?.session_id ?? 'session-unknown')) {
     throw new Error('Relato Claude nao corresponde a delegacao da sessao atual.')
   }
-  if (TERMINAL_DELEGATION_STATES.has(delegation.state)) {
+  // blocked: o lease venceu sem relato e a delegação espera a leitura de volta; o relato tardio
+  // vira anotação, como o de delegação terminal (EN3.1, X9).
+  if (TERMINAL_DELEGATION_STATES.has(delegation.state) || delegation.state === 'blocked') {
     return { result: 'ignored-stale', delegation, audit: null, automation: null }
+  }
+  // O campo explícito aponta a delegação, mas não prova o executor: o relato só vale de quem a
+  // iniciou, conferido antes de gravar auditoria e relato (EN3.1).
+  if (delegation.agentFingerprint !== hash(executorRef)) {
+    return relatoSemCorrelacao(casa, input, executorRef,
+      'Relato recusado: o executor nao e o que iniciou a delegacao.', { at })
   }
 
   const audit = await registrarDelegacaoAuditoria(casa, input, 'reported', { at })
@@ -442,10 +636,13 @@ export async function adaptarFimSubagenteClaude(casa, input, { at } = {}) {
     },
     at
   })
-  const automation = await registrarRelatoAutomacaoMelhoria(casa, {
+  const improvement = await registrarRelatoAutomacaoMelhoria(casa, {
     delegationId,
     lastAssistantMessage: input?.last_assistant_message
   }, { at })
+  const automation = improvement.result !== 'ignored'
+    ? improvement
+    : await registrarRelatoAutomacaoFalha(casa, { delegationId }, { at })
   await observarEvento(casa, {
     eventType: 'delegation-report',
     sessionId: input?.session_id,
@@ -454,5 +651,5 @@ export async function adaptarFimSubagenteClaude(casa, input, { at } = {}) {
     status: transition.result,
     summary: `Relato do executor recebido (${rawSummary?.length ?? 0} caracteres)`
   }, { at })
-  return { ...transition, audit, automation }
+  return { ...transition, audit, automation, ...(start ? { start } : {}) }
 }

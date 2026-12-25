@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import {
   SELF_REPAIR_PROFILES,
+  SELF_REPAIR_PROFILES_V2,
   summarizeSelfRepairRun,
   type SelfRepairStageObservation
 } from '../src/core/repair/self-repair-run.js'
@@ -26,18 +27,36 @@ test('perfis exatos derivam saude e contagens em ordem canonica', () => {
     failedStageIds: []
   })
 
-  // FIXADOR-DE-DEFEITO F14: inverter em EN3.4 (AC20; P1-6, R5, Q5, C8.2) — hoje as contagens supõem o perfil maintenance de 4 etapas;
-  // a correção leva as contagens ao perfil de 6 etapas, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
+  // EN3.4 (F14 invertido): o perfil maintenance tem as 6 etapas que o hook de varredura executa.
   assert.deepEqual(summarizeSelfRepairRun(
     'maintenance',
     observations('maintenance', ['daily-scan', 'system-audit']).reverse()
   ), {
     profile: 'maintenance',
     status: 'degraded',
-    completedStages: 2,
+    completedStages: 4,
     failedStages: 2,
     failedStageIds: ['daily-scan', 'system-audit']
   })
+})
+
+test('contrato v3 exige as 6 etapas da manutencao; o v2 segue com 4 so para o arquivo da raiz antiga', () => {
+  const quatro = SELF_REPAIR_PROFILES_V2.maintenance.map((stage) => ({ stage, status: 'fulfilled' as const }))
+  assert.throws(
+    () => summarizeSelfRepairRun('maintenance', quatro),
+    /sem etapas obrigatorias: durable-missions, operational-learning/
+  )
+  assert.deepEqual(summarizeSelfRepairRun('maintenance', quatro, SELF_REPAIR_PROFILES_V2), {
+    profile: 'maintenance',
+    status: 'healthy',
+    completedStages: 4,
+    failedStages: 0,
+    failedStageIds: []
+  })
+  assert.throws(
+    () => summarizeSelfRepairRun('maintenance', observations('maintenance'), SELF_REPAIR_PROFILES_V2),
+    /Etapa durable-missions nao pertence ao perfil maintenance/
+  )
 })
 
 test('perfil recusa etapa ausente, extra, duplicada ou desconhecida', () => {

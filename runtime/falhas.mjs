@@ -348,7 +348,9 @@ function validateStore(store, path, policy) {
     !Array.isArray(store.patterns) ||
     !store.patterns.every((item) => patternValid(item, policy))
   ) {
-    throw new Error(`Aprendizado de falhas fora do contrato v1: ${path}`)
+    throw Object.assign(new Error(`Aprendizado de falhas fora do contrato v1: ${path}`), {
+      code: store?.schemaVersion > FAILURE_STORE_SCHEMA_VERSION ? 'OMNI_REGISTRO_FALHAS_CONTRATO_FUTURO' : 'OMNI_REGISTRO_FALHAS_FORA_DO_CONTRATO'
+    })
   }
 }
 
@@ -370,7 +372,9 @@ async function acquireLock(casa) {
       await new Promise((resolveWait) => setTimeout(resolveWait, 50))
     }
   }
-  throw new Error('O aprendizado de falhas está ocupado por outra escrita.')
+  throw Object.assign(new Error('O aprendizado de falhas está ocupado por outra escrita.'), {
+    code: 'OMNI_REGISTRO_FALHAS_TRAVA_OCUPADA'
+  })
 }
 
 // Carga sob a trava (acquireLock), pela ponte do omni.db. Sem estado em lugar nenhum, a ponte
@@ -384,7 +388,9 @@ async function load(casa, policy) {
   if (raw === null) return { store: emptyStore(), initialized: true }
   let store = JSON.parse(raw)
   if (store.schemaVersion > FAILURE_STORE_SCHEMA_VERSION) {
-    throw new Error(`Aprendizado de falhas v${store.schemaVersion} é mais novo que este plugin.`)
+    throw Object.assign(new Error(`Aprendizado de falhas v${store.schemaVersion} é mais novo que este plugin.`), {
+      code: 'OMNI_REGISTRO_FALHAS_CONTRATO_FUTURO'
+    })
   }
   if ([1, 2, 3, 4, 5].includes(store.schemaVersion)) {
     await backupBeforeMigration(path, raw, store.schemaVersion)

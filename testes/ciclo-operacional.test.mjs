@@ -10,7 +10,6 @@ import {
   fingerprintSemanticoMelhoria,
   lerCicloOperacional,
   marcarMelhoriaOperacional,
-  observarDelegacao,
   prepararDelegacao,
   prepararDelegacaoIdempotente,
   prepararDelegacaoVisivelIdempotente,
@@ -244,59 +243,6 @@ test('bloqueio volta ao ciclo e pode retomar com nova evidência', async () => {
     })
     assert.equal(resumed.delegation.state, 'running')
     assert.equal(resumed.delegation.reasonFingerprint, null)
-  } finally {
-    await rm(casa, { recursive: true, force: true })
-  }
-})
-
-test('SubagentStop produz relato, nunca sucesso; execução sem ciclo verificável falha', async () => {
-  const casa = await home()
-  try {
-    // FIXADOR-DE-DEFEITO F12: remover em EN3.1 (AC18; P1-13) — hoje testa observarDelegacao, sem chamador no runtime;
-    // o teste sai junto com a função, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
-    const untrackedStart = await observarDelegacao(casa, {
-      state: 'running',
-      sessionId: 'main-untracked',
-      agentId: 'agent-untracked',
-      agentType: 'executor'
-    })
-    assert.equal(untrackedStart.delegation.state, 'failed')
-    assert.equal(untrackedStart.delegation.visiblePromptConfirmed, false)
-    const untrackedStop = await observarDelegacao(casa, {
-      state: 'completed',
-      sessionId: 'main-untracked',
-      agentId: 'agent-untracked',
-      agentType: 'executor',
-      evidence: 'transcript-untracked',
-      summary: 'O executor apresentou um relato.'
-    })
-    assert.equal(untrackedStop.delegation.state, 'failed')
-    assert.equal(untrackedStop.delegation.verificationEvidenceFingerprint, null)
-
-    const { delegation } = await prepararDelegacao(casa, {
-      target: 'executor',
-      prompt: 'Execute o trabalho rastreado.',
-      sessionId: 'main-tracked'
-    })
-    await atualizarDelegacao(casa, delegation.id, 'visible', { evidence: 'visible-tracked' })
-    const started = await observarDelegacao(casa, {
-      state: 'running',
-      sessionId: 'main-tracked',
-      agentId: 'agent-tracked',
-      agentType: 'executor'
-    })
-    assert.equal(started.delegation.state, 'running')
-    const stopped = await observarDelegacao(casa, {
-      state: 'completed',
-      sessionId: 'main-tracked',
-      agentId: 'agent-tracked',
-      agentType: 'executor',
-      evidence: 'transcript-tracked',
-      summary: 'O executor relatou testes verdes.'
-    })
-    assert.equal(stopped.delegation.state, 'reported')
-    assert.equal(stopped.delegation.finalOutcome, null)
-    assert.equal(stopped.delegation.verificationEvidenceFingerprint, null)
   } finally {
     await rm(casa, { recursive: true, force: true })
   }

@@ -32,6 +32,14 @@ function fingerprintErro(error) {
   return hash(`${name}:${code}`)
 }
 
+// Código estável do Omni sai em claro (só o código, nunca a mensagem), para a recusa da telemetria
+// dizer a causa sem expor texto bruto.
+function codigoDaTelemetria(error) {
+  return typeof error?.code === 'string' && /^OMNI_[A-Z0-9_]{1,60}$/.test(error.code)
+    ? { telemetryErrorCode: error.code }
+    : {}
+}
+
 async function withMaintenanceLock(casa, operation) {
   const held = await acquireLocalFileLock(join(casa, 'runs', 'self-repair-maintenance.lock'), {
     acquisitionTimeoutMs: 250,
@@ -128,6 +136,7 @@ export async function tratarHookVarredura(input, env = process.env, deps = {}) {
           maintenance: 'completed-degraded',
           telemetry: 'rejected',
           telemetryErrorFingerprint: fingerprintErro(error),
+          ...codigoDaTelemetria(error),
           stages: outcomes,
           ...manifesto.saida
         }

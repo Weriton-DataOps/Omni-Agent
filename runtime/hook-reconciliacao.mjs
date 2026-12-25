@@ -26,6 +26,14 @@ function fingerprintError(error) {
   return hash(`${error instanceof Error ? error.name : typeof error}:${error?.code ?? 'no-code'}`)
 }
 
+// Código estável do Omni sai em claro (só o código, nunca a mensagem), para a recusa da telemetria
+// dizer a causa sem expor texto bruto.
+function telemetryCode(error) {
+  return typeof error?.code === 'string' && /^OMNI_[A-Z0-9_]{1,60}$/.test(error.code)
+    ? { telemetryErrorCode: error.code }
+    : {}
+}
+
 function activeDelegationIds(failureAutomation, improvementAutomation) {
   return [...new Set([
     ...(failureAutomation?.jobs ?? [])
@@ -150,6 +158,7 @@ export async function tratarHookReconciliacao(input, env = process.env, deps = {
       suppressOutput: true,
       telemetry: 'rejected',
       telemetryErrorFingerprint,
+      ...telemetryCode(error),
       stages: outcomes
     }
   }

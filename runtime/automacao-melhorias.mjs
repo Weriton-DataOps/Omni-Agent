@@ -241,7 +241,9 @@ async function adquirirTrava(casa) {
       await new Promise((resolveWait) => setTimeout(resolveWait, 25))
     }
   }
-  throw new Error('Automacao de melhorias ocupada por outra escrita.')
+  throw Object.assign(new Error('Automacao de melhorias ocupada por outra escrita.'), {
+    code: 'OMNI_MELHORIAS_TRAVA_OCUPADA'
+  })
 }
 
 // Lê o store e diz se o disco ainda está numa versão legada (para a escrita migrar com backup).

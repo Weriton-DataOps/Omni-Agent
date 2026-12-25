@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { geracaoPadraoFalha, lerFalhas } from './falhas.mjs'
 import { pareceConterSegredo } from './memoria.mjs'
 import { criarSolicitacaoDelegacao } from './porta-delegacao.mjs'
-import { atualizarDelegacao, lerCicloOperacional } from './ciclo-operacional.mjs'
+import { atualizarDelegacao, lerCicloOperacional, verificarEFecharDelegacaoFalha } from './ciclo-operacional.mjs'
+import { decidirRetornoDelegado } from './retorno-delegado.mjs'
 import { lerAuditoriaAutocorrecao } from './auditoria-autocorrecao.mjs'
 import { carregarTextoDoEstado, gravarTextoDoEstado } from './estados.mjs'
 
@@ -117,6 +118,8 @@ function clearDispatch(job, { preserveAuthority = false } = {}) {
   job.leaseUntil = null
   job.executorFingerprint = null
   job.stopBlocksIssued = 0
+  // Conclusão pedida pelo executor (degrau 1) vale só para o vínculo desta geração (EN3.1).
+  job.evidenceFingerprint = null
 }
 
 async function terminalizarDelegacaoVinculada(casa, delegationId, {
@@ -131,9 +134,22 @@ async function terminalizarDelegacaoVinculada(casa, delegationId, {
   if (TERMINAL_DELEGATION_STATES.has(delegation.state) || delegation.state === 'verified') {
     return { result: 'already-terminal', delegation }
   }
-  const targetState = state === 'archived' && delegation.state !== 'reported'
-    ? delegation.state === 'running' ? 'failed' : 'cancelled'
-    : state
+  // 'archived' é o pedido de encerrar sem prova do retorno (EN3.1, X6, X9): relatada fica "não
+  // verificado"; em execução fica aguardando a leitura de volta, nunca "falhou" só por falta de
+  // evidência. Quem decide é o aplicador do contrato de estados.
+  if (state === 'archived' && ['reported', 'running'].includes(delegation.state)) {
+    const decisao = decidirRetornoDelegado({
+      delegacao: delegation,
+      delegacaoCorrente: delegation.id,
+      evento: { gatilho: delegation.state === 'reported' ? 'falta-de-prova' : 'bloqueio', origem: 'omni', motivo: reason }
+    })
+    if (decisao.decisao !== 'aplicar') return { result: decisao.motivo, delegation }
+    return atualizarDelegacao(casa, delegationId, decisao.para, {
+      reason,
+      evidence: `failure-automation-terminal:${delegationId}:${decisao.para}:${reason}`
+    }, { at })
+  }
+  const targetState = state === 'archived' ? 'cancelled' : state
   return atualizarDelegacao(casa, delegationId, targetState, {
     reason,
     evidence: `failure-automation-terminal:${delegationId}:${targetState}:${reason}`
@@ -335,7 +351,9 @@ function validateStore(store, path) {
     !Number.isFinite(Date.parse(store.store?.updatedAt)) ||
     !Array.isArray(store.jobs) ||
     !store.jobs.every(validJob)
-  ) throw new Error(`Automação de falhas fora do contrato v5: ${path}`)
+  ) throw Object.assign(new Error(`Automação de falhas fora do contrato v5: ${path}`), {
+    code: store?.schemaVersion > FAILURE_AUTOMATION_SCHEMA_VERSION ? 'OMNI_FALHAS_CONTRATO_FUTURO' : 'OMNI_FALHAS_FORA_DO_CONTRATO'
+  })
 }
 
 async function lock(casa) {
@@ -356,7 +374,9 @@ async function lock(casa) {
       await new Promise((resolveWait) => setTimeout(resolveWait, 50))
     }
   }
-  throw new Error('A automação de falhas está ocupada por outra escrita.')
+  throw Object.assign(new Error('A automação de falhas está ocupada por outra escrita.'), {
+    code: 'OMNI_FALHAS_TRAVA_OCUPADA'
+  })
 }
 
 // Carga sob a trava (lock), pela ponte do omni.db; lerAutomacaoFalhas segue no arquivo (desvio 8).
@@ -369,7 +389,9 @@ async function load(casa) {
   if (raw === null) return emptyStore()
   let store = JSON.parse(raw)
   if (store.schemaVersion > FAILURE_AUTOMATION_SCHEMA_VERSION) {
-    throw new Error(`Automação de falhas v${store.schemaVersion} é mais nova que este plugin.`)
+    throw Object.assign(new Error(`Automação de falhas v${store.schemaVersion} é mais nova que este plugin.`), {
+      code: 'OMNI_FALHAS_CONTRATO_FUTURO'
+    })
   }
   if ([1, 2, 3].includes(store.schemaVersion)) {
     await backupBeforeMigration(path, raw, store.schemaVersion)
@@ -593,11 +615,19 @@ export async function sincronizarAutomacaoFalhas(casa, { at } = {}) {
         job.nextAttemptAt = timestamp
         job.updatedAt = timestamp
       }
+      if (job.state === 'running' && job.evidenceFingerprint !== null &&
+        await retomarRetornoDelegado(casa, job, failures, contract, timestamp)) {
+        // Conclusão já pedida pelo executor e o processo caiu depois do relato ou da delegação
+        // encerrada, antes de gravar o job (X16), ou o relato veio por uma raiz que não fecha: a
+        // mesma leitura do Omni retoma do último estado gravado, antes de qualquer nova tentativa
+        // (X9), sem repetir efeito nem verificação.
+        continue
+      }
       if (job.state === 'running' && Date.parse(job.leaseUntil) <= Date.parse(timestamp)) {
         job.state = 'queued'
         await clearDispatchAfterTerminal(casa, job, {
-          state: 'failed',
-          reason: 'Lease do executor expirou antes da conclusao verificavel.',
+          state: 'archived',
+          reason: 'Lease do executor expirou sem retorno verificado; estado incerto ate leitura de volta.',
           at: timestamp
         })
         job.reasonClass = 'lease-expired'
@@ -1107,18 +1137,7 @@ async function complete(casa, id, evidenceId, { at } = {}) {
       await save(casa, store)
       return { result: 'stale-generation', job }
     }
-    const successfulTests = pattern.fixTests.filter((item) =>
-      item.verified && item.success && item.consistent && item.automationJobId === job.id &&
-      item.hypothesisFingerprint === pattern.analysis?.hypothesisFingerprint
-    )
-    const distinctActions = new Set(successfulTests.map((item) => item.auditActionId)).size
-    const distinctExecutions = new Set(successfulTests.map((item) => item.executionFingerprint)).size
-    const consistentStrategies = new Set(successfulTests.map((item) => item.strategyFingerprint)).size <= 1
-    const consistentCriteria = new Set(successfulTests.map((item) => item.criterionFingerprint)).size <= 1
-    const evaluated = pattern.status === 'evaluated' && pattern.evaluation?.passed === true &&
-      distinctActions >= contract.minimumSuccessfulFixTests && distinctExecutions >= contract.minimumSuccessfulFixTests &&
-      consistentStrategies && consistentCriteria
-    if (!evaluated) return { result: 'not-evaluated', requiredStatus: 'evaluated', job }
+    if (!avaliacaoComprovada(pattern, job, contract)) return { result: 'not-evaluated', requiredStatus: 'evaluated', job }
     if (job.state === 'completed' && job.evidenceFingerprint === null) {
       job.evidenceFingerprint = hash(safe)
       job.reasonFingerprint = null
@@ -1128,18 +1147,136 @@ async function complete(casa, id, evidenceId, { at } = {}) {
       return { result: 'completed', job }
     }
     if (job.state !== 'running') return { result: 'not-running', job }
-    job.state = 'completed'
-    await clearDispatchAfterTerminal(casa, job, {
-      state: 'archived',
-      reason: 'Job comprovado, mas a delegacao nao possui verificacao independente compativel.',
-      at: timestamp
-    })
+    // A conclusão do executor é degrau 1: fica registrada no job e só fecha com a leitura do
+    // Omni sobre a delegação desta geração (EN3.1, X1, Q22). Pedida antes do relato, fecha no
+    // relato; pedida depois, fecha aqui.
     job.evidenceFingerprint = hash(safe)
-    job.reasonFingerprint = null
-    job.reasonClass = null
-    job.requiredEffectFingerprint = null
-    job.targetFingerprint = null
     job.updatedAt = timestamp
+    const fechamento = await fecharRetornoDelegado(casa, job, pattern, { at: timestamp })
+    if (fechamento.result === 'closed') concluirJob(job, job.evidenceFingerprint, timestamp)
+    await save(casa, store)
+    return {
+      result: fechamento.result === 'closed' ? 'completed' : 'completion-requested',
+      delegation: fechamento.result,
+      job
+    }
+  } finally {
+    await release()
+  }
+}
+
+// Mesmo critério de prova de complete(): o padrão avaliado e aprovado com testes de correção
+// distintos, consistentes e deste job.
+function avaliacaoComprovada(pattern, job, contract) {
+  const successfulTests = pattern.fixTests.filter((item) =>
+    item.verified && item.success && item.consistent && item.automationJobId === job.id &&
+    item.hypothesisFingerprint === pattern.analysis?.hypothesisFingerprint
+  )
+  const distinctActions = new Set(successfulTests.map((item) => item.auditActionId)).size
+  const distinctExecutions = new Set(successfulTests.map((item) => item.executionFingerprint)).size
+  const consistentStrategies = new Set(successfulTests.map((item) => item.strategyFingerprint)).size <= 1
+  const consistentCriteria = new Set(successfulTests.map((item) => item.criterionFingerprint)).size <= 1
+  return pattern.status === 'evaluated' && pattern.evaluation?.passed === true &&
+    distinctActions >= contract.minimumSuccessfulFixTests && distinctExecutions >= contract.minimumSuccessfulFixTests &&
+    consistentStrategies && consistentCriteria
+}
+
+function concluirJob(job, evidenceFingerprint, timestamp) {
+  job.state = 'completed'
+  clearDispatch(job)
+  job.evidenceFingerprint = evidenceFingerprint
+  job.reasonFingerprint = null
+  job.reasonClass = null
+  job.requiredEffectFingerprint = null
+  job.targetFingerprint = null
+  job.updatedAt = timestamp
+}
+
+// Leitura de volta na sincronização: só para o job cuja conclusão o executor já pediu nesta geração.
+async function retomarRetornoDelegado(casa, job, failures, contract, timestamp) {
+  const pattern = failures.patterns.find((item) => item.id === job.patternId)
+  if (!pattern || generation(pattern) !== job.generationFingerprint) return false
+  const fechamento = await fecharRetornoDelegado(casa, job, pattern, { at: timestamp })
+  if (fechamento.result === 'contradiction') {
+    job.evidenceFingerprint = null
+    job.updatedAt = timestamp
+    return false
+  }
+  if (fechamento.result !== 'closed' || !avaliacaoComprovada(pattern, job, contract)) return false
+  concluirJob(job, job.evidenceFingerprint, timestamp)
+  return true
+}
+
+// Retorno delegado da geração corrente (EN3.1). Relatada e com verificação auditada desta
+// delegação (teste de correção do job gravado depois do início dela): verificada e encerrada.
+// Em execução: espera o relato. Avaliação reprovada: contradição provada, "falhou". Sem prova:
+// nada muda aqui; no fim do lease a delegação fica "não verificado".
+async function fecharRetornoDelegado(casa, job, pattern, { at }) {
+  const cycle = await lerCicloOperacional(casa)
+  const delegation = cycle.delegations.find((item) => item.id === job.delegationId) ?? null
+  if (!delegation) return { result: 'delegation-missing', delegation: null }
+  if (delegation.state === 'closed' && delegation.finalOutcome === 'verified') return { result: 'closed', delegation }
+  if (delegation.state === 'running') return { result: 'awaiting-report', delegation }
+  if (delegation.state !== 'reported') return { result: 'delegation-not-current', delegation }
+  const contexto = { delegacao: delegation, delegacaoCorrente: job.delegationId, geracao: job.dispatchGeneration }
+  if (pattern.evaluation?.passed === false) {
+    const evidencia = `failure-evaluation:${pattern.id}:${pattern.evaluation.evaluatedAt ?? 'unknown'}`
+    const decisao = decidirRetornoDelegado({ ...contexto, evento: { gatilho: 'contradicao', origem: 'omni', evidencia } })
+    if (decisao.decisao !== 'aplicar') return { result: 'unverified', delegation }
+    const falhou = await atualizarDelegacao(casa, delegation.id, decisao.para, {
+      reason: 'A avaliacao do padrao reprovou o retorno relatado pelo executor.',
+      evidence: evidencia
+    }, { at })
+    return { result: 'contradiction', delegation: falhou.delegation }
+  }
+  const inicio = [...delegation.transitionHistory].reverse().find((item) => item.to === 'running')?.recordedAt
+  const prova = inicio
+    ? [...pattern.fixTests].reverse().find((item) =>
+        item.verified && item.success && item.consistent && item.automationJobId === job.id &&
+        Date.parse(item.actionRecordedAt) >= Date.parse(inicio))
+    : null
+  if (!prova) return { result: 'unverified', delegation }
+  const decisao = decidirRetornoDelegado({
+    ...contexto,
+    evento: { gatilho: 'verificacao', origem: 'omni', evidencia: prova.auditEvidenceId }
+  })
+  if (decisao.decisao !== 'aplicar') return { result: 'unverified', delegation }
+  const fechado = await verificarEFecharDelegacaoFalha(casa, delegation.id, {
+    verificationActionId: prova.auditActionId,
+    verificationEvidenceId: prova.auditEvidenceId,
+    notBefore: inicio
+  }, { at })
+  return {
+    result: ['closed', 'duplicate'].includes(fechado.result) ? 'closed' : fechado.result,
+    delegation: fechado.delegation
+  }
+}
+
+// Relato correlacionado do executor (SubagentStop). Fecha o retorno se a conclusão já foi pedida
+// nesta geração; relato de delegação que não é a corrente do job não acha job (Q22).
+export async function registrarRelatoAutomacaoFalha(casa, { delegationId } = {}, { at } = {}) {
+  if (typeof delegationId !== 'string' || delegationId.length === 0) return { result: 'ignored', job: null }
+  const timestamp = now(at)
+  const [failures, contract] = await Promise.all([lerFalhas(casa), policy()])
+  const release = await lock(casa)
+  try {
+    const store = await load(casa)
+    const job = store.jobs.find((item) => item.state === 'running' && item.delegationId === delegationId)
+    if (!job) return { result: 'ignored', job: null }
+    if (job.evidenceFingerprint === null) return { result: 'awaiting-completion', job }
+    const pattern = failures.patterns.find((item) => item.id === job.patternId)
+    if (!pattern || generation(pattern) !== job.generationFingerprint) return { result: 'stale-generation', job }
+    const fechamento = await fecharRetornoDelegado(casa, job, pattern, { at: timestamp })
+    if (fechamento.result === 'contradiction') {
+      job.evidenceFingerprint = null
+      job.updatedAt = timestamp
+      await save(casa, store)
+      return { result: 'contradiction', job }
+    }
+    if (fechamento.result !== 'closed' || !avaliacaoComprovada(pattern, job, contract)) {
+      return { result: fechamento.result === 'closed' ? 'not-evaluated' : fechamento.result, job }
+    }
+    concluirJob(job, job.evidenceFingerprint, timestamp)
     await save(casa, store)
     return { result: 'completed', job }
   } finally {

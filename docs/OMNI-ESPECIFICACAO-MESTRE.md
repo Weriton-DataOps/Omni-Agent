@@ -222,8 +222,9 @@ distinta e autorizada, com ID ou geração nova. **[aplica: EN1.3]** no Actions,
 no retorno delegado e **[aplica: EN4.2]** na ativação.
 
 `SessionStart` e `Stop` acionam um reconciliador leve e a manutenção lenta. O reconciliador executa
-três etapas sob lock próprio; a manutenção executa quatro etapas sob single-flight separado e não
-repete a reconciliação. Cada perfil registra telemetria hash-only independente, portanto uma rodada
+três etapas sob lock próprio; a manutenção executa as seis etapas declaradas no contrato da
+telemetria (`src/core/repair/self-repair-run.ts`) sob single-flight separado e não repete a
+reconciliação. Cada perfil registra telemetria hash-only independente, portanto uma rodada
 saudável não mascara a falha do outro. Ambos são silenciosos: dívida operacional segue para os workers
 internos e nunca vira checklist para o proprietário. O reconciliador sincroniza bindings, cancela
 delegações órfãs após o lease e arquiva histórico sem prova. O gate mantém totais históricos, mas
@@ -376,9 +377,11 @@ são:
   `runtime/fundacao/registro-turno.mjs`;
 - envelope de evento e identidade com geração: `contratos/fundacao/envelope.schema.json` e
   `runtime/fundacao/envelope.mjs`;
+- telemetria de autocorreção: perfis e etapas em `src/core/repair/self-repair-run.ts` (contrato v3,
+  com o v2 só para o arquivo que a raiz anterior também lê) e `runtime/telemetria-autocorrecao.mjs`;
 - contrato único de publicação **[aplica: EN1.5]**, fila canônica e ponte **[aplica: EN1.3, EN1.4
-  e EN5.7]**, telemetria de manutenção **[aplica: EN3.4]** e pacote entre máquinas
-  **[aplica: EN4.5]**: fontes que ainda não existem como contrato.
+  e EN5.7]** e pacote entre máquinas **[aplica: EN4.5]**: fontes que ainda não existem como
+  contrato.
 
 Defeito aberto: `contratos/eval/execucao-automatica.json` publica por push com leitura de volta
 remota, e `contratos/aprendizado/varredura-diaria.json` declara `runtimeGitPublication: false`. O

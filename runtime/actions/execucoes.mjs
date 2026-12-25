@@ -194,6 +194,21 @@ export function atualizarExecucao(db, op, id, { estado, nota = '', destino, gera
       }
     }
     if (c.ator === 'tela' && estado === 'na fila' && terminalNoContrato(atual)) reabrir(atual, 'reenvio-tela', 'reenvio pela tela do Actions')
+    else if (terminalNoContrato(atual)) {
+      // Guarda terminal no servidor (EN3.1; r34 Q1 a Q4, Q21, Q22): de concluída ou falhou não se sai
+      // por relato da sessão, entrega tardia do carteiro ou disputa da mesma geração; vira anotação.
+      // Reabrir é só pela tela, com a geração seguinte (acima).
+      const v = decidirTransicao(noContrato(atual), {
+        para: estadoCanonico('actions', estado) ?? 'na-fila',
+        gatilho: 'relato',
+        origem: c.ator === 'ponte' ? 'ponte' : c.ator === 'tela' ? 'dono-tela' : 'executor',
+        geracao: geracaoDe(atual)
+      })
+      anotada = true
+      atual.eventos.push({ em: c.agora, estado: atual.estado, geracao: geracaoDe(atual), anotacao: true, motivo: v.motivo,
+        nota: `relato de ${estado} anotado, sem sair de ${atual.estado}${nota ? ` (${limpo(nota, 1000)})` : ''}` })
+      return
+    }
     if (esperaPorSessao(atual, estado)) {
       if (atual.esperandoSessao) return
       atual.estado = 'na fila'

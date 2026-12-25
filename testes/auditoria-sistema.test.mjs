@@ -28,10 +28,10 @@ import {
   registrarAcaoAuditoria
 } from '../runtime/auditoria-autocorrecao.mjs'
 import {
+  atualizarDelegacao,
   fingerprintSemanticoMelhoria,
   lerCicloOperacional,
   marcarMelhoriaOperacional,
-  observarDelegacao,
   prepararDelegacao,
   proporMelhoriaOperacional
 } from '../runtime/ciclo-operacional.mjs'
@@ -480,11 +480,15 @@ test('detecta lacunas a partir dos stores e do payload reais, sem flags sintéti
       session_id: session,
       last_assistant_message: `Corrigi ${marker}.`
     })
-    await observarDelegacao(casa, {
-      state: 'running',
-      agentId: 'executor-nao-preparado',
-      sessionId: session,
-      agentType: 'general-purpose'
+    // Delegação terminal sem sucesso pela API viva (observarDelegacao saiu no EN3.1, F12).
+    const semSucesso = await prepararDelegacao(casa, {
+      prompt: 'Execute a etapa que termina sem sucesso.',
+      target: 'executor-terminal-sem-sucesso',
+      sessionId: session
+    })
+    await atualizarDelegacao(casa, semSucesso.delegation.id, 'failed', {
+      reason: 'Executor terminou sem sucesso com evidencia do destino.',
+      evidence: 'falha-sintetica-do-destino'
     })
     await prepararDelegacao(casa, {
       prompt: 'Execute a pendência ativa e produza readback independente.',
@@ -776,7 +780,10 @@ test('falha de manutenção não é mascarada por reconciliação saudável e n�
         { stage: 'daily-scan', status: 'rejected', errorFingerprint: 'a'.repeat(64) },
         { stage: 'system-audit', status: 'fulfilled', resultFingerprint: 'b'.repeat(64) },
         { stage: 'personality-eval', status: 'fulfilled', resultFingerprint: 'c'.repeat(64) },
-        { stage: 'operational-release', status: 'fulfilled', resultFingerprint: 'd'.repeat(64) }
+        { stage: 'operational-release', status: 'fulfilled', resultFingerprint: 'd'.repeat(64) },
+        // EN3.4: a manutenção tem as 6 etapas do hook; a rodada vai para o arquivo v3 e a auditoria a lê.
+        { stage: 'durable-missions', status: 'fulfilled', resultFingerprint: '2'.repeat(64) },
+        { stage: 'operational-learning', status: 'fulfilled', resultFingerprint: '3'.repeat(64) }
       ]
     })
     await registrarTelemetriaAutocorrecao(casa, {

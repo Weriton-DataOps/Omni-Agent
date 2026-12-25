@@ -11,18 +11,20 @@ import {
   lerAutomacaoFalhas,
   diagnosticarAutomacaoFalhas,
   caminhoDaAutomacaoFalhas,
-  confirmarInicioAutomacaoFalha,
   concluirAutomacaoFalha,
   prepararDespachoAutomaticoFalha,
   reivindicarAutomacaoFalha,
   sincronizarAutomacaoFalhas
 } from '../runtime/automacao-falhas.mjs'
 import {
+  adaptarFimSubagenteClaude,
   adaptarInicioSubagenteClaude,
   contextoAutomacaoFalhasClaude,
   contextoProximaAutomacaoClaude,
+  linhaDeVinculoDelegacao,
   registrarEntregaClaude
 } from '../runtime/adaptador-claude-delegacao.mjs'
+import { briefingDoContexto, gravarTranscritoSubagente } from './fixtures/transcrito-subagente.mjs'
 import { lerCicloOperacional } from '../runtime/ciclo-operacional.mjs'
 import {
   analisarPadraoFalha,
@@ -34,6 +36,8 @@ import {
 } from '../runtime/falhas.mjs'
 
 let startSequence = 0
+// Sessão do despacho de cada job: a verificação do executor fica no livro da sessão dele (EN3.1).
+const sessaoDoJob = new Map()
 
 test('v4 migra com backup sem perder tentativas e consulta nao migra em disco', async () => {
   const casa = await home()
@@ -96,6 +100,7 @@ test('bloqueio legado opaco vira diagnostico de leitura uma vez sem apagar tenta
 async function iniciarTrabalhoReal(casa, id, { at } = {}) {
   startSequence += 1
   const sessionId = `failure-worker-${startSequence}-${id}`
+  const agentId = `subagent-${startSequence}`
   await abrirTurnoAuditoria(casa, {
     session_id: sessionId,
     prompt: 'Inicie o executor real da validação de falha.'
@@ -105,24 +110,27 @@ async function iniciarTrabalhoReal(casa, id, { at } = {}) {
   }, { at })
   assert.equal(dispatch.result, 'dispatch-required')
   await registrarEntregaClaude(casa, dispatch.request, { at })
+  // Payload do host, sem delegation_id. A correlação vem do executor: o briefing que ele recebeu
+  // traz a linha de vínculo no prompt, lida do transcrito dele (alternativa do X17).
+  const { transcriptPath } = await gravarTranscritoSubagente(casa, {
+    sessionId,
+    agentId,
+    prompt: [linhaDeVinculoDelegacao(dispatch.request.delegationId), dispatch.prompt].join('\n')
+  })
   const adapter = await adaptarInicioSubagenteClaude(casa, {
     hook_event_name: 'SubagentStart',
     session_id: sessionId,
-    // FIXADOR-DE-DEFEITO F08: inverter em EN3.1 (AC18; X17, X3, caso C) — hoje o helper manda delegation_id, campo que o host não envia;
-    // a correção manda o payload real do host e correlaciona pela alternativa do X17, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
-    delegation_id: dispatch.request.delegationId,
-    agent_id: `subagent-${startSequence}`,
+    transcript_path: transcriptPath,
+    agent_id: agentId,
     agent_type: 'background-subagent',
     cwd: casa
   }, { at })
-  const started = adapter.automation ?? await confirmarInicioAutomacaoFalha(casa, {
-    sessionId,
-    delegationId: dispatch.request.delegationId,
-    executorId: `subagent-${startSequence}`
-  }, { at })
+  assert.equal(adapter.correlationSource, 'subagent-prompt-binding')
+  const started = adapter.automation
   assert.equal(started.result, 'started')
   if (id) assert.equal(started.job.patternId, id)
-  return { ...started, prompt: dispatch.prompt, delegation: dispatch.delegation }
+  sessaoDoJob.set(started.job.id, sessionId)
+  return { ...started, prompt: dispatch.prompt, delegation: dispatch.delegation, sessionId, agentId, transcriptPath }
 }
 
 async function testarCorrecaoFalha(casa, id, input, options = {}) {
@@ -135,7 +143,7 @@ async function testarCorrecaoFalha(casa, id, input, options = {}) {
   const bindingMarker = vinculoVerificacaoFalha(pattern, job?.id)
   const execution = input.evidenceId ?? input.auditActionId
   const actionRecordedAt = input.actionRecordedAt ?? '2099-01-01T00:00:00.000Z'
-  const sessionId = `failure-automation-${execution}`
+  const sessionId = sessaoDoJob.get(job?.id) ?? `failure-automation-${execution}`
   const toolUseId = `tool-${execution}`
   await abrirTurnoAuditoria(casa, {
     session_id: sessionId,
@@ -296,8 +304,10 @@ test('lease expirado e falha tecnica recolocam o mesmo trabalho na fila', async 
     const expiredDelegation = (await lerCicloOperacional(casa)).delegations.find(
       (item) => item.id === started.delegation.id
     )
-    assert.equal(expiredDelegation.state, 'failed')
-    assert.equal(expiredDelegation.finalOutcome, 'failed')
+    // X9 (EN3.1): o executor sumiu sem relato; a delegação fica aguardando a leitura de volta,
+    // nunca "falhou" só por falta de evidência.
+    assert.equal(expiredDelegation.state, 'blocked')
+    assert.equal(expiredDelegation.finalOutcome, null)
 
     const restarted = await iniciarTrabalhoReal(casa, null, { at: '2026-08-27T02:02:00.000Z' })
     assert.equal(restarted.job.attempts, 2)
@@ -374,7 +384,7 @@ test('binding visible perdido e reatado antes do timeout; expirado fecha a gera�
     assert.equal(terminal.finalOutcome, 'cancelled')
 
     // Redespacho na mesma sessão: delegação nova, e o início do host (sem delegation_id)
-    // correlaciona com ela, sem ignored-stale.
+    // correlaciona com ela pelo vínculo no prompt do executor, sem ignored-stale.
     await abrirTurnoAuditoria(casa, {
       session_id: sessionId,
       prompt: 'Prepare de novo o despacho da validação.'
@@ -384,15 +394,21 @@ test('binding visible perdido e reatado antes do timeout; expirado fecha a gera�
     assert.notEqual(again.request.delegationId, dispatch.request.delegationId)
     assert.equal(again.delegation.state, 'prepared')
     await registrarEntregaClaude(casa, again.request, { at: '2099-01-01T10:17:02.000Z' })
+    const { transcriptPath } = await gravarTranscritoSubagente(casa, {
+      sessionId,
+      agentId: 'reattach-visible-agent',
+      prompt: [linhaDeVinculoDelegacao(again.request.delegationId), again.prompt].join('\n')
+    })
     const start = await adaptarInicioSubagenteClaude(casa, {
       hook_event_name: 'SubagentStart',
       session_id: sessionId,
+      transcript_path: transcriptPath,
       agent_id: 'reattach-visible-agent',
       agent_type: 'general-purpose',
       cwd: casa
     }, { at: '2099-01-01T10:17:03.000Z' })
     assert.equal(start.result, 'running')
-    assert.equal(start.correlationSource, 'failure-job-binding')
+    assert.equal(start.correlationSource, 'subagent-prompt-binding')
     assert.equal(start.automation.result, 'started')
     assert.equal(start.automation.job.delegationId, again.request.delegationId)
   } finally {
@@ -479,16 +495,32 @@ test('eval concluido nao rouba do subagente o fechamento com evidencia', async (
     assert.equal(synchronized.jobs[0].state, 'running')
     assert.equal(synchronized.jobs[0].evidenceFingerprint, null)
 
-    // FIXADOR-DE-DEFEITO F10: inverter em EN3.1 (AC18; X1, P1-10) — hoje afirma o job concluído sem ler a delegação;
-    // a correção exige relatada, verificada e encerrada antes do job concluído, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
-    const completed = await concluirAutomacaoFalha(
-      casa,
-      started.job.id,
-      'closing-race-evidence-id'
+    // F10 invertido no EN3.1 (X1, P1-10): a conclusão do executor é degrau 1 e fica registrada; o
+    // job só conclui depois da delegação relatada, verificada pela leitura do Omni e encerrada.
+    const requested = await concluirAutomacaoFalha(casa, started.job.id, 'closing-race-evidence-id')
+    assert.equal(requested.result, 'completion-requested')
+    assert.equal(requested.delegation, 'awaiting-report')
+    assert.equal(requested.job.state, 'running')
+    assert.equal(
+      (await lerCicloOperacional(casa)).delegations.find((item) => item.id === started.delegation.id).state,
+      'running'
     )
-    assert.equal(completed.result, 'completed')
-    assert.equal(completed.job.state, 'completed')
-    assert.match(completed.job.evidenceFingerprint, /^[a-f0-9]{64}$/)
+    const stop = await adaptarFimSubagenteClaude(casa, {
+      hook_event_name: 'SubagentStop',
+      session_id: started.sessionId,
+      transcript_path: started.transcriptPath,
+      agent_id: started.agentId,
+      agent_transcript_path: join(casa, 'projeto-claude', started.sessionId, 'subagents', `agent-${started.agentId}.jsonl`),
+      last_assistant_message: 'Causa comprovada e dois testes verificados.'
+    })
+    assert.equal(stop.result, 'reported')
+    assert.equal(stop.automation.result, 'completed')
+    const closed = (await lerCicloOperacional(casa)).delegations.find((item) => item.id === started.delegation.id)
+    assert.deepEqual(closed.transitionHistory.slice(-3).map((item) => item.to), ['reported', 'verified', 'closed'])
+    assert.equal(closed.finalOutcome, 'verified')
+    const completed = (await lerAutomacaoFalhas(casa)).jobs.find((item) => item.id === started.job.id)
+    assert.equal(completed.state, 'completed')
+    assert.equal(completed.evidenceFingerprint, createHash('sha256').update('closing-race-evidence-id', 'utf8').digest('hex'))
   } finally {
     await rm(casa, { recursive: true, force: true })
   }
@@ -580,17 +612,24 @@ test('X18: despacho expirado redespacha na mesma sessão com delegação nova e 
     assert.equal(cycle.delegations.find((item) => item.id === redispatched.delegationId).state, 'visible')
     assert.equal(cycle.delegations.filter((item) => item.target === X18_FAILURE_CAPABILITY).length, 2)
 
-    // Início com o payload real do host (sem delegation_id): correlaciona pelo vínculo do job.
+    // Início com o payload real do host (sem delegation_id): correlaciona pelo vínculo que o
+    // executor recebeu no briefing desta geração.
+    const { transcriptPath } = await gravarTranscritoSubagente(casa, {
+      sessionId,
+      agentId: 'x18-agent-1',
+      prompt: briefingDoContexto(second)
+    })
     const start = await adaptarInicioSubagenteClaude(casa, {
       hook_event_name: 'SubagentStart',
       session_id: sessionId,
+      transcript_path: transcriptPath,
       agent_id: 'x18-agent-1',
       agent_type: 'general-purpose',
       cwd: casa
     }, { at: '2099-01-01T10:17:05.000Z' })
     assert.notEqual(start.result, 'ignored-stale')
     assert.equal(start.result, 'running')
-    assert.equal(start.correlationSource, 'failure-job-binding')
+    assert.equal(start.correlationSource, 'subagent-prompt-binding')
     assert.equal(start.automation.result, 'started')
     assert.equal(start.automation.job.attempts, 1)
     assert.equal(start.automation.job.dispatchGeneration, 2)

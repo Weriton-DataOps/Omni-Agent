@@ -939,9 +939,11 @@ async function main() {
       throw new Error('Use: falha-automacao-concluir <job-id> --execucao <id-da-evidencia>.')
     }
     const completed = await concluirAutomacaoFalha(home, positionals[0], options.execucao)
+    // completion-requested: a conclusão do executor ficou registrada e fecha quando o Omni
+    // verificar a delegação desta geração depois do relato (EN3.1).
     return {
-      ok: completed.result === 'completed',
-      automation: { result: completed.result, jobId: completed.job?.id ?? null }
+      ok: ['completed', 'completion-requested'].includes(completed.result),
+      automation: { result: completed.result, jobId: completed.job?.id ?? null, delegation: completed.delegation ?? null }
     }
   }
   if (action === 'falha-automacao-bloquear') {

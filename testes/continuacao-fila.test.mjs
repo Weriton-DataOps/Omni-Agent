@@ -41,7 +41,10 @@ test('successful primary tool continues queue after completed job, without dupli
         automationJobId: job.id, criterion: 'dependency responds and test exits successfully' })
     }
     assert.equal((await avaliarPadraoFalha(env.OMNI_HOME, job.patternId)).result, 'passed')
-    assert.equal((await concluirAutomacaoFalha(env.OMNI_HOME, job.id, 'test-fixture-proof')).result, 'completed')
+    // EN3.1 (X1): a conclusão do executor é degrau 1; o job conclui quando chega o relato dele e o
+    // Omni verifica a delegação desta geração.
+    assert.equal((await concluirAutomacaoFalha(env.OMNI_HOME, job.id, 'test-fixture-proof')).result, 'completion-requested')
+    await tratarHook({ hook_event_name: 'SubagentStop', session_id, agent_id: 'actual-executor', last_assistant_message: 'Dependencia verificada e testes verdes.' }, env)
     const next = await tratarHook(tool('completion-readback'), env)
     assert.match(next.hookSpecificOutput?.additionalContext ?? '', /failure-dispatch-required/)
     jobs = (await lerAutomacaoFalhas(env.OMNI_HOME)).jobs

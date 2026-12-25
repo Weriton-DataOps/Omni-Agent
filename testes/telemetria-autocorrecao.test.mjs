@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -6,6 +7,7 @@ import test from 'node:test'
 
 import {
   caminhoDaTelemetriaAutocorrecao,
+  caminhoDaTelemetriaAutocorrecaoV3,
   lerTelemetriaAutocorrecao,
   registrarTelemetriaAutocorrecao
 } from '../runtime/telemetria-autocorrecao.mjs'
@@ -17,11 +19,18 @@ const RECONCILIATION = [
   'delegation-reconciliation',
   'historical-turn-reconciliation'
 ]
-const MAINTENANCE = [
+// Contrato v2 (o da raiz 0.44.2 e do arquivo que ela lê): manutenção com 4 etapas.
+const MAINTENANCE_V2 = [
   'daily-scan',
   'system-audit',
   'personality-eval',
   'operational-release'
+]
+// Contrato v3 (EN3.4): as 6 etapas que o hook de varredura executa, na ordem dele.
+const MAINTENANCE = [
+  ...MAINTENANCE_V2,
+  'durable-missions',
+  'operational-learning'
 ]
 
 function stage(stageId, status = 'fulfilled') {
@@ -132,7 +141,7 @@ test('migração v1 classifica conjuntos exatos e isola legado sem mascarar perf
           status: 'degraded',
           completedStages: 0,
           failedStages: 99,
-          stages: stages(MAINTENANCE),
+          stages: stages(MAINTENANCE_V2),
           privacy: privacy()
         },
         {
@@ -142,7 +151,7 @@ test('migração v1 classifica conjuntos exatos e isola legado sem mascarar perf
           status: 'healthy',
           completedStages: 7,
           failedStages: 0,
-          stages: stages([...RECONCILIATION, ...MAINTENANCE]),
+          stages: stages([...RECONCILIATION, ...MAINTENANCE_V2]),
           privacy: privacy()
         },
         {
@@ -245,12 +254,9 @@ test('JSON inválido é quarentenado no mesmo diretório e substituído sob leit
   }
 })
 
-test('schema futuro e conjunto v2 inválido são quarentenados sem envenenar leituras', async () => {
+// EN3.4 (r35 l.374; NM21): schema futuro deixou de ser quarentenado; ver o teste do contrato futuro.
+test('conjunto v2 inválido é quarentenado sem envenenar leituras', async () => {
   for (const scenario of [
-    {
-      name: 'future-schema',
-      value: { schemaVersion: 99, raw: 'SEGREDO-FUTURO' }
-    },
     {
       name: 'invalid-v2',
       value: {
@@ -288,5 +294,191 @@ test('schema futuro e conjunto v2 inválido são quarentenados sem envenenar lei
     } finally {
       await rm(casa, { recursive: true, force: true })
     }
+  }
+})
+
+function sha(texto) {
+  return createHash('sha256').update(texto).digest('hex')
+}
+
+async function escreverEm(path, value) {
+  await mkdir(dirname(path), { recursive: true })
+  const texto = typeof value === 'string' ? value : `${JSON.stringify(value, null, 2)}\n`
+  await writeFile(path, texto, 'utf8')
+  return texto
+}
+
+async function quarentenas(casa) {
+  return (await readdir(join(casa, 'audits'))).filter((name) => name.includes('quarantine'))
+}
+
+async function jsonOuNulo(path) {
+  try {
+    return JSON.parse(await readFile(path, 'utf8'))
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null
+    throw error
+  }
+}
+
+test('manutenção com as 6 etapas grava no arquivo v3; a reconciliação segue no v2 que a raiz antiga lê', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-self-repair-v3-'))
+  try {
+    await registrarTelemetriaAutocorrecao(casa, {
+      profile: 'reconciliation', event: 'SessionStart', at: '2026-12-25T01:00:00.000Z', stages: stages(RECONCILIATION)
+    })
+    const run = await registrarTelemetriaAutocorrecao(casa, {
+      profile: 'maintenance',
+      event: 'SessionStart',
+      at: '2026-12-25T01:00:01.000Z',
+      stages: stages(MAINTENANCE, ['durable-missions']).reverse()
+    })
+    await registrarTelemetriaAutocorrecao(casa, {
+      profile: 'reconciliation', event: 'Stop', at: '2026-12-25T01:00:02.000Z', stages: stages(RECONCILIATION)
+    })
+    assert.equal(run.status, 'degraded')
+    assert.equal(run.completedStages, 5)
+    assert.equal(run.failedStages, 1)
+    assert.deepEqual(run.stages.map((item) => item.stage), MAINTENANCE)
+
+    const v2 = await jsonOuNulo(caminhoDaTelemetriaAutocorrecao(casa))
+    assert.equal(v2?.schemaVersion, 2)
+    assert.deepEqual(v2?.runs.map((item) => item.profile), ['reconciliation', 'reconciliation'])
+    const v3 = await jsonOuNulo(caminhoDaTelemetriaAutocorrecaoV3(casa))
+    assert.equal(v3?.schemaVersion, 3)
+    assert.equal(Object.hasOwn(v3 ?? {}, 'legacyRuns'), false)
+    assert.deepEqual(v3?.runs.map((item) => item.profile), ['maintenance'])
+
+    const vista = await lerTelemetriaAutocorrecao(casa)
+    assert.deepEqual(
+      vista.runs.map((item) => `${item.profile}:${item.event}`),
+      ['reconciliation:SessionStart', 'maintenance:SessionStart', 'reconciliation:Stop']
+    )
+    assert.equal(Object.hasOwn(vista, 'aviso'), false)
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('manutenção com só as 4 etapas do contrato antigo é recusada antes de tocar a casa', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-self-repair-quatro-'))
+  try {
+    await assert.rejects(registrarTelemetriaAutocorrecao(casa, {
+      profile: 'maintenance',
+      event: 'Stop',
+      stages: stages(MAINTENANCE_V2)
+    }), /sem etapas obrigatorias: durable-missions, operational-learning/)
+    assert.deepEqual(await readdir(casa), [])
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('rodada de 4 etapas já gravada no v2 continua legível e sobrevive à escrita da raiz nova', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-self-repair-v2-antigo-'))
+  const timestamp = '2026-08-31T20:00:00.000Z'
+  try {
+    const path = caminhoDaTelemetriaAutocorrecao(casa)
+    await escreverEm(path, {
+      schemaVersion: 2,
+      store: { id: 'omni-local-self-repair-telemetry', createdAt: timestamp, updatedAt: timestamp },
+      runs: [{
+        id: 'self-repair-run-maintenance-v2',
+        profile: 'maintenance',
+        event: 'Stop',
+        executedAt: timestamp,
+        status: 'healthy',
+        completedStages: 4,
+        failedStages: 0,
+        stages: stages(MAINTENANCE_V2),
+        privacy: privacy()
+      }],
+      legacyRuns: []
+    })
+    await registrarTelemetriaAutocorrecao(casa, {
+      profile: 'reconciliation', event: 'Stop', at: '2026-09-01T20:00:00.000Z', stages: stages(RECONCILIATION)
+    })
+    const v2 = JSON.parse(await readFile(path, 'utf8'))
+    assert.deepEqual(v2.runs.map((item) => `${item.profile}:${item.stages.length}`), ['maintenance:4', 'reconciliation:3'])
+    assert.deepEqual(await quarentenas(casa), [])
+    const vista = await lerTelemetriaAutocorrecao(casa)
+    assert.deepEqual(vista.runs.map((item) => item.id), ['self-repair-run-maintenance-v2', v2.runs[1].id])
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('contrato futuro em qualquer arquivo: lê o resto com aviso, não grava nem põe em quarentena, registro lança com código', async () => {
+  for (const cenario of [
+    { arquivo: caminhoDaTelemetriaAutocorrecao, futuro: 3, recusado: 'reconciliation', aceito: 'maintenance' },
+    { arquivo: caminhoDaTelemetriaAutocorrecaoV3, futuro: 4, recusado: 'maintenance', aceito: 'reconciliation' }
+  ]) {
+    const casa = await mkdtemp(join(tmpdir(), `omni-self-repair-futuro-${cenario.futuro}-`))
+    try {
+      const path = cenario.arquivo(casa)
+      const texto = await escreverEm(path, { schemaVersion: cenario.futuro, raw: 'RODADA-DE-RAIZ-MAIS-NOVA' })
+      const etapas = { reconciliation: RECONCILIATION, maintenance: MAINTENANCE }
+
+      await assert.rejects(registrarTelemetriaAutocorrecao(casa, {
+        profile: cenario.recusado, event: 'Stop', stages: stages(etapas[cenario.recusado])
+      }), { code: 'OMNI_TELEMETRIA_CONTRATO_FUTURO' })
+      const aceito = await registrarTelemetriaAutocorrecao(casa, {
+        profile: cenario.aceito, event: 'Stop', stages: stages(etapas[cenario.aceito])
+      })
+
+      const vista = await lerTelemetriaAutocorrecao(casa)
+      assert.equal(vista.aviso, 'OMNI_TELEMETRIA_CONTRATO_FUTURO')
+      assert.deepEqual(vista.runs.map((item) => item.id), [aceito.id])
+      assert.equal(sha(await readFile(path, 'utf8')), sha(texto))
+      assert.deepEqual(await quarentenas(casa), [])
+    } finally {
+      await rm(casa, { recursive: true, force: true })
+    }
+  }
+})
+
+test('arquivo v3 inválido é quarentenado no mesmo diretório e o v2 fica intocado', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-self-repair-v3-invalido-'))
+  try {
+    await registrarTelemetriaAutocorrecao(casa, {
+      profile: 'reconciliation', event: 'Stop', at: '2026-12-25T01:00:00.000Z', stages: stages(RECONCILIATION)
+    })
+    const v2 = await readFile(caminhoDaTelemetriaAutocorrecao(casa), 'utf8')
+    await escreverEm(caminhoDaTelemetriaAutocorrecaoV3(casa), {
+      schemaVersion: 3,
+      store: { id: 'omni-local-self-repair-telemetry', createdAt: '2026-12-25T01:00:00.000Z', updatedAt: '2026-12-25T01:00:00.000Z' },
+      runs: [{
+        id: 'self-repair-run-maintenance-quatro',
+        profile: 'maintenance',
+        event: 'Stop',
+        executedAt: '2026-12-25T01:00:00.000Z',
+        stages: stages(MAINTENANCE_V2),
+        privacy: privacy()
+      }]
+    })
+    const vista = await lerTelemetriaAutocorrecao(casa)
+    assert.deepEqual(vista.runs.map((item) => item.profile), ['reconciliation'])
+    assert.deepEqual((await quarentenas(casa)).map((name) => name.split('.quarantine-')[1].slice(0, 'invalid-v3'.length)), ['invalid-v3'])
+    assert.equal(await readFile(caminhoDaTelemetriaAutocorrecao(casa), 'utf8'), v2)
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('trava da telemetria ocupada: leitura só de leitura com aviso de contrato futuro e registro com código próprio', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-self-repair-trava-'))
+  try {
+    const texto = await escreverEm(caminhoDaTelemetriaAutocorrecaoV3(casa), { schemaVersion: 4 })
+    await escreverEm(join(casa, 'audits', 'self-repair-runs.lock'), '{"token":"outro","pid":1,"acquiredAt":"2026-12-25T01:00:00.000Z"}\n')
+    const vista = await lerTelemetriaAutocorrecao(casa)
+    assert.equal(vista.aviso, 'OMNI_TELEMETRIA_CONTRATO_FUTURO')
+    assert.deepEqual(vista.runs, [])
+    await assert.rejects(registrarTelemetriaAutocorrecao(casa, {
+      profile: 'reconciliation', event: 'Stop', stages: stages(RECONCILIATION)
+    }), { name: 'LocalJsonLockTimeoutError', code: 'OMNI_TELEMETRIA_TRAVA_OCUPADA' })
+    assert.equal(await readFile(caminhoDaTelemetriaAutocorrecaoV3(casa), 'utf8'), texto)
+    assert.equal((await readdir(join(casa, 'audits'))).includes('self-repair-runs.json'), false)
+  } finally {
+    await rm(casa, { recursive: true, force: true })
   }
 })

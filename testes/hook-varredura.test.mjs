@@ -1,10 +1,20 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import test, { after } from 'node:test'
 
 import { compatibilidadeNaPropriaRaiz } from '../runtime/compatibilidade-raiz.mjs'
 import { tratarHookVarredura } from '../runtime/hook-varredura.mjs'
+import {
+  caminhoDaTelemetriaAutocorrecao,
+  caminhoDaTelemetriaAutocorrecaoV3,
+  lerTelemetriaAutocorrecao
+} from '../runtime/telemetria-autocorrecao.mjs'
 
-const CASA = 'C:\\omni-hook-test'
+// Casa temporária: a telemetria agora é a real e grava nela (EN3.4).
+const CASA = mkdtempSync(join(tmpdir(), 'omni-hook-varredura-'))
+after(() => rmSync(CASA, { recursive: true, force: true }))
 const ORDER = [
   'daily-scan',
   'system-audit',
@@ -14,14 +24,14 @@ const ORDER = [
   'operational-learning'
 ]
 
-function dependencies({ failures = new Map(), calls = [] } = {}) {
+function dependencies({ failures = new Map(), calls = [], casa = CASA } = {}) {
   const execute = (stage) => async (...args) => {
     calls.push({ stage, args })
     if (failures.has(stage)) throw new Error(failures.get(stage))
     return { result: `${stage}-ok`, detail: `resultado interno ${stage}` }
   }
   return {
-    casaDoOmni: () => CASA,
+    casaDoOmni: () => casa,
     withMaintenanceLock: async (_casa, operation) => operation(),
     // EN1.7: hook na raiz certa (a carregada é a instalada); a divergência tem teste próprio.
     compatibilidade: compatibilidadeNaPropriaRaiz(),
@@ -30,30 +40,72 @@ function dependencies({ failures = new Map(), calls = [] } = {}) {
     processarFilaEvalPersonalidade: execute('personality-eval'),
     processarReleasePendenteMelhoria: execute('operational-release'),
     sincronizarMissoesDuraveis: execute('durable-missions'),
-    sincronizarAprendizadoOperacional: execute('operational-learning'),
-    // FIXADOR-DE-DEFEITO F07: inverter em EN3.4 (AC20; P1-6, R5, Q5, C8.2) — hoje o dublê aceita as 6 etapas que a telemetria real recusa e :51 afirma persisted;
-    // a correção usa a telemetria real com as 6 etapas, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
-    registrarTelemetriaAutocorrecao: async (_casa, input) => {
-      assert.equal(input.profile, 'maintenance')
-      return { status: 'healthy' }
-    }
+    sincronizarAprendizadoOperacional: execute('operational-learning')
+    // EN3.4 (F07 invertido): sem dublê da telemetria; registrarTelemetriaAutocorrecao é a real.
   }
 }
 
 test('falha na varredura nao impede auditoria, eval ou release no mesmo ciclo', async () => {
-  const calls = []
-  const result = await tratarHookVarredura(
-    { hook_event_name: 'SessionStart' },
-    {},
-    dependencies({ failures: new Map([['daily-scan', 'SEGREDO-DA-VARREDURA']]), calls })
-  )
+  const casa = mkdtempSync(join(tmpdir(), 'omni-hook-varredura-real-'))
+  try {
+    const calls = []
+    const result = await tratarHookVarredura(
+      { hook_event_name: 'SessionStart' },
+      {},
+      dependencies({ failures: new Map([['daily-scan', 'SEGREDO-DA-VARREDURA']]), calls, casa })
+    )
 
-  assert.deepEqual(calls.map((item) => item.stage), ORDER)
-  assert.equal(result.stages[0].status, 'rejected')
-  assert.equal(result.stages.filter((item) => item.status === 'fulfilled').length, 5)
-  assert.equal(result.suppressOutput, true)
-  assert.equal(result.maintenance, 'completed')
-  assert.equal(result.telemetry, 'persisted')
+    assert.deepEqual(calls.map((item) => item.stage), ORDER)
+    assert.equal(result.stages[0].status, 'rejected')
+    assert.equal(result.stages.filter((item) => item.status === 'fulfilled').length, 5)
+    assert.equal(result.suppressOutput, true)
+    assert.equal(result.maintenance, 'completed')
+    assert.equal(result.telemetry, 'persisted')
+    // A telemetria real guardou a rodada inteira, com as 6 etapas na ordem do hook.
+    const manutencao = (await lerTelemetriaAutocorrecao(casa)).runs.filter((run) => run.profile === 'maintenance')
+    assert.equal(manutencao.length, 1)
+    assert.deepEqual(manutencao[0].stages.map((item) => item.stage), ORDER)
+    assert.equal(manutencao[0].status, 'degraded')
+    assert.equal(manutencao[0].completedStages, 5)
+    assert.equal(manutencao[0].failedStages, 1)
+    // Vai para o arquivo v3; o v2, que a raiz 0.44.2 também lê, não recebe etapa que ela não conhece.
+    assert.equal(existsSync(caminhoDaTelemetriaAutocorrecao(casa)), false)
+    const v3 = readFileSync(caminhoDaTelemetriaAutocorrecaoV3(casa), 'utf8')
+    assert.equal(JSON.parse(v3).schemaVersion, 3)
+    assert.doesNotMatch(v3, /SEGREDO-DA-VARREDURA/)
+  } finally {
+    rmSync(casa, { recursive: true, force: true })
+  }
+})
+
+test('telemetria em contrato futuro: a rodada nao grava, o arquivo fica intacto e o hook diz o codigo', async () => {
+  const casa = mkdtempSync(join(tmpdir(), 'omni-hook-varredura-futuro-'))
+  try {
+    const caminho = caminhoDaTelemetriaAutocorrecaoV3(casa)
+    mkdirSync(dirname(caminho), { recursive: true })
+    const futuro = `${JSON.stringify({ schemaVersion: 4, runs: ['rodada de uma raiz mais nova'] })}\n`
+    writeFileSync(caminho, futuro)
+
+    const result = await tratarHookVarredura({ hook_event_name: 'Stop' }, {}, dependencies({ casa }))
+    assert.equal(result.suppressOutput, true)
+    assert.equal(result.maintenance, 'completed-degraded')
+    assert.equal(result.telemetry, 'rejected')
+    assert.equal(result.telemetryErrorCode, 'OMNI_TELEMETRIA_CONTRATO_FUTURO')
+    assert.match(result.telemetryErrorFingerprint, /^[a-f0-9]{64}$/)
+    assert.deepEqual(result.stages.map((item) => item.stage), ORDER)
+    assert.equal(readFileSync(caminho, 'utf8'), futuro)
+    assert.deepEqual(readdirSync(dirname(caminho)).filter((nome) => nome.includes('quarantine')), [])
+
+    // Código que não é do Omni não sai em claro: fica só a impressão.
+    const alheio = await tratarHookVarredura({ hook_event_name: 'Stop' }, {}, {
+      ...dependencies({ casa }),
+      registrarTelemetriaAutocorrecao: async () => { throw Object.assign(new Error('caminho privado'), { code: 'EPERM' }) }
+    })
+    assert.equal(alheio.telemetry, 'rejected')
+    assert.equal(Object.hasOwn(alheio, 'telemetryErrorCode'), false)
+  } finally {
+    rmSync(casa, { recursive: true, force: true })
+  }
 })
 
 test('falha no eval ainda executa a release operacional', async () => {

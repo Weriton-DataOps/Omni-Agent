@@ -587,8 +587,13 @@
     },
     "retorno-delegado-por-geracao": {
       "en": "EN3.1",
-      "modulo": null,
-      "exportacao": null
+      "modulo": "runtime/retorno-delegado.mjs",
+      "exportacao": "decidirRetornoDelegado"
+    },
+    "delegacao-por-evidencia": {
+      "en": "EN3.2",
+      "modulo": "runtime/leitura-delegacoes.mjs",
+      "exportacao": "projetarDelegacao"
     },
     "ativacao-falha-parcial": {
       "en": "EN4.2",

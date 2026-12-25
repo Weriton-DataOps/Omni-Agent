@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -8,6 +8,7 @@ import {
   executarReconciliacaoOperacional,
   tratarHookReconciliacao
 } from '../runtime/hook-reconciliacao.mjs'
+import { caminhoDaTelemetriaAutocorrecao } from '../runtime/telemetria-autocorrecao.mjs'
 
 const CASA = 'C:\\omni-reconciliation-test'
 
@@ -104,6 +105,29 @@ test('lock compartilhado impede duas reconciliacoes concorrentes do mesmo estado
       executarReconciliacaoOperacional(casa, { hook_event_name: 'Stop' }, deps)
     ])
     assert.equal(maximumActive, 1)
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('telemetria real: a reconciliacao grava no arquivo v2 e o contrato futuro sai com codigo, sem gravar', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-reconciliation-telemetry-'))
+  const { registrarTelemetriaAutocorrecao: _duble, ...semDuble } = dependencies()
+  const deps = { ...semDuble, casaDoOmni: () => casa }
+  try {
+    const gravado = await tratarHookReconciliacao({ hook_event_name: 'SessionStart', session_id: 'session-1' }, {}, deps)
+    assert.equal(gravado.telemetry, 'persisted')
+    const caminho = caminhoDaTelemetriaAutocorrecao(casa)
+    const v2 = JSON.parse(await readFile(caminho, 'utf8'))
+    assert.equal(v2.schemaVersion, 2)
+    assert.deepEqual(v2.runs.map((item) => `${item.profile}:${item.status}`), ['reconciliation:healthy'])
+
+    const futuro = `${JSON.stringify({ schemaVersion: 3, raw: 'de uma raiz mais nova' })}\n`
+    await writeFile(caminho, futuro, 'utf8')
+    const recusado = await tratarHookReconciliacao({ hook_event_name: 'Stop', session_id: 'session-1' }, {}, deps)
+    assert.equal(recusado.telemetry, 'rejected')
+    assert.equal(recusado.telemetryErrorCode, 'OMNI_TELEMETRIA_CONTRATO_FUTURO')
+    assert.equal(await readFile(caminho, 'utf8'), futuro)
   } finally {
     await rm(casa, { recursive: true, force: true })
   }
