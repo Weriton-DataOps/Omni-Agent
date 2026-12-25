@@ -339,16 +339,25 @@ export function fotografarBanco(arquivo, destino, env = process.env) {
  * "database is locked" caso contrário. Passou: o -wal foi assentado no arquivo principal e removido, e
  * conexão nova só nasceria abrindo este caminho de novo. Não depende de o rename recusar arquivo aberto
  * (o Windows recusa; o Linux não). Recusa com OMNI_BANCO_COM_CONEXAO, sem mudar o conteúdo.
+ * A prova só existe em WAL: em outro modo de diário a troca para DELETE vinga mesmo com conexão aberta
+ * (medido em 25/12/2026), então banco fora de WAL recusa com OMNI_BANCO_QUIESCENCIA_NAO_PROVADA, sem
+ * tentar a troca e sem presumir equivalência entre os modos. Nunca aprova sem a prova.
  */
+export const QUIESCENCIA_NAO_PROVADA = 'OMNI_BANCO_QUIESCENCIA_NAO_PROVADA'
+
 export function exigirQuiescencia(arquivo, env = process.env, { esperaMs = 500 } = {}) {
   const { DatabaseSync } = carregarSqlite(env)
   let db = null
+  let modoAntes = null
   try {
     db = new DatabaseSync(arquivo)
     db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.trunc(esperaMs))}`)
-    const modo = String(Object.values(db.prepare('PRAGMA journal_mode = DELETE').get() ?? {})[0] ?? '').toLowerCase()
-    if (modo !== 'delete') throw new Error(`o banco ficou em ${modo || 'modo desconhecido'}`)
-    return { arquivo, modo }
+    modoAntes = String(Object.values(db.prepare('PRAGMA journal_mode').get() ?? {})[0] ?? '').toLowerCase()
+    if (modoAntes === 'wal') {
+      const modo = String(Object.values(db.prepare('PRAGMA journal_mode = DELETE').get() ?? {})[0] ?? '').toLowerCase()
+      if (modo !== 'delete') throw new Error(`o banco ficou em ${modo || 'modo desconhecido'}`)
+      return { arquivo, modo }
+    }
   } catch (erro) {
     const falha = new Error(`Outra conexão ainda está aberta em ${basename(arquivo)}: ${erro?.message ?? erro}`, { cause: erro })
     falha.code = 'OMNI_BANCO_COM_CONEXAO'
@@ -356,6 +365,9 @@ export function exigirQuiescencia(arquivo, env = process.env, { esperaMs = 500 }
   } finally {
     fecharSemLancar(db)
   }
+  const falha = new Error(`Quiescência não provada em ${basename(arquivo)}: o banco está em ${modoAntes || 'modo desconhecido'}, não em WAL; sair do WAL é a única prova de que nenhuma conexão o segura, e fora dele não há prova.`)
+  falha.code = QUIESCENCIA_NAO_PROVADA
+  throw falha
 }
 
 function copiarParaBackup(DatabaseSync, arquivo, destino) {

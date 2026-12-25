@@ -14,6 +14,7 @@ import {
   comBanco,
   comBancoDaCasa,
   ehAvisoExperimentalDoSqlite,
+  exigirQuiescencia,
   migrarBanco,
   pastaDoBanco,
   registrarDegradacao,
@@ -528,6 +529,69 @@ test('abrirBanco fecha a conexao quando a migracao falha', () => {
     // No Windows, arquivo com conexão aberta não apaga: é a prova de que a falha fechou o banco.
     assert.doesNotThrow(() => rmSync(join(casa, 'quebrado.db')))
     assert.equal(existsSync(join(casa, 'quebrado.db')), false)
+  } finally {
+    apagar(casa)
+  }
+})
+
+// EN4.6 · Gate da PR #52: sair do WAL só prova quiescência em banco que está em WAL. Em outro modo de
+// diário, `journal_mode = DELETE` vinga mesmo com conexão aberta (verde falso); sem outra prova, a chamada
+// recusa com código próprio e não muda o arquivo. Nenhuma equivalência entre modos é presumida.
+function bancoNoModo(arquivo, modo) {
+  const { DatabaseSync } = carregarSqlite()
+  const db = new DatabaseSync(arquivo)
+  try {
+    db.exec(`PRAGMA journal_mode = ${modo}; CREATE TABLE t (x); INSERT INTO t VALUES (1)`)
+  } finally {
+    db.close()
+  }
+}
+
+test('EN4.6 · exigirQuiescencia: em WAL, sem conexão passa e com conexão ociosa recusa OMNI_BANCO_COM_CONEXAO', () => {
+  const casa = casaTemporaria()
+  const { DatabaseSync } = carregarSqlite()
+  try {
+    const livre = join(casa, 'livre.db')
+    bancoNoModo(livre, 'WAL')
+    assert.deepEqual(exigirQuiescencia(livre, process.env, { esperaMs: 100 }), { arquivo: livre, modo: 'delete' })
+    const preso = join(casa, 'preso.db')
+    bancoNoModo(preso, 'WAL')
+    const aberta = new DatabaseSync(preso)
+    try {
+      aberta.prepare('SELECT count(*) FROM t').get()
+      assert.throws(() => exigirQuiescencia(preso, process.env, { esperaMs: 100 }), { code: 'OMNI_BANCO_COM_CONEXAO' })
+    } finally {
+      aberta.close()
+    }
+  } finally {
+    apagar(casa)
+  }
+})
+
+test('EN4.6 · exigirQuiescencia fora de WAL nunca aprova: recusa OMNI_BANCO_QUIESCENCIA_NAO_PROVADA, com ou sem conexão, sem mudar o arquivo', () => {
+  const casa = casaTemporaria()
+  const { DatabaseSync } = carregarSqlite()
+  try {
+    const arquivo = join(casa, 'diario.db')
+    bancoNoModo(arquivo, 'DELETE')
+    const bytes = sha256(readFileSync(arquivo))
+    const aberta = new DatabaseSync(arquivo)
+    let comConexao = null
+    try {
+      aberta.prepare('SELECT count(*) FROM t').get()
+      try {
+        comConexao = exigirQuiescencia(arquivo, process.env, { esperaMs: 100 })
+      } catch (erro) {
+        comConexao = erro
+      }
+    } finally {
+      aberta.close()
+    }
+    assert.equal(comConexao?.code, 'OMNI_BANCO_QUIESCENCIA_NAO_PROVADA', `com conexão aberta fora de WAL a chamada não prova nada: ${JSON.stringify(comConexao)}`)
+    assert.match(comConexao.message, /WAL/)
+    assert.throws(() => exigirQuiescencia(arquivo, process.env, { esperaMs: 100 }), { code: 'OMNI_BANCO_QUIESCENCIA_NAO_PROVADA' },
+      'sem conexão também não há prova: o modo não diz quem tem o arquivo aberto')
+    assert.equal(sha256(readFileSync(arquivo)), bytes, 'a recusa não muda o arquivo')
   } finally {
     apagar(casa)
   }
