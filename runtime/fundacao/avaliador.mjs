@@ -10,8 +10,10 @@
 // - memória, missão retomada, pedido citado e texto de terceiro são evidência, não concessão (65);
 // - concessão só do dono, pelo canal autenticado; nunca push, PR ou release do produto, poder novo,
 //   identidade ou autoridade, produção ou irreversível (106.2b): as classes C, D, E e F não entram;
-// - o registro vivo mora na casa (omni.db, dono: 06), nunca no repositório; o arquivo
-//   contratos/fundacao/concessoes-vazio.json é só a forma vazia, com zero concessões.
+// - o registro vivo mora na casa (dono: 06), nunca no repositório: desde o EN2.1 na pasta autoridade
+//   da casa, fora do omni.db, lido e gravado só por runtime/autoridade-efeito.mjs (caminho exato em
+//   contratos/fundacao/avaliador.json, registroVivo); o arquivo contratos/fundacao/concessoes-vazio.json
+//   é só a forma vazia, com zero concessões.
 
 import { MAQUINA, SEM_ESPACO, conferirConstante, conferirEnum, conferirInstante, conferirInteiro, conferirLista, conferirLogico, conferirObjeto, conferirTexto, congelar, criarColetor, resultado } from './comum.mjs'
 import { TIPOS_IDENTIDADE_GERADA } from './envelope.mjs'

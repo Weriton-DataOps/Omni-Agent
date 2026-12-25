@@ -16,7 +16,7 @@
 //   propor-veredito <slug> <texto>               ex.: "arquivar — backtest perdeu do acaso" (2 por dia)
 //   historico <slug> <texto>                     linha datada no ## Histórico
 //   propor-item <projeto> <texto> [dd/mm/aaaa]   item novo no projetos.md, esperando o ✓ dele
-//   execucao <id> --estado andando|concluida|bloqueada|falhou --nota <texto>   (a sessão executora devolve)
+//   execucao <id> [--geracao <n>] --estado andando|concluida|bloqueada|falhou --nota <texto>   (a sessão executora devolve)
 import { readFileSync } from 'node:fs'
 
 import { mesmoCaminho } from './caminho.mjs'
@@ -107,7 +107,15 @@ export function executarMaos(argv, { casa, env = process.env, raiz, relogio = Da
       case 'execucao': {
         const estado = opcao('estado')
         if (!ESTADOS_DA_SESSAO.includes(estado)) throw new ErroDasMaos(`--estado ${ESTADOS_DA_SESSAO.join('|')}`)
-        const r = escrever('POST', `/v1/actions/execucoes/${encodeURIComponent(String(args[0] ?? ''))}/estado`, { estado, nota: opcao('nota') || '' })
+        // A geração do pedido (montarPedido a escreve em cada comando): o recibo de geração antiga só
+        // anota no servidor. Ausente é recibo legado, que o servidor só aceita na geração 1.
+        const bruta = opcao('geracao')
+        const geracao = bruta === undefined ? undefined : Number(bruta)
+        if (bruta !== undefined && (!/^\d+$/u.test(String(bruta)) || !Number.isSafeInteger(geracao) || geracao < 1)) {
+          throw new ErroDasMaos('--geracao: a geração escrita no pedido (inteiro a partir de 1)')
+        }
+        const r = escrever('POST', `/v1/actions/execucoes/${encodeURIComponent(String(args[0] ?? ''))}/estado`,
+          { estado, nota: opcao('nota') || '', ...(geracao === undefined ? {} : { geracao }) })
         return { codigo: 0, saida: { ok: true, id: r.dados?.id, estado: r.dados?.estado } }
       }
     }

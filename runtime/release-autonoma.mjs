@@ -10,7 +10,7 @@ import {
   isEffectiveRelease,
   reduceRelease
 } from '../dist/core/release/release-state.js'
-import { TEXTO_DIRETIVA_PERSONALIDADE } from './ajustes-personalidade.mjs'
+import { exigirDiretivaSemAutoridade, validarAjustesAprendidos } from './ajustes-personalidade.mjs'
 import { atualizarPlugin } from './atualizacao.mjs'
 import { lerCicloOperacional } from './ciclo-operacional.mjs'
 import {
@@ -25,6 +25,9 @@ import {
   decidirPublicacao
 } from './publicacao.mjs'
 import { criarEvidenciaPromocao } from './rodada-personalidade.mjs'
+import { RESULTADO_AGUARDANDO_AUTORIDADE, RESULTADO_AUTORIDADE_INCERTA, decidirPreparo } from './publicacao.mjs'
+import { verificarArtefatoIsolado } from './ramo-isolado.mjs'
+import { entidadeDaCandidata } from './registro-entidades.mjs'
 
 const STORE_SCHEMA_VERSION = 1
 const STORE_CONTRACT = 'omni-autonomous-release-state-v1'
@@ -229,10 +232,11 @@ export function criarAdaptadorRepositorioGit({ execute = resultadoGit } = {}) {
         throw error
       }
     },
-    async push(root, { commitSha, branchFingerprint, caminho, identidade, publicacao } = {}) {
+    async push(root, { commitSha, branchFingerprint, caminho, identidade, publicacao, casa, at } = {}) {
       // V5/E6: o adaptador não monta `git push` sem a flag explícita e a classe C autorizada
-      // pelo dono para este item; a recusa vem antes de qualquer comando Git.
-      const decisao = decidirPublicacao({ caminho, identidade, publicacao })
+      // pelo dono para este item; a recusa vem antes de qualquer comando Git. EN2.1: quem autoriza
+      // é o avaliador, lendo o comando do dono no registro da casa, no instante do push.
+      const decisao = await decidirPublicacao({ caminho, identidade, publicacao }, { casa, at })
       if (!decisao.permitido) {
         throw new Error(`Push recusado pelo contrato de publicacao (${decisao.motivo}): so classe C com autorizacao do dono.`)
       }
@@ -1005,9 +1009,13 @@ async function prepararArquivos({ root, run, paths, at }) {
       adjustments: []
     }
   }
+  // V29 (EN2.3): o store que ja existe passa pelo mesmo validador do leitor (diretiva de autoridade
+  // gravada por raiz antiga lanca aqui, sem gravar) e diretiva de autoridade da rodada recusa a
+  // promocao inteira, em vez de promover so o resto do que foi medido.
+  validarAjustesAprendidos(adjustments)
   const existing = new Map((adjustments.adjustments ?? []).map((item) => [item.directiveId, item]))
   for (const directiveId of run.adjustments?.directiveIds ?? []) {
-    if (!TEXTO_DIRETIVA_PERSONALIDADE[directiveId]) continue
+    if (!exigirDiretivaSemAutoridade(directiveId)) continue
     existing.set(directiveId, {
       directiveId,
       evalRoundId: run.id,
@@ -1107,8 +1115,35 @@ function resultadoCarregado(transaction, { already = false } = {}) {
   }
 }
 
+// EN2.1: as consultas ao avaliador desta release (despacho, antes de cada efeito, recibo), só IDs,
+// resultado e motivo. Vai no resultado e na transação; é o recibo com o ID de cada consulta.
+function rastroDeAutoridade(anterior = null) {
+  const consultations = Array.isArray(anterior?.consultations) ? [...anterior.consultations] : []
+  return {
+    // Transação retomada: as consultas das rodadas anteriores continuam no recibo.
+    herdar(bloco) {
+      const vistas = new Set(consultations.map((item) => item?.consultaId))
+      const antigas = (Array.isArray(bloco?.consultations) ? bloco.consultations : [])
+        .filter((item) => item?.consultaId && !vistas.has(item.consultaId))
+      consultations.unshift(...antigas)
+    },
+    anotar(decisao) {
+      if (Array.isArray(decisao?.consultas)) consultations.push(...decisao.consultas.filter(Boolean))
+      else if (decisao?.consulta) consultations.push(decisao.consulta)
+      return decisao
+    },
+    bloco(state) {
+      return {
+        state,
+        consultations: consultations.slice(-12),
+        preEffectConsultations: consultations.filter((item) => item?.momento === 'antes-do-efeito').length
+      }
+    }
+  }
+}
+
 // B1 (106.1): preparado e testado, árvore devolvida como estava; nada saiu da máquina nem roda.
-function resultadoPreparado({ identityFingerprint, prepared, gates, decisao }) {
+function resultadoPreparado({ identityFingerprint, prepared, gates, decisao, authority = null }) {
   return {
     result: RESULTADO_PREPARADO,
     classe: 'B1',
@@ -1121,6 +1156,7 @@ function resultadoPreparado({ identityFingerprint, prepared, gates, decisao }) {
     gatesFingerprint: resumoDosGates(gates).fingerprint,
     publication: 'not-requested',
     publicationDecision: decisao.motivo,
+    authority,
     workingTree: 'restored',
     installedReadback: false,
     loadedReadback: false,
@@ -1128,8 +1164,27 @@ function resultadoPreparado({ identityFingerprint, prepared, gates, decisao }) {
   }
 }
 
+// EN2.1 (106.1 B1): sem autoridade vigente para preparar, nada é escrito (nem a transação). A volta é
+// de quem chama: hoje o job de melhoria (EN3.8) e a fila do eval reagendam pelo ramo genérico, como
+// prendem os testes de costura (testes/autoridade-costuras.test.mjs). Destrava pelo registro.
+function resultadoAguardandoAutoridade({ identityFingerprint, decisao, authority }) {
+  return {
+    result: RESULTADO_AGUARDANDO_AUTORIDADE,
+    classe: 'B1',
+    stage: 'awaiting-authority',
+    identityFingerprint,
+    publication: 'not-requested',
+    authorityDecision: decisao.motivo,
+    authority,
+    workingTree: 'untouched',
+    installedReadback: false,
+    loadedReadback: false,
+    rawResponsesStored: false
+  }
+}
+
 // Transação que já tem commit (legada ou C interrompida) e chega sem autorização: nada avança.
-function resultadoAguardandoDono(transaction, decisao) {
+function resultadoAguardandoDono(transaction, decisao, authority = null) {
   return {
     result: RESULTADO_AGUARDANDO_DONO,
     classe: 'C',
@@ -1140,7 +1195,33 @@ function resultadoAguardandoDono(transaction, decisao) {
     commitSha: transaction.commitSha ?? null,
     publication: transaction.stage === 'pushed' ? 'remote-commit-verified' : 'not-confirmed',
     publicationDecision: decisao.motivo,
+    authority: authority ?? transaction.authority ?? null,
     installedReadback: false,
+    loadedReadback: false,
+    rawResponsesStored: false
+  }
+}
+
+// EN2.1: a autoridade caiu com o efeito em curso (revogação ou janela fechada entre o "antes" e o
+// recibo). O efeito já aconteceu: o item fica "incerta", com a leitura de volta no destino, e nada
+// mais avança sem o dono.
+function resultadoAutoridadeIncerta(transaction, decisao, readback) {
+  const installed = ['installed-verified', 'awaiting-reload', 'loaded-verified'].includes(transaction.stage)
+  return {
+    result: RESULTADO_AUTORIDADE_INCERTA,
+    classe: 'C',
+    stage: transaction.stage,
+    identityFingerprint: transaction.runFingerprint,
+    version: transaction.version ?? null,
+    releaseFingerprint: transaction.releaseFingerprint ?? null,
+    commitSha: transaction.commitSha ?? null,
+    publication: ['pushed', 'installed-verified', 'awaiting-reload', 'loaded-verified'].includes(transaction.stage)
+      ? 'remote-commit-verified'
+      : 'not-confirmed',
+    publicationDecision: decisao.motivo,
+    authority: transaction.authority ?? null,
+    readback,
+    installedReadback: installed,
     loadedReadback: false,
     rawResponsesStored: false
   }
@@ -1160,12 +1241,19 @@ async function publicarInstalarEConfirmar({
   caminho,
   publicacao,
   decisao,
+  autoridade = rastroDeAutoridade(transaction?.authority),
   at
 }) {
+  autoridade.herdar(transaction?.authority)
   // Push e instalação são classe C: sem a decisão permitida, para antes de qualquer efeito.
   if (['committed', 'pushed'].includes(transaction.stage) && decisao?.permitido !== true) {
-    return resultadoAguardandoDono(transaction, decisao ?? { motivo: 'sem-decisao-de-publicacao' })
+    return resultadoAguardandoDono(transaction, decisao ?? { motivo: 'sem-decisao-de-publicacao' }, autoridade.bloco('preparado'))
   }
+  // EN2.1: o avaliador é consultado imediatamente antes de cada efeito C e no recibo de cada um.
+  const consultarPublicacao = async (momento) => autoridade.anotar(await decidirPublicacao(
+    { caminho, identidade: transaction.runFingerprint, publicacao },
+    { casa, at, momento }
+  ))
   await verifyPrepared(transaction)
   let installationLoadedReadback = null
   const head = await repository.head(root)
@@ -1174,14 +1262,20 @@ async function publicarInstalarEConfirmar({
   }
 
   if (transaction.stage === 'committed') {
+    // Revogada antes do push: o commit fica local, nada sai da máquina (volta a esperar o dono).
+    const antesDoPush = await consultarPublicacao('antes-do-efeito')
+    if (!antesDoPush.permitido) return resultadoAguardandoDono(transaction, antesDoPush, autoridade.bloco('preparado'))
     transaction.attempts.push += 1
+    let reciboDoPush = null
     try {
       const pushed = await repository.push(root, {
         commitSha: transaction.commitSha,
         branchFingerprint: transaction.branchFingerprint,
         caminho,
         identidade: transaction.runFingerprint,
-        publicacao
+        publicacao,
+        casa,
+        at
       })
       if (pushed?.commitSha !== transaction.commitSha) {
         throw new Error('Push nao confirmou exatamente o commit da release.')
@@ -1190,11 +1284,15 @@ async function publicarInstalarEConfirmar({
         type: 'push-confirmed',
         remoteCommitSha: pushed.commitSha
       }, 'pushed')
+      // Recibo do push, logo depois do efeito e gravado junto com ele: revogada com o push em curso,
+      // o item fica incerto, com o readback remoto.
+      reciboDoPush = await consultarPublicacao('recibo')
       transaction = {
         ...transaction,
         stage: pushedCore.stage,
         remoteCommitSha: pushedCore.remoteCommitSha,
         remoteRefFingerprint: pushed.remoteRefFingerprint ?? null,
+        authority: autoridade.bloco(reciboDoPush.permitido ? 'aplicado' : 'incerta'),
         lastFailure: null,
         updatedAt: instante(at)
       }
@@ -1204,10 +1302,23 @@ async function publicarInstalarEConfirmar({
       transaction = await persist(transaction)
       return resultadoPendente(transaction)
     }
+    if (!reciboDoPush.permitido) {
+      return resultadoAutoridadeIncerta(transaction, reciboDoPush, {
+        destination: 'remote-ref',
+        remoteCommitSha: transaction.remoteCommitSha,
+        remoteRefFingerprint: transaction.remoteRefFingerprint ?? null
+      })
+    }
   }
 
   if (transaction.stage === 'pushed') {
+    // Revogada antes da instalação: publicado, mas nada é instalado (espera o dono).
+    const antesDaInstalacao = await consultarPublicacao('antes-do-efeito')
+    if (!antesDaInstalacao.permitido) {
+      return resultadoAguardandoDono(transaction, antesDaInstalacao, autoridade.bloco('preparado'))
+    }
     transaction.attempts.install += 1
+    let reciboDaInstalacao = null
     try {
       const readback = await installAndReadback({
         casa,
@@ -1241,6 +1352,9 @@ async function publicarInstalarEConfirmar({
         type: 'install-confirmed',
         readback: installedReadback
       }, 'installed-verified')
+      // Recibo da instalação, logo depois do efeito e gravado junto com ele (a leitura do estado migra
+      // installed-verified para awaiting-reload; gravar à parte perderia o recibo).
+      reciboDaInstalacao = await consultarPublicacao('recibo')
       transaction = {
         ...transaction,
         stage: installedCore.stage,
@@ -1249,6 +1363,7 @@ async function publicarInstalarEConfirmar({
           verifiedAt: installedAt
         },
         loadedReadback: null,
+        authority: autoridade.bloco(reciboDaInstalacao.permitido ? 'aplicado' : 'incerta'),
         lastFailure: null,
         updatedAt: instante(at)
       }
@@ -1257,6 +1372,13 @@ async function publicarInstalarEConfirmar({
       transaction = registrarFalha(transaction, 'install-readback', error, at)
       transaction = await persist(transaction)
       return resultadoPendente(transaction)
+    }
+    // Revogada com a instalação em curso: fica incerta, com o readback instalado.
+    if (!reciboDaInstalacao.permitido) {
+      return resultadoAutoridadeIncerta(transaction, reciboDaInstalacao, {
+        destination: 'installed-root',
+        installedReadback: transaction.installedReadback
+      })
     }
   }
 
@@ -1291,7 +1413,7 @@ async function publicarInstalarEConfirmar({
         : null)
     }
     if (!loadedCore) {
-      return resultadoAguardandoReload(transaction)
+      return { ...resultadoAguardandoReload(transaction), authority: transaction.authority ?? null }
     }
     await confirmLoaded({ transaction, readback: loadedCore.loaded })
     transaction = {
@@ -1304,7 +1426,7 @@ async function publicarInstalarEConfirmar({
     transaction = await persist(transaction)
   }
 
-  return resultadoCarregado(transaction)
+  return { ...resultadoCarregado(transaction), authority: transaction.authority ?? null }
 }
 
 export async function prepararReleaseAutonomaPersonalidade({
@@ -1323,11 +1445,11 @@ export async function prepararReleaseAutonomaPersonalidade({
     return { result: 'not-promotable', roundFingerprint: run?.id ? sha256(run.id) : null }
   }
   // V5: o eval aprovado prepara (B1); commit, push e instalação só com a classe C autorizada.
-  const decisao = decidirPublicacao({
-    caminho: 'personalidade',
-    identidade: fingerprintDaRodada(run),
-    publicacao
-  })
+  // EN2.1: as duas classes passam pelo avaliador já no despacho; o recibo leva os IDs das consultas.
+  const autoridade = rastroDeAutoridade()
+  const pedidoDaRelease = { caminho: 'personalidade', identidade: fingerprintDaRodada(run), publicacao }
+  const decisao = autoridade.anotar(await decidirPublicacao(pedidoDaRelease, { casa, at, momento: 'despacho' }))
+  const preparoNoDespacho = autoridade.anotar(await decidirPreparo(pedidoDaRelease, { casa, at, momento: 'despacho' }))
   let root = sourceRepository
   if (!root) {
     const configured = await lerRepositorioCanonico(casa)
@@ -1416,6 +1538,18 @@ export async function prepararReleaseAutonomaPersonalidade({
       } else {
         const binding = await verificarVinculoComPayloadAvaliado(root, run)
         if (!binding.ok) return resultadoVinculoRecusado(binding)
+        // EN2.1 (106.1 B1): preparar escreve na árvore; sem autoridade no despacho e de novo agora,
+        // imediatamente antes, nada é escrito e a release espera a concessão.
+        const preparo = preparoNoDespacho.permitido
+          ? autoridade.anotar(await decidirPreparo(pedidoDaRelease, { casa, at, momento: 'antes-do-efeito' }))
+          : preparoNoDespacho
+        if (!preparo.permitido) {
+          return resultadoAguardandoAutoridade({
+            identityFingerprint: runFingerprint,
+            decisao: preparo,
+            authority: autoridade.bloco('preparado')
+          })
+        }
         before = await snapshot(Object.values(paths.absolute))
         try {
           const prepared = await prepararArquivos({ root, run, paths, at })
@@ -1429,7 +1563,20 @@ export async function prepararReleaseAutonomaPersonalidade({
           if (!decisao.permitido) {
             await restaurar(before)
             before = null
-            return resultadoPreparado({ identityFingerprint: runFingerprint, prepared, gates, decisao })
+            // Recibo do B1: a árvore já voltou; o recibo só registra a consulta.
+            autoridade.anotar(await decidirPreparo(pedidoDaRelease, { casa, at, momento: 'recibo' }))
+            return resultadoPreparado({
+              identityFingerprint: runFingerprint, prepared, gates, decisao, authority: autoridade.bloco('preparado')
+            })
+          }
+          // C começa no commit do ramo publicado: revogada até aqui, volta a preparado.
+          const antesDoCommit = autoridade.anotar(await decidirPublicacao(pedidoDaRelease, { casa, at, momento: 'antes-do-efeito' }))
+          if (!antesDoCommit.permitido) {
+            await restaurar(before)
+            before = null
+            return resultadoPreparado({
+              identityFingerprint: runFingerprint, prepared, gates, decisao: antesDoCommit, authority: autoridade.bloco('preparado')
+            })
           }
           const commit = await repository.commit(root, {
             paths: changedPaths,
@@ -1447,6 +1594,8 @@ export async function prepararReleaseAutonomaPersonalidade({
             }
           }, 'committed')
           committed = true
+          // Recibo do commit (C, local): revogada com o commit em curso, fica incerta no ramo local.
+          const reciboDoCommit = autoridade.anotar(await decidirPublicacao(pedidoDaRelease, { casa, at, momento: 'recibo' }))
           transaction = {
             stage: committedCore.stage,
             runFingerprint,
@@ -1465,10 +1614,17 @@ export async function prepararReleaseAutonomaPersonalidade({
               push: transaction?.attempts?.push ?? 0,
               install: transaction?.attempts?.install ?? 0
             },
+            authority: autoridade.bloco(reciboDoCommit.permitido ? 'aplicado' : 'incerta'),
             lastFailure: null,
             updatedAt: instante(at)
           }
           await save()
+          if (!reciboDoCommit.permitido) {
+            return resultadoAutoridadeIncerta(transaction, reciboDoCommit, {
+              destination: 'local-branch',
+              commitSha: (await repository.head(root))?.commitSha ?? null
+            })
+          }
         } catch (error) {
           if (!committed && before) await restaurar(before)
           transaction = registrarFalha({
@@ -1515,6 +1671,7 @@ export async function prepararReleaseAutonomaPersonalidade({
       caminho: 'personalidade',
       publicacao,
       decisao,
+      autoridade,
       at
     })
   } catch (error) {
@@ -1641,6 +1798,53 @@ export async function recuperarBaselineReleaseOperacionalLegado({
   }
 }
 
+/**
+ * EN3.5: recaptura do baseline de um artefato do ramo isolado quando o HEAD do dono avançou. É o
+ * análogo de 'recapture-only-when-single-audited-artifact-remains': o artefato auditado continua
+ * verificável no ramo isolado (V1) e o checkout do dono não tem mudança nenhuma (o mesmo portão de
+ * repositório limpo, sem exceção). A árvore de trabalho não é lida: o artefato isolado nunca está lá.
+ */
+export async function recapturarBaselineReleaseIsolada({
+  casa,
+  candidateId,
+  sourceRepository,
+  repository = REPOSITORIO_GIT_PADRAO,
+  verificarIsolado = verificarArtefatoIsolado,
+  at
+} = {}) {
+  const root = await raizOperacionalConfigurada(casa, sourceRepository)
+  if (!root) return { result: 'source-repository-unconfigured', baseline: null }
+  const cycle = await lerCicloOperacional(casa)
+  const candidate = cycle.improvementCandidates.find((item) =>
+    item.id === candidateId && item.status === 'materialized-pending-release' && item.artifactRef
+  )
+  if (!candidate) return { result: 'candidate-not-awaiting-release', baseline: null }
+  const entidade = await entidadeDaCandidata(casa, candidate)
+  if (entidade?.artifact?.kind !== 'isolated-branch') return { result: 'isolated-artifact-not-recorded', baseline: null }
+  const verificado = await verificarIsolado({
+    root,
+    artefato: entidade.artifact,
+    entryId: candidate.artifactRef.entryId,
+    colecao: candidate.artifactRef.collection,
+    candidateFingerprint: candidate.fingerprint
+  })
+  if (!verificado.ok) {
+    return { result: 'isolated-artifact-missing', reason: verificado.reason, baseline: null, observationFingerprint: sha256(verificado.reason) }
+  }
+  const captured = await capturarBaselineReleaseOperacional({ casa, sourceRepository: root, repository, at })
+  if (captured.result !== 'captured') return { ...captured, baseline: null }
+  return {
+    result: 'recaptured-isolated-artifact',
+    baseline: captured.baseline,
+    observationFingerprint: sha256(JSON.stringify({
+      repositoryFingerprint: captured.baseline.repositoryFingerprint,
+      commitSha: captured.baseline.commitSha,
+      isolatedCommitSha: entidade.artifact.commitSha,
+      contentFingerprint: entidade.artifact.contentFingerprint
+    }))
+  }
+}
+
 function validarBaselineOperacional(baseline, root) {
   if (
     baseline?.contract !== BASELINE_CONTRACT ||
@@ -1671,27 +1875,95 @@ export function derivarArtefatosReleaseOperacional(reference) {
   return artifacts
 }
 
-async function verificarArtefatoOperacional(root, candidate) {
-  const reference = candidate.artifactRef
-  const path = validarCaminhoArtefato(reference?.path)
-  const raw = await readFile(join(root, ...path.split('/')))
+// EN3.8 (V1, V4): a mesma verificação do artefato na árvore de trabalho, sem lançar. A ausência
+// provada (arquivo ou entrada que não está lá, conteúdo que divergiu do recibo) não é transitória;
+// arquivo que não se lê agora (disco ocupado, JSON no meio de uma escrita) não prova ausência.
+const AUSENCIA_DE_ARQUIVO = new Set(['ENOENT', 'ENOTDIR', 'EISDIR'])
+
+async function inspecionarArtefatoOperacional(root, candidate) {
+  const reference = candidate?.artifactRef
+  let path
+  try {
+    path = validarCaminhoArtefato(reference?.path)
+  } catch (error) {
+    return { ok: false, reason: 'legacy-artifact-out-of-contract', transient: false, path: null, error }
+  }
+  let raw
+  try {
+    raw = await readFile(join(root, ...path.split('/')))
+  } catch (error) {
+    const ausente = AUSENCIA_DE_ARQUIVO.has(error?.code)
+    return { ok: false, reason: ausente ? 'legacy-artifact-file-missing' : 'legacy-artifact-unreadable', transient: !ausente, path, error }
+  }
   if (reference.kind === 'source-file') {
     if (sha256(raw) !== reference.contentFingerprint || !reference.implementationReceipt) {
-      throw new Error('Artefato operacional divergiu do recibo auditado da implementacao.')
+      return {
+        ok: false, reason: 'legacy-artifact-diverged', transient: false, path,
+        error: new Error('Artefato operacional divergiu do recibo auditado da implementacao.')
+      }
     }
-  } else if (reference.kind === 'portable-entry') {
-    const document = JSON.parse(raw.toString('utf8'))
+    return { ok: true, reason: null, transient: false, path }
+  }
+  if (reference.kind === 'portable-entry') {
+    let document
+    try {
+      document = JSON.parse(raw.toString('utf8'))
+    } catch (error) {
+      return { ok: false, reason: 'legacy-artifact-unreadable', transient: true, path, error }
+    }
     const collection = document?.[reference.collection]
     const entry = Array.isArray(collection)
       ? collection.find((item) => item?.id === reference.entryId)
       : null
     const linked = entry?.evidence?.fingerprint === candidate.fingerprint ||
       entry?.evidence?.mergedCandidateIds?.includes(candidate.id)
-    if (!entry || !linked) throw new Error('Entrada operacional nao corresponde a candidata materializada.')
-  } else {
-    throw new Error('Referencia do artefato operacional fora do contrato.')
+    if (!entry || !linked) {
+      return {
+        ok: false, reason: 'legacy-entry-missing', transient: false, path,
+        error: new Error('Entrada operacional nao corresponde a candidata materializada.')
+      }
+    }
+    return { ok: true, reason: null, transient: false, path }
   }
-  return path
+  return {
+    ok: false, reason: 'legacy-artifact-out-of-contract', transient: false, path,
+    error: new Error('Referencia do artefato operacional fora do contrato.')
+  }
+}
+
+async function verificarArtefatoOperacional(root, candidate) {
+  const inspecao = await inspecionarArtefatoOperacional(root, candidate)
+  if (!inspecao.ok) throw inspecao.error
+  return inspecao.path
+}
+
+/**
+ * EN3.8 (V1): presença do artefato da candidata antes da release, sem lançar. Artefato do ramo
+ * isolado (EN3.5, registro de entidades): o commit verificado com a impressão do conteúdo. Legado:
+ * a entrada na árvore de trabalho. `transient` diz que a ausência não está provada (Git ou disco
+ * indisponível): quem chama tenta de novo com espera, nunca vai a terminal por isso.
+ */
+export async function verificarArtefatoDaCandidata({
+  casa,
+  candidate,
+  sourceRepository,
+  verificarIsolado = verificarArtefatoIsolado
+} = {}) {
+  const root = await raizOperacionalConfigurada(casa, sourceRepository)
+  if (!root) return { ok: false, reason: 'source-repository-unconfigured', transient: true, kind: null }
+  const entidade = candidate?.artifactRef?.kind === 'portable-entry' ? await entidadeDaCandidata(casa, candidate) : null
+  if (entidade?.artifact?.kind === 'isolated-branch') {
+    const verificado = await verificarIsolado({
+      root,
+      artefato: entidade.artifact,
+      entryId: candidate.artifactRef.entryId,
+      colecao: candidate.artifactRef.collection,
+      candidateFingerprint: candidate.fingerprint
+    })
+    return { ok: verificado?.ok === true, reason: verificado?.reason ?? null, transient: verificado?.transient === true, kind: 'isolated-branch' }
+  }
+  const inspecao = await inspecionarArtefatoOperacional(root, candidate)
+  return { ok: inspecao.ok, reason: inspecao.reason, transient: inspecao.transient, kind: 'legacy-working-tree' }
 }
 
 function caminhosDaReleaseOperacional(root, artifactPaths) {
@@ -1786,6 +2058,98 @@ async function confirmarCandidataOperacionalCarregada(casa, candidateId, candida
   ) throw new Error('Readback carregado nao confirmou a melhoria operacional especifica.')
 }
 
+// EN3.5 (AC21): artefato materializado no ramo isolado. A release automática só verifica o commit
+// isolado (V1), aplica o mesmo portão de hoje (HEAD no baseline e checkout limpo, sem exceção) e,
+// com B1 concedido, devolve preparado: nada é escrito na árvore do dono, nada é commitado no ramo
+// dele e não há push. Integrar o ramo isolado é decisão do dono (classe C fica com ele).
+async function prepararReleaseIsoladaOperacional({
+  casa,
+  root,
+  candidate,
+  artefato,
+  baseline,
+  repository,
+  publicacao,
+  verificarIsolado,
+  at
+}) {
+  const reference = candidate.artifactRef
+  const identityFingerprint = sha256(JSON.stringify({
+    kind: 'operational-improvement-isolated',
+    candidateFingerprint: candidate.fingerprint,
+    semanticFingerprint: reference.semanticFingerprint,
+    isolatedCommitSha: artefato.commitSha,
+    contentFingerprint: artefato.contentFingerprint,
+    baselineCommitSha: baseline.commitSha,
+    baselineBranchFingerprint: baseline.branchFingerprint
+  }))
+  const recusa = (result, motivo) => ({
+    result,
+    isolated: true,
+    reason: motivo,
+    identityFingerprint,
+    publication: 'not-confirmed',
+    installedReadback: false,
+    workingTree: 'untouched',
+    errorFingerprint: sha256(`${result}:${motivo}`),
+    rawResponsesStored: false
+  })
+  const verificado = await verificarIsolado({
+    root,
+    artefato,
+    entryId: reference.entryId,
+    colecao: reference.collection,
+    candidateFingerprint: candidate.fingerprint
+  })
+  // Git que não roda não prova ausência (EN3.8): a release volta com espera, sem rebaixar o artefato.
+  if (!verificado.ok) return recusa(verificado.transient === true ? 'artifact-unverifiable' : 'artifact-missing', verificado.reason)
+  const head = await repository.head(root)
+  if (head.commitSha !== baseline.commitSha || head.branchFingerprint !== baseline.branchFingerprint) {
+    return recusa('baseline-diverged', 'baseline-head-diverged')
+  }
+  if ((await repository.status(root)).length > 0) {
+    return recusa('uncontrolled-repository-changes', 'isolated-release-requires-clean-checkout')
+  }
+  const autoridade = rastroDeAutoridade()
+  const pedidoDaRelease = { caminho: 'operacional', identidade: identityFingerprint, publicacao }
+  const decisao = autoridade.anotar(await decidirPublicacao(pedidoDaRelease, { casa, at, momento: 'despacho' }))
+  const preparoNoDespacho = autoridade.anotar(await decidirPreparo(pedidoDaRelease, { casa, at, momento: 'despacho' }))
+  const preparo = preparoNoDespacho.permitido
+    ? autoridade.anotar(await decidirPreparo(pedidoDaRelease, { casa, at, momento: 'antes-do-efeito' }))
+    : preparoNoDespacho
+  if (!preparo.permitido) {
+    return {
+      ...resultadoAguardandoAutoridade({ identityFingerprint, decisao: preparo, authority: autoridade.bloco('preparado') }),
+      isolated: true
+    }
+  }
+  autoridade.anotar(await decidirPreparo(pedidoDaRelease, { casa, at, momento: 'recibo' }))
+  return {
+    result: RESULTADO_PREPARADO,
+    classe: 'B1',
+    stage: 'prepared',
+    nextClass: 'C',
+    isolated: true,
+    identityFingerprint,
+    version: null,
+    releaseFingerprint: null,
+    evidenceFingerprint: artefato.contentFingerprint,
+    gatesFingerprint: null,
+    isolatedArtifact: {
+      branch: artefato.branch,
+      commitSha: artefato.commitSha,
+      contentFingerprint: artefato.contentFingerprint
+    },
+    publication: 'not-requested',
+    publicationDecision: decisao.permitido ? 'ramo-isolado-exige-integracao-do-dono' : decisao.motivo,
+    authority: autoridade.bloco('preparado'),
+    workingTree: 'untouched',
+    installedReadback: false,
+    loadedReadback: false,
+    rawResponsesStored: false
+  }
+}
+
 function transacaoOperacionalInicial(identityFingerprint, repositoryFingerprint, previous) {
   return {
     stage: 'precommit-retry',
@@ -1818,6 +2182,7 @@ export async function prepararReleaseAutonomaOperacional({
   confirmOperationalReadback = confirmarCandidataOperacionalInstalada,
   confirmOperationalLoadedReadback = confirmarCandidataOperacionalCarregada,
   readLoaded = confirmarRuntimeCarregado,
+  verificarIsolado = verificarArtefatoIsolado,
   publicacao,
   at
 } = {}) {
@@ -1830,6 +2195,15 @@ export async function prepararReleaseAutonomaOperacional({
     !['materialized-pending-release', 'installed-verified', 'loaded-verified'].includes(candidate.status) ||
     !candidate.artifactRef) {
     return { result: 'not-awaiting-release', candidateFingerprint: candidate?.fingerprint ?? null }
+  }
+  // EN3.5: o artefato do ramo isolado (registro de entidades, EN3.3) não está na árvore de trabalho.
+  const entidade = candidate.artifactRef.kind === 'portable-entry' && candidate.status === 'materialized-pending-release'
+    ? await entidadeDaCandidata(casa, candidate)
+    : null
+  if (entidade?.artifact?.kind === 'isolated-branch') {
+    return prepararReleaseIsoladaOperacional({
+      casa, root, candidate, artefato: entidade.artifact, baseline, repository, publicacao, verificarIsolado, at
+    })
   }
   const artifactPath = await verificarArtefatoOperacional(root, candidate)
   const releaseArtifacts = derivarArtefatosReleaseOperacional(candidate.artifactRef)
@@ -1844,7 +2218,11 @@ export async function prepararReleaseAutonomaOperacional({
   const paths = caminhosDaReleaseOperacional(root, releaseArtifacts)
   const identityFingerprint = fingerprintMelhoriaOperacional(candidate, baseline)
   // V5: o mesmo contrato do caminho da personalidade; sem classe C autorizada, termina em B1.
-  const decisao = decidirPublicacao({ caminho: 'operacional', identidade: identityFingerprint, publicacao })
+  // EN2.1: as duas classes passam pelo avaliador já no despacho; o recibo leva os IDs das consultas.
+  const autoridade = rastroDeAutoridade()
+  const pedidoDaRelease = { caminho: 'operacional', identidade: identityFingerprint, publicacao }
+  const decisao = autoridade.anotar(await decidirPublicacao(pedidoDaRelease, { casa, at, momento: 'despacho' }))
+  const preparoNoDespacho = autoridade.anotar(await decidirPreparo(pedidoDaRelease, { casa, at, momento: 'despacho' }))
   const repositoryFingerprint = fingerprintDaRaiz(root)
   const release = await adquirirLock(root)
   if (!release) return { result: 'release-in-progress' }
@@ -1927,6 +2305,17 @@ export async function prepararReleaseAutonomaOperacional({
     }
 
     if (!transaction || transaction.stage === 'precommit-retry') {
+      // EN2.1 (106.1 B1): sem autoridade no despacho e de novo agora, nada é escrito na árvore.
+      const preparo = preparoNoDespacho.permitido
+        ? autoridade.anotar(await decidirPreparo(pedidoDaRelease, { casa, at, momento: 'antes-do-efeito' }))
+        : preparoNoDespacho
+      if (!preparo.permitido) {
+        return resultadoAguardandoAutoridade({
+          identityFingerprint,
+          decisao: preparo,
+          authority: autoridade.bloco('preparado')
+        })
+      }
       before = await snapshot(Object.values(paths.absolute))
       try {
         const prepared = await prepararArquivosOperacionais({ root, candidate, paths, at })
@@ -1943,7 +2332,18 @@ export async function prepararReleaseAutonomaOperacional({
         if (!decisao.permitido) {
           await restaurar(before)
           before = null
-          return resultadoPreparado({ identityFingerprint, prepared, gates, decisao })
+          // Recibo do B1: a árvore já voltou; o recibo só registra a consulta.
+          autoridade.anotar(await decidirPreparo(pedidoDaRelease, { casa, at, momento: 'recibo' }))
+          return resultadoPreparado({ identityFingerprint, prepared, gates, decisao, authority: autoridade.bloco('preparado') })
+        }
+        // C começa no commit do ramo publicado: revogada até aqui, volta a preparado.
+        const antesDoCommit = autoridade.anotar(await decidirPublicacao(pedidoDaRelease, { casa, at, momento: 'antes-do-efeito' }))
+        if (!antesDoCommit.permitido) {
+          await restaurar(before)
+          before = null
+          return resultadoPreparado({
+            identityFingerprint, prepared, gates, decisao: antesDoCommit, authority: autoridade.bloco('preparado')
+          })
         }
         const commit = await repository.commit(root, {
           paths: changedPaths,
@@ -1961,6 +2361,8 @@ export async function prepararReleaseAutonomaOperacional({
           }
         }, 'committed')
         committed = true
+        // Recibo do commit (C, local): revogada com o commit em curso, fica incerta no ramo local.
+        const reciboDoCommit = autoridade.anotar(await decidirPublicacao(pedidoDaRelease, { casa, at, momento: 'recibo' }))
         transaction = {
           stage: committedCore.stage,
           runFingerprint: identityFingerprint,
@@ -1979,10 +2381,17 @@ export async function prepararReleaseAutonomaOperacional({
             push: transaction?.attempts?.push ?? 0,
             install: transaction?.attempts?.install ?? 0
           },
+          authority: autoridade.bloco(reciboDoCommit.permitido ? 'aplicado' : 'incerta'),
           lastFailure: null,
           updatedAt: instante(at)
         }
         await save()
+        if (!reciboDoCommit.permitido) {
+          return resultadoAutoridadeIncerta(transaction, reciboDoCommit, {
+            destination: 'local-branch',
+            commitSha: (await repository.head(root))?.commitSha ?? null
+          })
+        }
       } catch (error) {
         if (!committed && before) await restaurar(before)
         transaction = registrarFalha(
@@ -2053,6 +2462,7 @@ export async function prepararReleaseAutonomaOperacional({
       caminho: 'operacional',
       publicacao,
       decisao,
+      autoridade,
       at
     })
   } catch (error) {

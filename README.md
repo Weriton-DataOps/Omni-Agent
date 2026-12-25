@@ -46,7 +46,7 @@ turno, delegações verificadas, efeito do aprendizado e resultados ou alegaçõ
 registrados; observação real só existe quando uma rodada revisada a comprova.
 
 Pendências agora sobrevivem à sessão em uma fila durável. Em `SessionStart` e `Stop`, o reconciliador
-leve executa três etapas sob seu próprio lock, enquanto a manutenção executa quatro etapas sob um
+leve executa três etapas sob seu próprio lock, enquanto a manutenção executa seis etapas sob um
 single-flight separado e não repete a reconciliação. Os dois perfis permanecem silenciosos e registram
 telemetria independente, de modo que uma rodada saudável não esconda a falha do outro. Trabalho com o mesmo fingerprint
 do novo pedido pode ser reivindicado, mas só é encerrado depois de nova execução e readback. Registros antigos
@@ -55,8 +55,10 @@ ganham sucesso retroativo. Delegações órfãs expiram como `cancelled`, e rela
 independente terminam em `archived`. O gate separa essas classes da dívida realmente acionável.
 
 Cada rodada dos reparadores guarda apenas perfil, etapa, estado e fingerprint em
-`%APPDATA%\omni\audits\self-repair-runs.json`. O schema v2 migra o formato anterior e põe stores
-inválidos ou de versão futura em quarentena. Uma falha de etapa fica observável sem persistir erro,
+`%APPDATA%\omni\audits\self-repair-runs.json` (schema v2, também lido pela raiz anterior: recebe a
+reconciliação) e `self-repair-runs-v3.json` (a manutenção com as seis etapas). O v2 migra o formato
+anterior; store inválido vai para quarentena; store de versão futura é lido com aviso e nunca é
+regravado. Uma falha de etapa fica observável sem persistir erro,
 conversa, ferramenta ou caminho bruto, e nunca vira checklist operacional para o proprietário.
 
 ## Separação de dados

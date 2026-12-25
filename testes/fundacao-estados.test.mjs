@@ -43,7 +43,7 @@ const atual = (estado, geracao = 1, perfil = 'execucao-actions') => ({ perfil, e
 function registroValido(extra = {}) {
   return {
     schemaVersion: 1,
-    contract: 'omni-fundacao-transicao-v1',
+    contract: 'omni-fundacao-transicao-v2',
     entidade: { perfil: 'delegacao', id: 'delegacao-teste-1', geracao: 2 },
     de: 'relatado',
     para: 'verificado',

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "contract": "omni-fundacao-estados-v1",
-  "descricao": "EN0.5 (r34 106.1, V20, Q22, RI.1 P1-2, revisao 27). Maquina de estados unica: cada estado diz dono, quem grava, quem confere e ate quando vale; transicoes permitidas em tabela; terminal monotonico por ID e geracao; reabertura so explicita, autorizada e com geracao nova; evento tardio e comentario viram anotacao. Mudanca: versao nova do contrato com teste.",
+  "contract": "omni-fundacao-estados-v2",
+  "descricao": "EN0.5 (r34 106.1, V20, Q22, RI.1 P1-2, revisao 27). Maquina de estados unica: cada estado diz dono, quem grava, quem confere e ate quando vale; transicoes permitidas em tabela; terminal monotonico por ID e geracao; reabertura so explicita, autorizada e com geracao nova; evento tardio e comentario viram anotacao. v2 (r35 X11, EN3.1): cancelar o que esta em execucao e pedido ate o termino confirmado pelo host, e depois incerto ate a leitura de volta do efeito; cancelada so sem efeito. Mudanca: versao nova do contrato com teste.",
   "validades": [
     "ate-proxima-transicao",
     "ate-mudar-a-base",
@@ -9,6 +9,7 @@
     "ate-verificacao",
     "ate-nova-prova",
     "ate-readback",
+    "ate-terminacao-do-host",
     "ate-decisao-do-dono",
     "terminal-na-geracao"
   ],
@@ -73,6 +74,20 @@
       "dono": "05 (55)",
       "gravadoPor": "Omni, quando a fonte some ou o efeito externo fica sem recibo",
       "conferidoPor": "leitura de volta no destino antes de repetir",
+      "validade": "ate-readback",
+      "terminal": false
+    },
+    "cancelamento-pedido": {
+      "dono": "07 (76, X11)",
+      "gravadoPor": "quem pede o cancelamento, com motivo; o store marca e o executor real segue de pé",
+      "conferidoPor": "evento de término do host correlacionado ao executor",
+      "validade": "ate-terminacao-do-host",
+      "terminal": false
+    },
+    "cancelamento-incerto": {
+      "dono": "07 (76, X11)",
+      "gravadoPor": "Omni, pelo evento de término do host correlacionado ao executor",
+      "conferidoPor": "leitura de volta do efeito externo e dos processos filhos",
       "validade": "ate-readback",
       "terminal": false
     },
@@ -145,6 +160,7 @@
     "retomada",
     "encerramento",
     "cancelamento",
+    "terminacao-confirmada",
     "revogacao",
     "fonte-indisponivel",
     "readback",
@@ -167,6 +183,7 @@
     "reenvio-tela",
     "portao",
     "omni",
+    "host",
     "executor",
     "ponte",
     "comentario-de-agente",
@@ -222,6 +239,9 @@
       "omni",
       "ponte"
     ],
+    "terminacao-confirmada": [
+      "host"
+    ],
     "desfazer": [
       "omni",
       "dono-tela",
@@ -252,6 +272,9 @@
       "evidencia": true
     },
     "desfazer": {
+      "evidencia": true
+    },
+    "terminacao-confirmada": {
       "evidencia": true
     },
     "bloqueio": {
@@ -353,7 +376,7 @@
     },
     {
       "de": "em-execucao",
-      "para": "cancelada",
+      "para": "cancelamento-pedido",
       "gatilho": "cancelamento"
     },
     {
@@ -442,6 +465,21 @@
       "gatilho": "readback-sem-efeito"
     },
     {
+      "de": "cancelamento-pedido",
+      "para": "cancelamento-incerto",
+      "gatilho": "terminacao-confirmada"
+    },
+    {
+      "de": "cancelamento-incerto",
+      "para": "cancelada",
+      "gatilho": "readback-sem-efeito"
+    },
+    {
+      "de": "cancelamento-incerto",
+      "para": "aguardando",
+      "gatilho": "bloqueio"
+    },
+    {
       "de": "verificado",
       "para": "concluida",
       "gatilho": "encerramento"
@@ -488,6 +526,12 @@
     "para": "na-fila",
     "geracao": "corrente+1"
   },
+  "cancelamentoEmDoisTempos": {
+    "pedido": "cancelamento-pedido",
+    "confirmacao": "terminacao-confirmada",
+    "incerto": "cancelamento-incerto",
+    "motivoDaAnotacao": "cancelamento-pedido-aguarda-o-host"
+  },
   "perfis": {
     "missao": [
       "na-fila",
@@ -495,6 +539,8 @@
       "aguardando",
       "pausada",
       "incerta",
+      "cancelamento-pedido",
+      "cancelamento-incerto",
       "verificado",
       "concluida",
       "cancelada"
@@ -507,6 +553,8 @@
       "nao-verificado",
       "verificado",
       "incerta",
+      "cancelamento-pedido",
+      "cancelamento-incerto",
       "concluida",
       "cancelada",
       "falhou"
@@ -519,6 +567,8 @@
       "nao-verificado",
       "verificado",
       "incerta",
+      "cancelamento-pedido",
+      "cancelamento-incerto",
       "concluida",
       "cancelada",
       "falhou"
@@ -531,6 +581,8 @@
       "nao-verificado",
       "verificado",
       "incerta",
+      "cancelamento-pedido",
+      "cancelamento-incerto",
       "concluida",
       "cancelada",
       "falhou"
@@ -540,6 +592,8 @@
       "na-fila",
       "em-execucao",
       "aguardando",
+      "cancelamento-pedido",
+      "cancelamento-incerto",
       "aplicado",
       "ativacao-incerta",
       "degradado",
@@ -587,6 +641,21 @@
     },
     "retorno-delegado-por-geracao": {
       "en": "EN3.1",
+      "modulo": "runtime/retorno-delegado.mjs",
+      "exportacao": "decidirRetornoDelegado"
+    },
+    "delegacao-por-evidencia": {
+      "en": "EN3.2",
+      "modulo": "runtime/leitura-delegacoes.mjs",
+      "exportacao": "projetarDelegacao"
+    },
+    "cancelamento-em-dois-tempos": {
+      "en": "EN3.1",
+      "modulo": "runtime/retorno-delegado.mjs",
+      "exportacao": "decidirCancelamentoDelegado"
+    },
+    "cancelamento-pelo-host": {
+      "en": "EN5.6",
       "modulo": null,
       "exportacao": null
     },

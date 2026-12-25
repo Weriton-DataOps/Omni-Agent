@@ -33,6 +33,7 @@ import {
   atualizarDelegacao,
   lerCicloOperacional,
   marcarMelhoriaOperacional,
+  pedirCancelamentoDelegacao,
   prepararDelegacao,
   proporMelhoriaOperacional,
   reconciliarDelegacoesOperacionais
@@ -103,12 +104,29 @@ function inicializarGit(repo) {
   }
 }
 
-function commitGit(repo, message) {
-  for (const args of [['add', '.'], ['commit', '-m', message]]) {
-    const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true })
-    assert.equal(result.status, 0, result.stderr || result.stdout)
-  }
+// EN3.5: o artefato aprendido mora no ramo isolado; a release do dono o integra (avanço rápido).
+function integrarRamoIsolado(repo) {
+  const result = spawnSync('git', ['merge', '--ff-only', 'refs/heads/omni/evolucao'], {
+    cwd: repo,
+    encoding: 'utf8',
+    windowsHide: true
+  })
+  assert.equal(result.status, 0, result.stderr || result.stdout)
 }
+
+function statusGit(repo) {
+  const result = spawnSync('git', ['status', '--porcelain', '--untracked-files=all'], {
+    cwd: repo,
+    encoding: 'utf8',
+    windowsHide: true
+  })
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  return result.stdout.trim()
+}
+
+// O caminho legado (artefato na árvore de trabalho) segue no código para os jobs de raízes antigas
+// e para a CLI; os testes da recuperação legada o pedem de forma explícita.
+const materializarNaArvoreDeTrabalho = (casa, candidateId) => materializarMelhoriaConfigurada(casa, candidateId)
 
 function tool(sessionId, id, name, filePath) {
   return {
@@ -351,9 +369,11 @@ test('pipeline serializa duas regras prontas ate a primeira release ficar instal
       'ready'
     )
 
+    // EN3.5: a manutenção materializou no ramo isolado; o checkout segue limpo até o dono integrar.
+    assert.equal(statusGit(repo), '')
     const released = await processarReleasePendenteMelhoria(casa, {
       releaseOperational: async () => {
-        commitGit(repo, 'release first learned rule')
+        integrarRamoIsolado(repo)
         await marcarMelhoriaCarregada(casa, ready[0].id, {
           root: repo,
           version: '1.0.1',
@@ -426,7 +446,7 @@ test('job legado sem baseline recupera somente o artefato auditado e conclui rel
   }
 })
 
-test('job legado sem prova de prebaseline fica classificado sem retry cego', async () => {
+test('job legado sem prova de prebaseline vai a terminal com motivo, sem retry cego, e libera a fila', async () => {
   const casa = await mkdtemp(join(tmpdir(), 'omni-unrecoverable-baseline-home-'))
   const repo = await mkdtemp(join(tmpdir(), 'omni-unrecoverable-baseline-repo-'))
   try {
@@ -460,16 +480,32 @@ test('job legado sem prova de prebaseline fica classificado sem retry cego', asy
     }
     const first = await processarReleasePendenteMelhoria(casa, inputProcess)
     const second = await processarReleasePendenteMelhoria(casa, inputProcess)
-    // FIXADOR-DE-DEFEITO F03: inverter em EN3.8 (AC18, AC19, AC21; E2, V4) — hoje afirma legacy-unrecoverable com 0 tentativas e sem terminal;
-    // a correção leva o item a terminal com motivo e libera a fila, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
-    assert.equal(first.result, 'legacy-unrecoverable')
+    // EN3.8 (V4, E2): sem prova do baseline o item não anda com a mesma entrada; vai a terminal com
+    // motivo na primeira volta e a varredura seguinte não o tenta de novo.
+    assert.equal(first.result, 'unrecoverable')
+    assert.equal(first.terminalReason, 'legacy-baseline-unprovable')
     assert.equal(first.baselineRecoveryResult, 'legacy-baseline-unprovable')
-    assert.equal(second.result, 'legacy-unrecoverable')
+    assert.equal(first.baselineRecoveryObservation.changedPathCount, 2)
+    assert.equal(second.result, 'idle')
     assert.equal(releaseCalls, 0)
     const job = (await lerAutomacaoMelhorias(casa)).jobs[0]
+    assert.equal(job.state, 'unrecoverable')
+    assert.equal(job.terminalReason, 'legacy-baseline-unprovable')
     assert.equal(job.releaseAttempts, 0)
     assert.equal(job.releaseRetryAt, null)
     assert.match(job.reasonFingerprint, /^[a-f0-9]{64}$/)
+
+    // A fila serial foi liberada: outra candidata pronta chega ao portão do repositório limpo (que
+    // recusa por causa da mudança alheia, como deve), e não para em pipeline-busy atrás do terminal.
+    const outra = {
+      category: 'legacy-unrecoverable',
+      destination: 'operational-rule',
+      statement: 'Segunda regra que precisa da fila serial livre depois do terminal.'
+    }
+    await proporMelhoriaOperacional(casa, outra)
+    const pronta = await proporMelhoriaOperacional(casa, outra)
+    const liberada = await materializarMelhoriaComBaselineConfigurada(casa, pronta.candidate.id)
+    assert.equal(liberada.result, 'repository-not-clean')
   } finally {
     await rm(casa, { recursive: true, force: true })
     await rm(repo, { recursive: true, force: true })
@@ -496,7 +532,10 @@ test('baseline divergente recaptura o novo HEAD quando resta somente o artefato 
     }
     await proporMelhoriaOperacional(casa, input)
     const ready = await proporMelhoriaOperacional(casa, input)
-    await materializarMelhoriaComBaselineConfigurada(casa, ready.candidate.id)
+    // Recuperação legada: o artefato na árvore de trabalho. O par isolado está em evolucao-isolada.test.mjs.
+    await materializarMelhoriaComBaselineConfigurada(casa, ready.candidate.id, {
+      materialize: materializarNaArvoreDeTrabalho
+    })
     const oldBaseline = (await lerAutomacaoMelhorias(casa)).jobs[0].baselineCommitSha
 
     await writeFile(join(repo, 'history.txt'), 'commit concorrente controlado\n', 'utf8')
@@ -975,5 +1014,35 @@ test('job que so espera despacho nao segura a delegacao alem do lease de orfa', 
     assert.equal(ciclo.delegations.find((item) => item.id === preparada.delegation.id).state, 'cancelled')
   } finally {
     await rm(casa, { recursive: true, force: true })
+  }
+})
+
+// X11 até a EN5.6 (revisão do #43): um executor de pé com o cancelamento pedido e sem término do host
+// ainda ocupa a vaga de execução. A melhoria pronta espera: não captura baseline nem abre delegação.
+test('X11 até a EN5.6: com cancelamento sem leitura de volta, a melhoria pronta não despacha por cima nem captura baseline', async () => {
+  const { casa, repo } = await fixture()
+  try {
+    await sincronizarAutomacaoMelhorias(casa, { at: '2026-08-29T10:02:00.000Z' })
+    assert.equal((await lerAutomacaoMelhorias(casa)).jobs[0].state, 'queued')
+    const antigo = await prepararDelegacao(casa, {
+      target: 'executor-validacao-falha',
+      prompt: 'Valide o padrao de falha.',
+      sessionId: 'sessao-do-executor-antigo'
+    }, { at: '2026-08-29T10:02:10.000Z' })
+    await atualizarDelegacao(casa, antigo.delegation.id, 'visible', { evidence: 'visivel-executor-antigo' }, { at: '2026-08-29T10:02:11.000Z' })
+    await atualizarDelegacao(casa, antigo.delegation.id, 'running', { evidence: 'inicio-executor-antigo' }, { at: '2026-08-29T10:02:12.000Z' })
+    const pedido = await pedirCancelamentoDelegacao(casa, antigo.delegation.id, { reason: 'job substituido' }, { at: '2026-08-29T10:02:13.000Z' })
+    assert.equal(pedido.result, 'cancellation-requested')
+
+    const segurada = await prepararDespachoAutomaticoMelhoria(casa, { sessionId: 'sessao-da-melhoria' }, { at: '2026-08-29T10:03:00.000Z' })
+    assert.deepEqual({ result: segurada.result, reason: segurada.reason, blockingDelegations: segurada.blockingDelegations },
+      { result: 'pipeline-busy', reason: 'cancellation-without-readback', blockingDelegations: [antigo.delegation.id] })
+    const job = (await lerAutomacaoMelhorias(casa)).jobs[0]
+    assert.equal(job.state, 'queued')
+    assert.equal(job.baselineCommitSha ?? null, null, 'o baseline não foi capturado por cima do executor de pé')
+    assert.deepEqual((await lerCicloOperacional(casa)).delegations.map((item) => item.id), [antigo.delegation.id])
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+    await rm(repo, { recursive: true, force: true })
   }
 })

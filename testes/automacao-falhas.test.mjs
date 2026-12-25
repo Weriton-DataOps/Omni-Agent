@@ -17,6 +17,7 @@ import {
   sincronizarAutomacaoFalhas
 } from '../runtime/automacao-falhas.mjs'
 import {
+  adaptarFimSubagenteClaude,
   adaptarInicioSubagenteClaude,
   contextoAutomacaoFalhasClaude,
   contextoProximaAutomacaoClaude,
@@ -35,6 +36,8 @@ import {
 } from '../runtime/falhas.mjs'
 
 let startSequence = 0
+// Sessão do despacho de cada job: a verificação do executor fica no livro da sessão dele (EN3.1).
+const sessaoDoJob = new Map()
 
 test('v4 migra com backup sem perder tentativas e consulta nao migra em disco', async () => {
   const casa = await home()
@@ -126,7 +129,8 @@ async function iniciarTrabalhoReal(casa, id, { at } = {}) {
   const started = adapter.automation
   assert.equal(started.result, 'started')
   if (id) assert.equal(started.job.patternId, id)
-  return { ...started, prompt: dispatch.prompt, delegation: dispatch.delegation }
+  sessaoDoJob.set(started.job.id, sessionId)
+  return { ...started, prompt: dispatch.prompt, delegation: dispatch.delegation, sessionId, agentId, transcriptPath }
 }
 
 async function testarCorrecaoFalha(casa, id, input, options = {}) {
@@ -139,7 +143,7 @@ async function testarCorrecaoFalha(casa, id, input, options = {}) {
   const bindingMarker = vinculoVerificacaoFalha(pattern, job?.id)
   const execution = input.evidenceId ?? input.auditActionId
   const actionRecordedAt = input.actionRecordedAt ?? '2099-01-01T00:00:00.000Z'
-  const sessionId = `failure-automation-${execution}`
+  const sessionId = sessaoDoJob.get(job?.id) ?? `failure-automation-${execution}`
   const toolUseId = `tool-${execution}`
   await abrirTurnoAuditoria(casa, {
     session_id: sessionId,
@@ -300,8 +304,10 @@ test('lease expirado e falha tecnica recolocam o mesmo trabalho na fila', async 
     const expiredDelegation = (await lerCicloOperacional(casa)).delegations.find(
       (item) => item.id === started.delegation.id
     )
-    assert.equal(expiredDelegation.state, 'failed')
-    assert.equal(expiredDelegation.finalOutcome, 'failed')
+    // X9 (EN3.1): o executor sumiu sem relato; a delegação fica aguardando a leitura de volta,
+    // nunca "falhou" só por falta de evidência.
+    assert.equal(expiredDelegation.state, 'blocked')
+    assert.equal(expiredDelegation.finalOutcome, null)
 
     const restarted = await iniciarTrabalhoReal(casa, null, { at: '2026-08-27T02:02:00.000Z' })
     assert.equal(restarted.job.attempts, 2)
@@ -489,16 +495,32 @@ test('eval concluido nao rouba do subagente o fechamento com evidencia', async (
     assert.equal(synchronized.jobs[0].state, 'running')
     assert.equal(synchronized.jobs[0].evidenceFingerprint, null)
 
-    // FIXADOR-DE-DEFEITO F10: inverter em EN3.1 (AC18; X1, P1-10) — hoje afirma o job concluído sem ler a delegação;
-    // a correção exige relatada, verificada e encerrada antes do job concluído, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
-    const completed = await concluirAutomacaoFalha(
-      casa,
-      started.job.id,
-      'closing-race-evidence-id'
+    // F10 invertido no EN3.1 (X1, P1-10): a conclusão do executor é degrau 1 e fica registrada; o
+    // job só conclui depois da delegação relatada, verificada pela leitura do Omni e encerrada.
+    const requested = await concluirAutomacaoFalha(casa, started.job.id, 'closing-race-evidence-id')
+    assert.equal(requested.result, 'completion-requested')
+    assert.equal(requested.delegation, 'awaiting-report')
+    assert.equal(requested.job.state, 'running')
+    assert.equal(
+      (await lerCicloOperacional(casa)).delegations.find((item) => item.id === started.delegation.id).state,
+      'running'
     )
-    assert.equal(completed.result, 'completed')
-    assert.equal(completed.job.state, 'completed')
-    assert.match(completed.job.evidenceFingerprint, /^[a-f0-9]{64}$/)
+    const stop = await adaptarFimSubagenteClaude(casa, {
+      hook_event_name: 'SubagentStop',
+      session_id: started.sessionId,
+      transcript_path: started.transcriptPath,
+      agent_id: started.agentId,
+      agent_transcript_path: join(casa, 'projeto-claude', started.sessionId, 'subagents', `agent-${started.agentId}.jsonl`),
+      last_assistant_message: 'Causa comprovada e dois testes verificados.'
+    })
+    assert.equal(stop.result, 'reported')
+    assert.equal(stop.automation.result, 'completed')
+    const closed = (await lerCicloOperacional(casa)).delegations.find((item) => item.id === started.delegation.id)
+    assert.deepEqual(closed.transitionHistory.slice(-3).map((item) => item.to), ['reported', 'verified', 'closed'])
+    assert.equal(closed.finalOutcome, 'verified')
+    const completed = (await lerAutomacaoFalhas(casa)).jobs.find((item) => item.id === started.job.id)
+    assert.equal(completed.state, 'completed')
+    assert.equal(completed.evidenceFingerprint, createHash('sha256').update('closing-race-evidence-id', 'utf8').digest('hex'))
   } finally {
     await rm(casa, { recursive: true, force: true })
   }

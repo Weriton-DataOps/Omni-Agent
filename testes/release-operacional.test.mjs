@@ -20,9 +20,11 @@ import {
   identidadePublicacaoOperacional,
   prepararReleaseAutonomaOperacional
 } from '../runtime/release-autonoma.mjs'
+import { comandoDePublicacao, concederPreparoDaRotina } from './autoridade-fixture.mjs'
 
-// Classe C (106.1): flag explícita, classe C e autorização vinculada do dono a esta candidata.
-function autorizacaoC(identidade, overrides = {}) {
+// Forma antiga (EN1.5): a autorização declarada pelo próprio chamador. Desde o EN2.1 (P0-1) é o
+// envelope do solicitante e nunca concede; fica aqui só para provar a negação.
+function autorizacaoDeclarada(identidade, overrides = {}) {
   return {
     publicar: true,
     classe: 'C',
@@ -42,8 +44,13 @@ async function identidadeDaCandidata(casa, candidateId, baseline) {
   return identidadePublicacaoOperacional(candidate, baseline)
 }
 
-async function classeC(casa, candidateId, baseline, overrides) {
-  return autorizacaoC(await identidadeDaCandidata(casa, candidateId, baseline), overrides)
+// Classe C (106.1; EN2.1): o comando do dono registrado na casa para esta candidata, citado pelo pedido.
+async function classeC(casa, candidateId, baseline, opcoes = {}) {
+  return comandoDePublicacao(casa, {
+    caminho: 'operacional',
+    identidade: await identidadeDaCandidata(casa, candidateId, baseline),
+    ...opcoes
+  })
 }
 
 const BASE_COMMIT = 'a'.repeat(40)
@@ -60,9 +67,11 @@ const METADATA = [
   'package.json'
 ]
 
-async function fixture() {
+// EN2.1: a rotina só prepara (B1) com concessão vigente no registro; a fixture concede por padrão.
+async function fixture({ concessao = true } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'omni-operational-release-'))
   const casa = await mkdtemp(join(tmpdir(), 'omni-operational-release-home-'))
+  if (concessao) await concederPreparoDaRotina(casa, { caminhos: ['operacional'] })
   for (const directory of [
     '.git', '.claude-plugin', 'contratos/atualizacao', 'contratos/operacao',
     'dist', 'hooks', 'runtime', 'scripts', 'skills'
@@ -278,13 +287,15 @@ test('classe C autorizada: melhoria operacional publica apenas artefato auditado
 })
 
 test('caminho operacional: sem classe C autorizada termina em B1, sem commit, push nem instalacao', async () => {
+  const comando = (casa, identidade) => comandoDePublicacao(casa, { caminho: 'operacional', identidade })
   const negacoes = [
-    ['sem-pedido-de-publicacao', () => undefined],
-    ['sem-flag-explicita', (id) => ({ ...autorizacaoC(id), publicar: 'sim' })],
-    ['classe-nao-e-c', (id) => autorizacaoC(id, { classe: 'B2' })],
-    ['concessao-previa-nao-cobre-c', (id) => autorizacaoC(id, { autorizacao: { tipo: 'concessao' } })],
-    ['canal-nao-e-do-dono', (id) => autorizacaoC(id, { autorizacao: { canal: 'agendador' } })],
-    ['autorizacao-de-outro-item', () => autorizacaoC('0'.repeat(64))]
+    ['sem-pedido-de-publicacao', async () => undefined],
+    ['sem-flag-explicita', async (casa, id) => ({ ...(await comando(casa, id)), publicar: 'sim' })],
+    ['classe-nao-e-c', async (casa, id) => ({ ...(await comando(casa, id)), classe: 'B2' })],
+    ['concessao-previa-nao-cobre-c', async (casa, id) => ({ ...(await comando(casa, id)), concessao: { id: 'concessao-rotina-teste', geracao: 1 } })],
+    ['autorizacao-declarada-nao-concede', async (_casa, id) => autorizacaoDeclarada(id, { autorizacao: { canal: 'agendador' } })],
+    ['sem-comando-do-dono', async () => ({ publicar: true, classe: 'C' })],
+    ['avaliador-fora-do-escopo', async (casa) => comando(casa, '0'.repeat(64))]
   ]
   for (const [motivo, montar] of negacoes) {
     const { root, casa, candidateId } = await fixture()
@@ -304,7 +315,7 @@ test('caminho operacional: sem classe C autorizada termina em B1, sem commit, pu
         repository: git.adapter,
         runGates: async () => { gateCalls += 1; return { ok: true, checks: [] } },
         installAndReadback: instalarComRaizInstalada(root, installCalls),
-        publicacao: montar(identidade),
+        publicacao: await montar(casa, identidade),
         at: '2026-08-29T10:10:00.000Z'
       })
       assert.equal(result.result, 'prepared-awaiting-owner', motivo)
@@ -481,6 +492,47 @@ test('push transitorio retoma o mesmo commit sem novo bump ou novo gate', async 
     assert.equal(git.calls.commit, 1)
     assert.equal(git.calls.push, 2)
     assert.equal(gateCalls, 1)
+  } finally {
+    await cleanup(root, casa)
+  }
+})
+
+// EN2.1 · Ponto de estrangulamento da automação de melhorias (a esteira da autocorreção permanente
+// antiga, standingSelfCorrection): sem concessão vigente no registro, a rotina não escreve na árvore.
+// Par vermelho/verde: o verde é o "caminho operacional: sem classe C autorizada termina em B1" acima.
+test('rotina operacional sem concessao vigente espera autoridade: nada escrito, nenhum gate, nenhum estado', async () => {
+  const { root, casa, candidateId } = await fixture({ concessao: false })
+  const git = repositoryFixture()
+  try {
+    const captured = await capturarBaselineReleaseOperacional({ casa, repository: git.adapter })
+    await prepararCandidata(casa, candidateId)
+    const metadataBefore = await Promise.all(METADATA.map((path) => readFile(join(root, ...path.split('/')), 'utf8')))
+    let gateCalls = 0
+    const result = await prepararReleaseAutonomaOperacional({
+      casa,
+      candidateId,
+      baseline: captured.baseline,
+      repository: git.adapter,
+      runGates: async () => { gateCalls += 1; return { ok: true, checks: [] } },
+      installAndReadback: async () => { throw new Error('nao instala sem autoridade') },
+      at: '2026-08-29T10:10:00.000Z'
+    })
+    assert.equal(result.result, 'awaiting-authority')
+    assert.equal(result.classe, 'B1')
+    assert.equal(result.authorityDecision, 'sem-concessao-registrada')
+    assert.equal(result.workingTree, 'untouched')
+    assert.deepEqual(result.authority.consultations.map((item) => [item.momento, item.resultado, item.motivo]), [
+      ['despacho', 'negar', 'sem-concessao-registrada']
+    ])
+    assert.equal(gateCalls, 0)
+    assert.equal(git.calls.commit + git.calls.push, 0)
+    assert.deepEqual(
+      await Promise.all(METADATA.map((path) => readFile(join(root, ...path.split('/')), 'utf8'))),
+      metadataBefore
+    )
+    const candidate = (await lerCicloOperacional(casa)).improvementCandidates.find((item) => item.id === candidateId)
+    assert.equal(candidate.status, 'materialized-pending-release')
+    await assert.rejects(readFile(caminhoDoEstadoReleaseAutonoma(casa)), (error) => error.code === 'ENOENT')
   } finally {
     await cleanup(root, casa)
   }

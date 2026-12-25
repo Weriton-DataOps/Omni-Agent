@@ -513,6 +513,8 @@ test('eval de falha escolhe rota operacional em vez de fabricar uma skill', asyn
     const pattern = await evaluatedPattern(casa)
     const draft = await proporMelhoriaDeFalha(casa, pattern.id)
     assert.equal(draft.result, 'draft')
+    // EN3.3 (V2): a proposta nascida de falha também usa o prefixo próprio das propostas.
+    assert.match(draft.proposal.id, /^proposal-[0-9a-f]{8}-[0-9a-f]{4}-/)
     assert.equal(draft.proposal.category, 'failure-pattern')
     assert.equal(draft.proposal.destination, 'operational-rule')
     assert.equal(draft.proposal.draft.implementation.kind, 'operational-rule')

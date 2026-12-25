@@ -641,6 +641,56 @@ export async function resolverVerificacaoDelegacaoAuditoria(casa, {
   }
 }
 
+// Retorno delegado de trabalho com prova própria (EN3.1, falhas): no livro auditado da mesma
+// sessão, o relato correlacionado do executor e uma verificação real (efeito verification com
+// readback do estado) gravada a partir do início desta delegação. A prova é a execução auditada
+// pelo hook, não o texto do executor; quem chama escolhe a verificação vinculada ao trabalho.
+export async function resolverVerificacaoTrabalhoDelegadoAuditoria(casa, {
+  sessionFingerprint,
+  reportActionId,
+  reportEvidenceId,
+  verificationActionId,
+  verificationEvidenceId,
+  notBefore
+} = {}) {
+  const store = await lerAuditoriaAutocorrecao(casa)
+  const limite = Date.parse(notBefore ?? '')
+  let relato = null
+  let verificacao = null
+  for (const turn of store.turns) {
+    if (turn.sessionFingerprint !== sessionFingerprint) continue
+    const reportAction = turn.actions.find((item) => item.id === reportActionId)
+    const reportEvidence = reportAction && turn.evidence.find((item) =>
+      item.id === reportEvidenceId && item.sourceActionId === reportAction.id && item.kind === 'delegation-report')
+    if (reportAction?.effect === 'delegation' && reportAction.state === 'reported' && reportEvidence) {
+      relato = { reportAction, reportEvidence }
+    }
+    const verificationAction = turn.actions.find((item) => item.id === verificationActionId)
+    const verificationEvidence = verificationAction && turn.evidence.find((item) =>
+      item.id === verificationEvidenceId && item.sourceActionId === verificationAction.id && item.kind === 'state-readback')
+    if (
+      verificationAction?.effect === 'verification' &&
+      verificationAction.state === 'succeeded' &&
+      verificationEvidence &&
+      Number.isFinite(limite) &&
+      Date.parse(verificationAction.recordedAt) >= limite &&
+      Date.parse(verificationEvidence.recordedAt) >= Date.parse(verificationAction.recordedAt)
+    ) {
+      verificacao = { verificationAction, verificationEvidence }
+    }
+  }
+  if (!relato || !verificacao) {
+    return {
+      result: 'unverified-delegated-work',
+      reportAction: null,
+      reportEvidence: null,
+      verificationAction: null,
+      verificationEvidence: null
+    }
+  }
+  return { result: 'verified', ...relato, ...verificacao }
+}
+
 export async function resolverImplementacaoOperacionalAuditoria(casa, {
   mutationActionId,
   mutationEvidenceId,

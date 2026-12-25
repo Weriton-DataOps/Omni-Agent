@@ -10,6 +10,12 @@
 // Falha parcial (P1-2, 106.1): sem efeito volta a "preparado"; com efeito vira "ativação incerta";
 // a volta que falha deixa "degradado". Origem indeterminada tem autoridade zero.
 //
+// Cancelamento em dois tempos (v2; r35 X11, 76): cancelar o que está em execução marca o store e não
+// para o executor real, por isso vira "cancelamento pedido". Só o evento de término do host leva
+// adiante, e leva a "cancelamento incerto": término confirmado não prova ausência de efeito externo
+// nem de processo filho. "Cancelada" só vem da leitura de volta sem efeito. Efeito achado na leitura
+// vira "aguardando". Enquanto o pedido espera o host, relato e bloqueio do executor viram anotação.
+//
 // PURO: sem I/O, sem relógio. Nenhum consumidor usa isto no G0 (EN1.3, EN3.1, EN4.2 e EN5.5 aplicam).
 
 import { compararGeracao } from './envelope.mjs'
@@ -28,8 +34,8 @@ import {
   resultado
 } from './comum.mjs'
 
-export const CONTRATO_ESTADOS = 'omni-fundacao-estados-v1'
-export const CONTRATO_TRANSICAO = 'omni-fundacao-transicao-v1'
+export const CONTRATO_ESTADOS = 'omni-fundacao-estados-v2'
+export const CONTRATO_TRANSICAO = 'omni-fundacao-transicao-v2'
 
 export const VALIDADES = congelar([
   'ate-proxima-transicao',
@@ -38,6 +44,7 @@ export const VALIDADES = congelar([
   'ate-verificacao',
   'ate-nova-prova',
   'ate-readback',
+  'ate-terminacao-do-host',
   'ate-decisao-do-dono',
   'terminal-na-geracao'
 ])
@@ -55,6 +62,8 @@ export const ESTADOS = congelar({
   'nao-verificado': estado('08 (81)', 'Omni, quando falta prova ou vence o prazo da verificação', 'Omni na reconciliação', 'ate-nova-prova'),
   verificado: estado('08 (81, degrau 3)', 'Omni, com leitura de volta comparada ao critério declarado antes', 'evidência do destino registrada por ID', 'ate-proxima-transicao'),
   incerta: estado('05 (55)', 'Omni, quando a fonte some ou o efeito externo fica sem recibo', 'leitura de volta no destino antes de repetir', 'ate-readback'),
+  'cancelamento-pedido': estado('07 (76, X11)', 'quem pede o cancelamento, com motivo; o store marca e o executor real segue de pé', 'evento de término do host correlacionado ao executor', 'ate-terminacao-do-host'),
+  'cancelamento-incerto': estado('07 (76, X11)', 'Omni, pelo evento de término do host correlacionado ao executor', 'leitura de volta do efeito externo e dos processos filhos', 'ate-readback'),
   aplicado: estado('10 (106.1, V20)', 'porta de ativação, depois do readback por raiz', 'readback por raiz (V20)', 'ate-mudar-a-base'),
   'ativacao-incerta': estado('10 (106.1, RI.1 P1-2)', 'porta de ativação, quando um passo teve efeito e outro falhou', 'readback da volta já testada', 'ate-readback'),
   degradado: estado('10 (106.1)', 'porta de ativação, quando a volta também falha', 'dono, pela fila de decisões (AO.5)', 'ate-decisao-do-dono'),
@@ -69,14 +78,16 @@ export const TERMINAIS = congelar(NOMES_ESTADOS.filter((nome) => ESTADOS[nome].t
 
 export const GATILHOS = congelar([
   'despacho', 'assumir', 'relato', 'verificacao', 'falta-de-prova', 'contradicao', 'bloqueio',
-  'resolucao', 'resposta', 'pausa', 'retomada', 'encerramento', 'cancelamento', 'revogacao',
-  'fonte-indisponivel', 'readback', 'readback-sem-efeito', 'ativacao', 'falha-sem-efeito',
-  'falha-parcial', 'volta', 'volta-falhou', 'publicacao', 'desfazer', 'reabertura', 'comentario',
-  'evento-tardio'
+  'resolucao', 'resposta', 'pausa', 'retomada', 'encerramento', 'cancelamento',
+  'terminacao-confirmada', 'revogacao', 'fonte-indisponivel', 'readback', 'readback-sem-efeito',
+  'ativacao', 'falha-sem-efeito', 'falha-parcial', 'volta', 'volta-falhou', 'publicacao', 'desfazer',
+  'reabertura', 'comentario', 'evento-tardio'
 ])
 
+// `host`: o evento do próprio host (o fim do subagente que o Claude Code dispara), lido pelo
+// adaptador do Omni. Não é o executor dizendo que parou.
 export const ORIGENS = congelar([
-  'dono-tela', 'dono-sessao', 'dono-canal-autenticado', 'reenvio-tela', 'portao', 'omni',
+  'dono-tela', 'dono-sessao', 'dono-canal-autenticado', 'reenvio-tela', 'portao', 'omni', 'host',
   'executor', 'ponte', 'comentario-de-agente', 'rotina', 'indeterminada'
 ])
 
@@ -96,6 +107,7 @@ export const ORIGENS_POR_GATILHO = congelar({
   ativacao: ['omni', 'rotina'],
   revogacao: ['dono-tela', 'dono-sessao', 'dono-canal-autenticado', 'omni'],
   cancelamento: ['dono-tela', 'dono-sessao', 'dono-canal-autenticado', 'omni', 'ponte'],
+  'terminacao-confirmada': ['host'],
   desfazer: ['omni', 'dono-tela', 'dono-sessao'],
   resposta: ['dono-tela', 'dono-sessao', 'dono-canal-autenticado', 'ponte', 'comentario-de-agente']
 })
@@ -108,6 +120,7 @@ export const EXIGENCIAS = congelar({
   'readback-sem-efeito': { evidencia: true },
   volta: { evidencia: true },
   desfazer: { evidencia: true },
+  'terminacao-confirmada': { evidencia: true },
   bloqueio: { motivo: true },
   cancelamento: { motivo: true },
   'falta-de-prova': { motivo: true },
@@ -136,7 +149,7 @@ export const TRANSICOES = congelar([
   t('em-execucao', 'pausada', 'pausa'),
   t('em-execucao', 'incerta', 'fonte-indisponivel'),
   t('em-execucao', 'incerta', 'revogacao'),
-  t('em-execucao', 'cancelada', 'cancelamento'),
+  t('em-execucao', 'cancelamento-pedido', 'cancelamento'),
   t('em-execucao', 'aplicado', 'readback'),
   t('em-execucao', 'preparado', 'falha-sem-efeito'),
   t('em-execucao', 'ativacao-incerta', 'falha-parcial'),
@@ -154,6 +167,9 @@ export const TRANSICOES = congelar([
   t('incerta', 'verificado', 'readback'),
   t('incerta', 'falhou', 'contradicao'),
   t('incerta', 'na-fila', 'readback-sem-efeito'),
+  t('cancelamento-pedido', 'cancelamento-incerto', 'terminacao-confirmada'),
+  t('cancelamento-incerto', 'cancelada', 'readback-sem-efeito'),
+  t('cancelamento-incerto', 'aguardando', 'bloqueio'),
   t('verificado', 'concluida', 'encerramento'),
   t('aplicado', 'publicado', 'publicacao'),
   t('aplicado', 'preparado', 'desfazer'),
@@ -166,12 +182,20 @@ export const TRANSICOES = congelar([
 
 export const REABERTURA = congelar({ gatilho: 'reabertura', de: 'terminal', para: 'na-fila', geracao: 'corrente+1' })
 
+// X11: o único gatilho que tira do pedido é o término confirmado pelo host; o resto vira anotação.
+export const CANCELAMENTO_EM_DOIS_TEMPOS = congelar({
+  pedido: 'cancelamento-pedido',
+  confirmacao: 'terminacao-confirmada',
+  incerto: 'cancelamento-incerto',
+  motivoDaAnotacao: 'cancelamento-pedido-aguarda-o-host'
+})
+
 export const PERFIS = congelar({
-  missao: ['na-fila', 'em-execucao', 'aguardando', 'pausada', 'incerta', 'verificado', 'concluida', 'cancelada'],
-  'execucao-actions': ['na-fila', 'em-execucao', 'aguardando', 'relatado', 'nao-verificado', 'verificado', 'incerta', 'concluida', 'cancelada', 'falhou'],
-  delegacao: ['na-fila', 'em-execucao', 'aguardando', 'relatado', 'nao-verificado', 'verificado', 'incerta', 'concluida', 'cancelada', 'falhou'],
-  job: ['na-fila', 'em-execucao', 'aguardando', 'relatado', 'nao-verificado', 'verificado', 'incerta', 'concluida', 'cancelada', 'falhou'],
-  'item-evolucao': ['preparado', 'na-fila', 'em-execucao', 'aguardando', 'aplicado', 'ativacao-incerta', 'degradado', 'publicado', 'concluida', 'cancelada', 'falhou']
+  missao: ['na-fila', 'em-execucao', 'aguardando', 'pausada', 'incerta', 'cancelamento-pedido', 'cancelamento-incerto', 'verificado', 'concluida', 'cancelada'],
+  'execucao-actions': ['na-fila', 'em-execucao', 'aguardando', 'relatado', 'nao-verificado', 'verificado', 'incerta', 'cancelamento-pedido', 'cancelamento-incerto', 'concluida', 'cancelada', 'falhou'],
+  delegacao: ['na-fila', 'em-execucao', 'aguardando', 'relatado', 'nao-verificado', 'verificado', 'incerta', 'cancelamento-pedido', 'cancelamento-incerto', 'concluida', 'cancelada', 'falhou'],
+  job: ['na-fila', 'em-execucao', 'aguardando', 'relatado', 'nao-verificado', 'verificado', 'incerta', 'cancelamento-pedido', 'cancelamento-incerto', 'concluida', 'cancelada', 'falhou'],
+  'item-evolucao': ['preparado', 'na-fila', 'em-execucao', 'aguardando', 'cancelamento-pedido', 'cancelamento-incerto', 'aplicado', 'ativacao-incerta', 'degradado', 'publicado', 'concluida', 'cancelada', 'falhou']
 })
 
 // Leitura derivada dos estados de hoje (sem renomear nada no runtime): EN3.1 e EN3.2 usam isto.
@@ -210,7 +234,11 @@ export const LEGADO = congelar({
 // todo da regra só fica verde quando o aplicador existe e se comporta como o contrato diz.
 export const APLICACAO = congelar({
   'terminal-nao-regride-actions': { en: 'EN1.3', modulo: 'runtime/actions/execucoes.mjs', exportacao: 'responderExecucao' },
-  'retorno-delegado-por-geracao': { en: 'EN3.1', modulo: null, exportacao: null },
+  'retorno-delegado-por-geracao': { en: 'EN3.1', modulo: 'runtime/retorno-delegado.mjs', exportacao: 'decidirRetornoDelegado' },
+  'delegacao-por-evidencia': { en: 'EN3.2', modulo: 'runtime/leitura-delegacoes.mjs', exportacao: 'projetarDelegacao' },
+  'cancelamento-em-dois-tempos': { en: 'EN3.1', modulo: 'runtime/retorno-delegado.mjs', exportacao: 'decidirCancelamentoDelegado' },
+  // X11 restante: parar o subagente real pela porta e ler de volta o efeito e os processos filhos.
+  'cancelamento-pelo-host': { en: 'EN5.6', modulo: null, exportacao: null },
   'ativacao-falha-parcial': { en: 'EN4.2', modulo: null, exportacao: null },
   'missao-geracao-e-lease': { en: 'EN5.5', modulo: null, exportacao: null }
 })
@@ -270,6 +298,9 @@ export function decidirTransicao(atual, evento) {
   }
   if (evento.gatilho === 'reabertura') return decisao('recusar', 'reabertura-so-de-terminal')
   if (evento.origem === 'indeterminada') return decisao('recusar', 'origem-indeterminada-sem-autoridade')
+  if (atual.estado === CANCELAMENTO_EM_DOIS_TEMPOS.pedido && evento.gatilho !== CANCELAMENTO_EM_DOIS_TEMPOS.confirmacao) {
+    return decisao('anotar', CANCELAMENTO_EM_DOIS_TEMPOS.motivoDaAnotacao)
+  }
 
   if (!NOMES_ESTADOS.includes(evento.para) || !transicaoPermitida(atual.estado, evento.para, evento.gatilho)) {
     return decisao('recusar', 'transicao-nao-permitida')
@@ -346,7 +377,7 @@ export function documentoDoContrato() {
   return {
     schemaVersion: 1,
     contract: CONTRATO_ESTADOS,
-    descricao: 'EN0.5 (r34 106.1, V20, Q22, RI.1 P1-2, revisao 27). Maquina de estados unica: cada estado diz dono, quem grava, quem confere e ate quando vale; transicoes permitidas em tabela; terminal monotonico por ID e geracao; reabertura so explicita, autorizada e com geracao nova; evento tardio e comentario viram anotacao. Mudanca: versao nova do contrato com teste.',
+    descricao: 'EN0.5 (r34 106.1, V20, Q22, RI.1 P1-2, revisao 27). Maquina de estados unica: cada estado diz dono, quem grava, quem confere e ate quando vale; transicoes permitidas em tabela; terminal monotonico por ID e geracao; reabertura so explicita, autorizada e com geracao nova; evento tardio e comentario viram anotacao. v2 (r35 X11, EN3.1): cancelar o que esta em execucao e pedido ate o termino confirmado pelo host, e depois incerto ate a leitura de volta do efeito; cancelada so sem efeito. Mudanca: versao nova do contrato com teste.',
     validades: VALIDADES,
     estados: ESTADOS,
     terminais: TERMINAIS,
@@ -357,6 +388,7 @@ export function documentoDoContrato() {
     exigencias: EXIGENCIAS,
     transicoes: TRANSICOES,
     reabertura: REABERTURA,
+    cancelamentoEmDoisTempos: CANCELAMENTO_EM_DOIS_TEMPOS,
     perfis: PERFIS,
     legado: LEGADO,
     aplicacao: APLICACAO

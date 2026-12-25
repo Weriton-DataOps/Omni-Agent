@@ -39,6 +39,7 @@ import { processoVivo, sessoesVivas } from './casa/sessoes-vivas.mjs'
 import { criarSupervisor } from './casa/supervisor.mjs'
 import { arquivoServir } from './maos-actions.mjs'
 import { casaDoNucleo } from './nucleo.mjs'
+import { consultarAvaliador } from './autoridade-efeito.mjs'
 
 const USO = 'uso: node runtime/servir.mjs --porta <0-65535>   (token opcional em OMNI_API_TOKEN)'
 
@@ -233,6 +234,8 @@ export async function rodarServir(argv, {
       : (nome, arquivo) => entregar(nome, arquivo, { pastaPedidos, env }),
     gravarPedido: criarGravadorDePedidos(pastaPedidos),
     marcar: (recibo) => comBancoDaCasa(casa, 'omni', (db) => marcarDespacho(db, recibo), env),
+    // EN2.1: o despacho do Actions consulta o avaliador (registro da casa) e grava o ID no recibo
+    consultarAutoridade: (pedido) => consultarAvaliador(casa, pedido),
     maos: MAOS,
     log: (texto) => log(`carteiro: ${texto}`)
   })

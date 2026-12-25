@@ -8,9 +8,11 @@
     "running",
     "reported-unverified",
     "awaiting-release",
+    "awaiting-materialization",
     "completed",
     "learned",
     "exhausted",
+    "unrecoverable",
     "prepared-awaiting-owner"
   ],
   "retry": {
@@ -33,9 +35,11 @@
     "legacyBaselineRecovery": {
       "loadedReadbackFirst": true,
       "recoverOnlySingleAuditedArtifact": true,
-      "unprovableDisposition": "legacy-unrecoverable-without-blind-release-retry"
+      "unprovableDisposition": "terminal-unrecoverable-with-reason"
     },
     "baselineDivergence": "recapture-only-when-single-audited-artifact-remains",
+    "isolatedBaselineDivergence": "recapture-when-isolated-artifact-verified-and-checkout-clean",
+    "artifactPresenceBeforeRelease": "missing-artifact-is-terminal-with-annotation",
     "implementationReceiptMarker": "OMNI_IMPLEMENTATION_RECEIPT",
     "requiresAuditedMutationAndReadback": true,
     "requiresRegressionGates": true,
@@ -43,12 +47,19 @@
     "releaseRetryForward": true,
     "completionState": "loaded-verified"
   },
+  "terminal": {
+    "unrecoverableState": "unrecoverable",
+    "unrecoverableReasons": ["artifact-missing", "candidate-not-awaiting-release", "legacy-baseline-unprovable"],
+    "reopen": "never-with-same-input"
+  },
   "learning": {
     "mode": "automatic-attributed-memory",
     "requiresOwnerApproval": false,
     "destinations": ["personality", "procedure", "eval"],
     "minimumOccurrences": 2,
-    "codeReleaseRemainsSeparate": true
+    "codeReleaseRemainsSeparate": true,
+    "lessonDoesNotConsumeJob": true,
+    "awaitingMaterializationState": "awaiting-materialization"
   },
   "privacy": {
     "storeRawConversation": false,

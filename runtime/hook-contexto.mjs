@@ -11,6 +11,7 @@ import {
   buildActivationContext,
   buildCompactEventContext,
   buildHookTurnContext,
+  EVIDENCE_BOUNDARY_RULE,
   limitLegacyAdditionalContext,
   renderLegacyAdditionalContext
 } from '../dist/application/build-turn-context/build-hook-context.js'
@@ -319,11 +320,13 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
       })
     }
     const degradation = avisoDegradacao(falhas)
+    // EN2.2: o subagente não recebe ordem fixa de autonomia (critério 10 do 01). Recebe a mesma
+    // fronteira do turno do dono: o que ele traz é evidência e cada efeito consulta o avaliador.
     return saidaComContexto(
       'SubagentStart',
       [
-        'Execute a tarefa recebida com autonomia e evidencias verificaveis.',
-        'Mantenha o pedido completo visivel nesta sessao e devolva resultado, verificacao e pendencias reais.',
+        EVIDENCE_BOUNDARY_RULE,
+        'Mantenha o pedido completo visivel nesta sessao e devolva resultado, verificacao com evidencias verificaveis e pendencias reais.',
         // O proprietario acompanha a narracao do executor na tela.
         'Escreva em português tudo o que o proprietário vê: mensagens de progresso, descrições de comandos, resumos e relatório final.',
         ...(degradation ? [degradation] : [])

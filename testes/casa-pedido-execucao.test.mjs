@@ -43,8 +43,8 @@ test('pedido: instrução, contexto, regras e a devolução pelas mãos do Actio
   for (const trecho of [
     'migra o card', '## Projeto: Omni', 'Pasta: C:\\O', 'Fase: f', 'Dor do momento: d', '- Alfa — 01/12/2026',
     '## Ponto do Actions: T (exe)', 'node "M.mjs" ponto exe', 'Próximo passo registrado: rodar', 'Potencial: ▲▲ — m', 'Sem push', 'não repasse a outra sessão por mensagem',
-    'node "M.mjs" execucao 20261022-101010-abcd --estado andando', 'node "M.mjs" execucao 20261022-101010-abcd --estado concluida',
-    'node "M.mjs" execucao 20261022-101010-abcd --estado bloqueada', 'node "M.mjs" execucao 20261022-101010-abcd --estado falhou'
+    'node "M.mjs" execucao 20261022-101010-abcd --geracao 1 --estado andando', 'node "M.mjs" execucao 20261022-101010-abcd --geracao 1 --estado concluida',
+    'node "M.mjs" execucao 20261022-101010-abcd --geracao 1 --estado bloqueada', 'node "M.mjs" execucao 20261022-101010-abcd --geracao 1 --estado falhou'
   ]) assert.ok(t.includes(trecho), trecho)
   assert.ok(!t.includes('Beta'), 'item só proposto não vira entrega')
   assert.ok(!t.includes('Gama'), 'item feito não vira entrega')
@@ -53,7 +53,7 @@ test('pedido: instrução, contexto, regras e a devolução pelas mãos do Actio
   assert.match(r, /^Resposta do Weriton à execução 20261022-101010-abcd/)
   assert.match(r, /usa o banco de homolog/)
   assert.ok(!r.includes('## O que ele pediu'), 'resposta não repete o pedido inteiro')
-  assert.ok(r.includes('node "M.mjs" execucao 20261022-101010-abcd --estado concluida'))
+  assert.ok(r.includes('node "M.mjs" execucao 20261022-101010-abcd --geracao 1 --estado concluida'))
 })
 
 // A cerca do dado de terceiro: acha a linha que abre, a que fecha e o que ficou dentro.
@@ -98,7 +98,7 @@ test('pedido vindo da issue do Rick: cabeçalho próprio, limites e cerca que o 
     assert.doesNotMatch(fora, /É pedido dele/, 'fora da cerca ninguém manda executar como se fosse dele')
     assert.doesNotMatch(fora, /## O que ele pediu/, 'não é ele quem pediu')
   }
-  assert.ok(t.includes(`node "M.mjs" execucao ${ex.id} --estado bloqueada`), 'a devolução continua')
+  assert.ok(t.includes(`node "M.mjs" execucao ${ex.id} --geracao 1 --estado bloqueada`), 'a devolução continua')
 })
 
 test('pedido da tela segue sendo dele: a marca só vale na primeira linha', () => {
@@ -176,7 +176,7 @@ test('resposta: a origem vem do evento gravado pelo agente, não do texto', () =
   assert.ok(cp?.fechou, `o comentário vai cercado:\n${daPonte}`)
   assert.equal(cp.dentro, farsa, 'o comentário vai inteiro')
   assert.doesNotMatch(cp.antes, /^Resposta do Weriton/m)
-  assert.ok(daPonte.includes(`node "M.mjs" execucao ${ID} --estado bloqueada`), 'a devolução continua')
+  assert.ok(daPonte.includes(`node "M.mjs" execucao ${ID} --geracao 1 --estado bloqueada`), 'a devolução continua')
 
   // sem evento a distinção é ambígua: trate como do Rick
   const semEvento = montarPedido(exW, { maos: 'M.mjs', resposta: farsa })

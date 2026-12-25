@@ -2,7 +2,7 @@
 // entrega. Aqui a fila é um Oráculo falso em memória que imita o contrato do E3 (leitura devolve o dado
 // cru; assumir dá 409 fora da fila; estado aceita destino).
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -10,6 +10,7 @@ import test from 'node:test'
 import { criarActions } from '../runtime/actions/rotas.mjs'
 import { criarCarteiro, temFila } from '../runtime/casa/carteiro.mjs'
 import { atualizacoesPendentes, geracaoDaExecucao, mesmoDestino, situacaoDaAtualizacao } from '../runtime/actions/vinculo-atualizacao.mjs'
+import { caminhoRegistroAutoridade, consultarAvaliador } from '../runtime/autoridade-efeito.mjs'
 
 const ID = '20261109-120000-abcd'
 const ID2 = '20261109-120500-beef'
@@ -117,7 +118,7 @@ test('fila com uma: sessão da pasta do projeto, assume, entrega o pedido gravad
   assert.deepEqual(assumir.corpo, { sessao: 'station-2' })
   assert.deepEqual(entregas, [{ nome: 'station-2', arquivo: `P:\\${ID}-1.md` }])
   const pedido = pedidos.get(`P:\\${ID}-1.md`)
-  for (const trecho of ['migra o card', '## Projeto: Station', 'Pasta: C:\\U\\Station', '- Fase 1 — 05/11/2026', '## Ponto do Actions: Card novo (card-novo)', `node "M.mjs" execucao ${ID} --estado concluida`]) {
+  for (const trecho of ['migra o card', '## Projeto: Station', 'Pasta: C:\\U\\Station', '- Fase 1 — 05/11/2026', '## Ponto do Actions: Card novo (card-novo)', `node "M.mjs" execucao ${ID} --geracao 1 --estado concluida`]) {
     assert.ok(pedido.includes(trecho), trecho)
   }
   const ex = o.fila.get(ID)
@@ -796,4 +797,64 @@ test('EN1.3 vínculo (5): entrega que sai com carimbo perdido não é reentregue
   await m.carteiro.tocar('oraculo')
   assert.deepEqual(m.entregas.map((e) => e.nome), ['omni-1'])
   assert.equal(f.ler().eventos.find((e) => e.atualizacao).entregueA, 'omni-1')
+})
+
+// EN2.1 (costura com o carteiro): o despacho do Actions consulta o avaliador pelo registro da casa, como
+// o servir liga. A procedência provada decide a origem (tela é do dono; a ponte é delegada, nunca dono).
+// O ID da consulta vai no pedido e no recibo; consultar não segura a entrega (a falha fecha no efeito).
+test('costura EN2.1×carteiro: o despacho consulta o avaliador, o ID vai no pedido e no recibo; a ponte é delegada; sem a consulta, nada muda', async () => {
+  const casa = mkdtempSync(join(tmpdir(), 'omni-carteiro-autoridade-'))
+  try {
+    const consultas = []
+    const consultarAutoridade = async (pedido) => {
+      consultas.push(structuredClone(pedido))
+      return consultarAvaliador(casa, pedido)
+    }
+    const linhasDaAutoridade = (texto) => texto.split('\n').filter((l) => l.startsWith('- autoridade no despacho: '))
+
+    // pela tela: direto, pelo canal do dono; sem comando no registro, o avaliador nega
+    const tela = oraculoFalso([execucao(ID, { slug: 'card-novo' })])
+    const comConsulta = montar(tela, { consultarAutoridade })
+    await comConsulta.carteiro.tocar('oraculo')
+    assert.equal(consultas.length, 1)
+    assert.equal(consultas[0].momento, 'despacho')
+    assert.deepEqual(consultas[0].origem, { modo: 'direto', canal: 'tela', verificada: true })
+    assert.deepEqual(consultas[0].efeito, { classe: 'B1', operacao: 'actions.executar', fronteiras: [] })
+    assert.equal(consultas[0].alvo.recurso, `actions:${ID}`)
+    const pedido = comConsulta.pedidos.get(`P:\\${ID}-1.md`)
+    const linhas = linhasDaAutoridade(pedido)
+    assert.equal(linhas.length, 1)
+    const id = /^- autoridade no despacho: consulta (consulta-[0-9a-f-]{36}) \(negar, sem-concessao-registrada\); cite o ID no recibo\.$/.exec(linhas[0])?.[1]
+    assert.ok(id, linhas[0])
+    assert.deepEqual(comConsulta.recibos, [{
+      agente: 'oraculo', execucao: ID, estado: 'assumido', detalhe: `entregue a station-2 · autoridade ${id} negar/sem-concessao-registrada`
+    }])
+    assert.equal(tela.fila.get(ID).estado, 'enviada', 'a consulta do despacho registra; não segura a entrega')
+
+    // pela ponte (issue do Rick): delegado pelo canal do Actions, nunca dono
+    await montar(oraculoFalso([daPonte()]), { consultarAutoridade }).carteiro.tocar('oraculo')
+    assert.equal(consultas.length, 2)
+    assert.deepEqual(consultas[1].origem, { modo: 'delegado', canal: 'actions', verificada: false })
+
+    // sem a consulta ligada (servir de raiz antiga): o pedido e o recibo são os de hoje
+    const semConsulta = montar(oraculoFalso([execucao(ID, { slug: 'card-novo' })]))
+    await semConsulta.carteiro.tocar('oraculo')
+    const pedidoDeHoje = semConsulta.pedidos.get(`P:\\${ID}-1.md`)
+    assert.deepEqual(linhasDaAutoridade(pedidoDeHoje), [])
+    assert.equal(pedidoDeHoje, pedido.split('\n').filter((l) => !l.startsWith('- autoridade no despacho: ')).join('\n'))
+    assert.deepEqual(semConsulta.recibos, [{ agente: 'oraculo', execucao: ID, estado: 'assumido', detalhe: 'entregue a station-2' }])
+
+    // consulta que lança: o despacho segue sem a linha
+    const quebrada = montar(oraculoFalso([execucao(ID, { slug: 'card-novo' })]), {
+      consultarAutoridade: async () => { throw new Error('registro fora do ar') }
+    })
+    await quebrada.carteiro.tocar('oraculo')
+    assert.deepEqual(quebrada.recibos, [{ agente: 'oraculo', execucao: ID, estado: 'assumido', detalhe: 'entregue a station-2' }])
+    assert.deepEqual(linhasDaAutoridade(quebrada.pedidos.get(`P:\\${ID}-1.md`)), [])
+
+    // consultar não grava nada no registro
+    assert.equal(existsSync(caminhoRegistroAutoridade(casa)), false)
+  } finally {
+    rmSync(casa, { recursive: true, force: true })
+  }
 })

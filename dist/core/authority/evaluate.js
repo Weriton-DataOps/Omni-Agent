@@ -56,6 +56,11 @@ function reasonFor(ceiling, action, actions, maximumRisk, now) {
     if (action.scope === 'request-resource' && !['read-only', 'reversible-change'].includes(action.effectClass)) {
         return 'risk-policy';
     }
+    // P0-1 (EN2.1): o teto chega no envelope do próprio solicitante; é evidência, nunca concessão. Este
+    // juiz não lê o registro de concessões da casa, então mutação de recurso pedido é negada aqui; o
+    // teto só restringe a leitura, que continua.
+    if (action.scope === 'request-resource' && action.effectClass !== 'read-only')
+        return 'outside-delegated-authority';
     if (!grantCovers(ceiling, action))
         return 'outside-delegated-authority';
     return 'within-delegated-authority';

@@ -3,8 +3,9 @@
 // entrega por um `claude -p` de vida curta. Tudo pelo `chamar`, com o token de visita. Cada execução
 // termina num recibo (assumido, recusado ou falhou) que vira a linha do despacho no omni.db.
 import { aceitaPapel, rotaDeclarada } from './chamar-agente.mjs'
-import { donoDaExecucao, escolherDestino, montarPedido } from './pedido-execucao.mjs'
+import { donoDaExecucao, escolherDestino, montarPedido, origemDaExecucao } from './pedido-execucao.mjs'
 import { atualizacoesPendentes, geracaoDaExecucao, identidadeDoDestino } from '../actions/vinculo-atualizacao.mjs'
+import { maquinaAtual, origemDaExecucaoActions, resumoDaConsulta } from '../autoridade-efeito.mjs'
 
 const AMOSTRA_ASSUMIR = '/v1/actions/execucoes/20261109-120000-abcd/assumir'
 const VISITA = { papel: 'visita' }
@@ -59,8 +60,25 @@ function atualizacaoPendente(ex) {
 export function criarCarteiro({
   chamar, agentes, sessoes, entregar, gravarPedido, marcar, maos,
   pastaActions = '', log = () => {}, intervaloMs = 60_000, intervaloSessoesMs = 5_000,
-  agora = Date.now, assentarMs = 15_000
+  agora = Date.now, assentarMs = 15_000, consultarAutoridade = null
 }) {
+  // EN2.1: consulta ao avaliador no despacho do Actions, gravada no pedido e no recibo, sem bloquear
+  // (a falha fecha no efeito). A origem sai da procedência provada; comentário de agente nunca é dono.
+  async function consultaNoDespacho(ex) {
+    if (typeof consultarAutoridade !== 'function') return null
+    try {
+      return resumoDaConsulta(await consultarAutoridade({
+        momento: 'despacho',
+        efeito: { classe: 'B1', operacao: 'actions.executar', fronteiras: [] },
+        alvo: { recurso: `actions:${String(ex.id).replace(/\s+/g, '-')}`, ambiente: 'casa', maquina: maquinaAtual() },
+        origem: origemDaExecucaoActions(origemDaExecucao(ex).de),
+        // a geração real da execução (revisão do #43): a reaberta é outro despacho, com outra consulta
+        geracao: { tipo: 'despacho', id: `actions-${String(ex.id).replace(/\s+/g, '-')}`, geracao: geracaoDaExecucao(ex) }
+      }))
+    } catch {
+      return null
+    }
+  }
   const corridas = new Map() // agente -> { promessa, repetir }
   const espera = new Map() // agente/execução que espera por sessão -> a espera já foi relatada?
   let parado = false
@@ -104,9 +122,10 @@ export function criarCarteiro({
     return r
   }
 
-  // Falta de sessão, antes ou depois de assumir: o agente decide se a execução volta à fila.
-  async function relatarEspera(agente, id, chave, falta) {
-    const r = await estado(agente, id, { estado: 'sem sessão', nota: falta })
+  // Falta de sessão, antes ou depois de assumir: o agente decide se a execução volta à fila. A geração é a
+  // que o carteiro leu (revisão do #43): se o dono reabriu no meio, o relato dela só anota.
+  async function relatarEspera(agente, id, chave, falta, geracao) {
+    const r = await estado(agente, id, { estado: 'sem sessão', nota: falta, ...(geracao === undefined ? {} : { geracao }) })
     if (estadoGravado(r) === NA_FILA) {
       // o agente a devolveu à fila: o recibo diz que ela está na caixa esperando, não que falhou, e é
       // gravado uma vez só (cada marca soma uma tentativa no omni.db).
@@ -176,27 +195,34 @@ export function criarCarteiro({
         : ex.projeto
           ? `o projeto ${ex.projeto} não tem pasta cadastrada; sem dono, não vai para sessão nenhuma`
           : 'a demanda não diz de qual projeto é; sem dono, não vai para sessão nenhuma'
-      return relatarEspera(agente, id, chave, falta)
+      return relatarEspera(agente, id, chave, falta, geracaoDaExecucao(ex))
     }
 
     const assumida = await chamar(agente, 'POST', `/v1/actions/execucoes/${id}/assumir`, { sessao: destino.nome }, VISITA)
     if (assumida.status === 409) return { estado: 'recusado', detalhe: erroDe(assumida) }
     if (assumida.status !== 200) return { estado: 'falhou', detalhe: `assumir: ${erroDe(assumida)}` }
 
-    const texto = montarPedido(ex, { projeto, ponto, maos, resposta, eventoResposta })
+    const autoridade = await consultaNoDespacho(ex)
+    const texto = montarPedido(ex, { projeto, ponto, maos, resposta, eventoResposta, autoridade })
     const arquivo = await gravarPedido(id, texto, ex.eventos?.length ?? 0)
     log(`${agente}/${id}: entregando a ${destino.nome} (${destino.motivo})`)
     const r = await entregarPelaIdentidade(destino, arquivo)
-    if (r.sumiu) return relatarEspera(agente, id, chave, `a sessão ${destino.nome} fechou antes de receber`)
+    if (r.sumiu) return relatarEspera(agente, id, chave, `a sessão ${destino.nome} fechou antes de receber`, geracaoDaExecucao(ex))
     if (r.ok) {
       await estado(agente, id, {
         estado: 'enviada',
+        geracao: geracaoDaExecucao(ex),
         nota: `entregue a ${r.nome} (${destino.motivo})`,
         destino: { nome: r.nome, cwd: destino.cwd, motivo: destino.motivo, ...(destino.sessionId ? { sessionId: destino.sessionId } : {}) }
       })
-      return { estado: 'assumido', detalhe: `entregue a ${r.nome}` }
+      return {
+        estado: 'assumido',
+        detalhe: autoridade
+          ? `entregue a ${r.nome} · autoridade ${autoridade.consultaId} ${autoridade.resultado}/${autoridade.motivo}`
+          : `entregue a ${r.nome}`
+      }
     }
-    await estado(agente, id, { estado: 'falhou', nota: `a entrega para ${r.nome} falhou: ${r.motivo}` })
+    await estado(agente, id, { estado: 'falhou', geracao: geracaoDaExecucao(ex), nota: `a entrega para ${r.nome} falhou: ${r.motivo}` })
     return { estado: 'falhou', detalhe: r.motivo }
   }
 

@@ -10,6 +10,13 @@ import {
   prepararDelegacaoIdempotente,
   resolverAutoridadePermanenteAutocorrecao
 } from './ciclo-operacional.mjs'
+import {
+  consultarAvaliador,
+  efeitoDaDelegacao,
+  maquinaAtual,
+  origemDaFonteDeDelegacao,
+  resumoDaConsulta
+} from './autoridade-efeito.mjs'
 
 export const CONTRATO_PORTA_DELEGACAO = 'omni-neutral-delegation-v1'
 
@@ -343,9 +350,29 @@ export async function criarSolicitacaoDelegacao(casa, value, { at } = {}) {
     authority
   }, { at })
   const delegation = prepared.delegation
+  // EN2.1: consulta no despacho, gravada no retorno, sem bloquear (falha fechada só no efeito). A
+  // fonte do envelope vira origem; a autocorreção permanente antiga e o legado são reconhecidos e
+  // nunca concedem. A porta ainda não carrega a missão: o comando do dono não casa aqui (costura).
+  const { origem, reconhecida } = origemDaFonteDeDelegacao(delegation.authorityEnvelope?.source)
+  const consultaNoDespacho = await consultarAvaliador(casa, {
+    momento: 'despacho',
+    efeito: efeitoDaDelegacao(input.effectClasses),
+    alvo: {
+      recurso: `capacidade:${input.destinationCapability.replace(/\s+/g, '-').slice(0, 280)}`,
+      ambiente: 'casa',
+      maquina: maquinaAtual()
+    },
+    origem,
+    geracao: { tipo: 'despacho', id: delegation.id, geracao: 1 }
+  }, { at, fonte: reconhecida?.situacao ?? null })
   return {
     result: prepared.result,
     dispatchRequired: delegation.state === 'prepared',
+    authority: {
+      dispatchConsultation: resumoDaConsulta(consultaNoDespacho),
+      recognizedSource: reconhecida?.situacao ?? null,
+      enforcement: 'record-at-dispatch-fail-closed-at-effect'
+    },
     delegation,
     request: {
       schemaVersion: 1,

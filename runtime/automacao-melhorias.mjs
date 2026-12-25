@@ -6,32 +6,41 @@ import { fileURLToPath } from 'node:url'
 import {
   atualizarDelegacao,
   lerCicloOperacional,
+  lerCicloOperacionalSemGravar,
   renovarLeaseDelegacaoPendente,
   verificarEFecharDelegacaoImplementacao
 } from './ciclo-operacional.mjs'
 import {
   lerRepositorioCanonico,
-  materializarMelhoriaConfigurada,
+  materializarMelhoriaIsolada,
   registrarImplementacaoOperacional,
   registrarReadbackOperacionalCarregado,
   registrarReadbackOperacionalInstalado
 } from './evolucao.mjs'
+import { lerChaveIsolamento } from './ramo-isolado.mjs'
+import { marcarArtefatoAusente, registrarLicoesDasEntidades } from './registro-entidades.mjs'
 import { verificarIntegridadeRelease } from './integridade-release.mjs'
 import { criarSolicitacaoDelegacao } from './porta-delegacao.mjs'
+import { cancelamentosSemLeituraDeVolta } from './leitura-delegacoes.mjs'
 import { aprenderMelhoria } from './aprendizado-resultados.mjs'
 import {
   capturarBaselineReleaseOperacional,
   confirmarRuntimeCarregado,
   prepararReleaseAutonomaOperacional,
-  recuperarBaselineReleaseOperacionalLegado
+  recapturarBaselineReleaseIsolada,
+  recuperarBaselineReleaseOperacionalLegado,
+  verificarArtefatoDaCandidata
 } from './release-autonoma.mjs'
 
 const CONTRACT_PATH = new URL('../contratos/operacao/automacao-melhorias.json', import.meta.url)
 // v2 é a cerca da raiz antiga (G1, EN1.9/EN1.10): o código até a 0.44.1 exige schemaVersion === 1 e
 // lança sem gravar, então deixa de ler e de escrever este estado (laço de release do R-G1-04 e
 // regravação dos learned a cada prompt). O conteúdo do v1 e do v2 é o mesmo; só a versão muda.
-const SCHEMA_VERSION = 2
-const VERSOES_LEGADAS = new Set([1])
+// v3 (EN3.8) é a mesma cerca contra a 0.44.2: ela exige v2 (ou v1) e lança "mais nova que este
+// plugin" sem gravar, então não volta a converter job em learned nem a girar o legado sem terminal.
+// Os estados novos (awaiting-materialization e unrecoverable) só existem no v3.
+const SCHEMA_VERSION = 3
+const VERSOES_LEGADAS = new Set([1, 2])
 const STATES = new Set([
   'baseline-captured',
   'queued',
@@ -39,9 +48,11 @@ const STATES = new Set([
   'running',
   'reported-unverified',
   'awaiting-release',
+  'awaiting-materialization',
   'completed',
   'learned',
   'exhausted',
+  'unrecoverable',
   'prepared-awaiting-owner'
 ])
 // Estado terminal do teto global (V30, EN1.6): não reabre com a mesma entrada.
@@ -50,7 +61,18 @@ const TERMINAL_REASON = 'attempts-exhausted'
 // Release preparada em B1 (EN1.5, 106.1) espera o dono: o laço automático não prepara de novo
 // (gates e suíte) com o mesmo gatilho; só conclui quando o carregado confirma a publicação.
 const PREPARED_STATE = 'prepared-awaiting-owner'
-const SEM_REABERTURA = new Set([TERMINAL_STATE, PREPARED_STATE])
+// V4 (EN3.8): item que não consegue andar vai a terminal com motivo e libera a fila; sem retry cego.
+const UNRECOVERABLE_STATE = 'unrecoverable'
+const MOTIVOS_IRRECUPERAVEIS = new Set([
+  'legacy-baseline-unprovable',
+  'artifact-missing',
+  'candidate-not-awaiting-release'
+])
+// V3 (EN3.8): a lição (09) já gravada não consome o job; o artefato (10) espera a materialização.
+// 'learned' fica só para o legado: o código novo nunca grava esse estado.
+const AWAITING_MATERIALIZATION_STATE = 'awaiting-materialization'
+const LEGACY_LEARNED_STATE = 'learned'
+const SEM_REABERTURA = new Set([TERMINAL_STATE, PREPARED_STATE, UNRECOVERABLE_STATE])
 const HASH = /^[a-f0-9]{64}$/
 const PORTABLE_ARTIFACT = /^(?:adaptadores|contratos|dist|hooks|runtime|scripts|skills)\/[A-Za-z0-9._/-]+$/
 const GIT_SHA = /^[a-f0-9]{40,64}$/
@@ -64,6 +86,9 @@ const SERIAL_PIPELINE_STATES = new Set([
   'reported-unverified',
   'awaiting-release'
 ])
+// Baseline recuperado: o legado (só o artefato auditado na árvore) e o isolado (EN3.5: artefato
+// verificado no ramo isolado e checkout sem mudança nenhuma).
+const BASELINE_RECUPERADO = new Set(['recovered-single-audited-artifact', 'recaptured-isolated-artifact'])
 const TERMINAL_OR_COMPLETED_DELEGATION_STATES = new Set([
   'verified',
   'closed',
@@ -107,8 +132,15 @@ async function contrato() {
     value.execution?.repositorySerialization !== 'one-candidate-until-loaded-or-superseded' ||
     value.execution?.legacyBaselineRecovery?.loadedReadbackFirst !== true ||
     value.execution?.legacyBaselineRecovery?.recoverOnlySingleAuditedArtifact !== true ||
-    value.execution?.legacyBaselineRecovery?.unprovableDisposition !== 'legacy-unrecoverable-without-blind-release-retry' ||
+    value.execution?.legacyBaselineRecovery?.unprovableDisposition !== 'terminal-unrecoverable-with-reason' ||
     value.execution?.baselineDivergence !== 'recapture-only-when-single-audited-artifact-remains' ||
+    value.execution?.isolatedBaselineDivergence !== 'recapture-when-isolated-artifact-verified-and-checkout-clean' ||
+    value.execution?.artifactPresenceBeforeRelease !== 'missing-artifact-is-terminal-with-annotation' ||
+    value.terminal?.unrecoverableState !== UNRECOVERABLE_STATE ||
+    JSON.stringify([...(value.terminal?.unrecoverableReasons ?? [])].sort()) !== JSON.stringify([...MOTIVOS_IRRECUPERAVEIS].sort()) ||
+    value.terminal?.reopen !== 'never-with-same-input' ||
+    value.learning?.lessonDoesNotConsumeJob !== true ||
+    value.learning?.awaitingMaterializationState !== AWAITING_MATERIALIZATION_STATE ||
     value.execution?.implementationReceiptMarker !== 'OMNI_IMPLEMENTATION_RECEIPT' ||
     value.execution?.requiresAuditedMutationAndReadback !== true ||
     value.execution?.requiresRegressionGates !== true ||
@@ -128,6 +160,11 @@ function vazio(at = agora()) {
   }
 }
 
+function reciboDeLicaoValido(recibo) {
+  return typeof recibo?.memoryId === 'string' && recibo.memoryId.length > 0 &&
+    HASH.test(recibo.candidateFingerprint ?? '') && dataValida(recibo.recordedAt)
+}
+
 function jobValido(job) {
   return Boolean(
     job &&
@@ -136,9 +173,12 @@ function jobValido(job) {
     HASH.test(job.candidateFingerprint ?? '') &&
     HASH.test(job.targetFingerprint ?? '') &&
     STATES.has(job.state) &&
-    (job.state !== 'learned' || (typeof job.learningReceipt?.memoryId === 'string' &&
-      HASH.test(job.learningReceipt?.candidateFingerprint ?? '') && dataValida(job.learningReceipt?.recordedAt))) &&
+    (job.state !== LEGACY_LEARNED_STATE || reciboDeLicaoValido(job.learningReceipt)) &&
+    // V3: o recibo da lição pode acompanhar qualquer estado, mas quando existe tem de ser íntegro.
+    (job.learningReceipt === undefined || job.learningReceipt === null || reciboDeLicaoValido(job.learningReceipt)) &&
     (job.state !== TERMINAL_STATE || (job.terminalReason === TERMINAL_REASON && HASH.test(job.reasonFingerprint ?? ''))) &&
+    (job.state !== UNRECOVERABLE_STATE ||
+      (MOTIVOS_IRRECUPERAVEIS.has(job.terminalReason) && HASH.test(job.reasonFingerprint ?? ''))) &&
     (job.state !== PREPARED_STATE || HASH.test(job.reasonFingerprint ?? '')) &&
     Number.isInteger(job.generation) && job.generation >= 1 &&
     Number.isInteger(job.attempts) && job.attempts >= 0 &&
@@ -362,8 +402,12 @@ export async function sincronizarAutomacaoMelhorias(casa, { at } = {}) {
         job.implementationReceiptFingerprint = candidate.artifactRef?.implementationReceipt
           ? hash(JSON.stringify(candidate.artifactRef.implementationReceipt))
           : null
-      } else if (candidate.status === 'implementation-required' && job.state === 'baseline-captured') {
+      } else if (candidate.status === 'implementation-required' &&
+        ['baseline-captured', AWAITING_MATERIALIZATION_STATE].includes(job.state)) {
+        // Job que esperava a materialização e cuja candidata passou a exigir implementação vai à
+        // fila do despacho (que captura o próprio baseline); não fica esperando o que já andou.
         job.state = 'queued'
+        job.retryAt = null
       } else if (candidate.status === 'implementation-required' && job.delegationId) {
         const delegation = delegations.get(job.delegationId)
         if (delegation?.state === 'running') job.state = 'running'
@@ -402,10 +446,33 @@ export async function sincronizarAutomacaoMelhorias(casa, { at } = {}) {
   })
 }
 
+// EN3.5: resultados da materialização isolada que deixam o job em preparado, esperando o dono:
+// vazamento no checkout (a materialização isolada se desliga), chave desligada e entidade ambígua.
+const MATERIALIZACAO_AGUARDA_DONO = new Set([
+  'isolated-tree-leaked',
+  'isolated-materialization-disabled',
+  'ambiguous-entity'
+])
+// Preparado que a chave do isolamento explica: com a chave religada pelo dono, a causa deixou de
+// valer e o job retoma a materialização. Entidade ambígua não retoma sozinha: espera o dono (V2).
+const PREPARADO_RETOMAVEL = new Set(['isolated-tree-leaked', 'isolated-materialization-disabled']
+  .map((motivo) => hash(`${PREPARED_STATE}:${motivo}`)))
+// Resultados em que a materialização andou: o artefato foi para o ramo isolado (MPR) ou a candidata
+// passou a exigir implementação (despacho). Qualquer outro resultado deixa o job esperando de novo.
+const MATERIALIZACAO_ANDOU = new Set(['materialized-pending-release', 'implementation-required'])
+
+function proximaEspera(policy, tentativas, timestamp) {
+  const delay = Math.min(
+    policy.retry.maximumSeconds,
+    policy.retry.baseSeconds * (2 ** Math.min(3, Math.max(0, tentativas - 1)))
+  )
+  return new Date(Date.parse(timestamp) + delay * 1000).toISOString()
+}
+
 export async function materializarMelhoriaComBaselineConfigurada(casa, candidateId, {
   at,
   captureBaseline = capturarBaselineReleaseOperacional,
-  materialize = materializarMelhoriaConfigurada
+  materialize = materializarMelhoriaIsolada
 } = {}) {
   const timestamp = agora(at)
   const cycle = await lerCicloOperacional(casa)
@@ -413,55 +480,67 @@ export async function materializarMelhoriaComBaselineConfigurada(casa, candidate
     item.id === candidateId && item.status === 'ready'
   )
   if (!candidate) return { result: 'not-ready', candidateId }
+  // V3 (EN3.8): a lição (09) é gravada e o artefato (10) segue para a materialização; uma não
+  // consome a outra. O recibo da lição vai junto em toda resposta daqui em diante.
   const learned = await ativarAprendizadosOperacionais(casa, { candidateId, at: timestamp })
-  if (learned.memoryIds.length) return { result: 'learned', candidateId, memoryIds: learned.memoryIds }
+  const lesson = learned.memoryIds.length ? { memoryIds: learned.memoryIds } : null
+  const responder = (resposta) => (lesson ? { ...resposta, lesson } : resposta)
+  // Árvore isolada que vazou desliga a materialização até o dono corrigir: nada é capturado.
+  if (materialize === materializarMelhoriaIsolada) {
+    const chave = await lerChaveIsolamento(casa)
+    if (chave.state !== 'enabled') {
+      return responder({ result: 'isolated-materialization-disabled', candidateId, reason: chave.reason })
+    }
+  }
   const automation = await lerAutomacaoMelhorias(casa)
+  // Terminal e preparado não reabrem com a mesma entrada (SEM_REABERTURA): nada é capturado de novo.
+  const existente = automation.jobs.find((item) => item.candidateId === candidateId && item.state !== 'completed')
+  if (existente && SEM_REABERTURA.has(existente.state) && !PREPARADO_RETOMAVEL.has(existente.reasonFingerprint)) {
+    return responder({ result: existente.state, candidateId, jobFingerprint: hash(existente.id) })
+  }
+  // Passivo (EN5.14 grava o destino dele): job legado em learned não é reaberto nem regravado aqui.
+  if (existente?.state === LEGACY_LEARNED_STATE) {
+    return responder({ result: 'legacy-learned', candidateId, jobFingerprint: hash(existente.id) })
+  }
+  if (existente?.state === AWAITING_MATERIALIZATION_STATE && existente.retryAt &&
+    Date.parse(existente.retryAt) > Date.parse(timestamp)) {
+    return responder({ result: 'materialization-retry-scheduled', candidateId, retryAt: existente.retryAt, jobFingerprint: hash(existente.id) })
+  }
   const pipelineOwner = automation.jobs
     .filter((item) => item.candidateId !== candidateId && SERIAL_PIPELINE_STATES.has(item.state))
     .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id))[0]
   if (pipelineOwner) {
-    return {
+    return responder({
       result: 'pipeline-busy',
       candidateId,
       ownerJobFingerprint: hash(pipelineOwner.id)
-    }
+    })
   }
   const configuration = await lerRepositorioCanonico(casa)
-  if (configuration.status !== 'configured') return { result: 'unconfigured', candidateId }
+  if (configuration.status !== 'configured') return responder({ result: 'unconfigured', candidateId })
   const captured = await captureBaseline({
     casa,
     sourceRepository: configuration.sourceRepository,
     at: timestamp
   })
-  if (captured.result !== 'captured') return { ...captured, candidateId }
-  await alterar(casa, (store) => {
+  if (captured.result !== 'captured') return responder({ ...captured, candidateId })
+  const preso = await alterar(casa, (store) => {
     let job = store.jobs.find((item) => item.candidateId === candidateId && item.state !== 'completed')
+    if (job && SEM_REABERTURA.has(job.state)) {
+      // Corrida com outra escrita: só o preparado retomável reabre, e volta ao início da série.
+      if (!PREPARADO_RETOMAVEL.has(job.reasonFingerprint)) return { job, bloqueado: true }
+      job.state = 'baseline-captured'
+      job.retryAt = null
+      job.releaseRetryAt = null
+    }
+    if (job?.state === LEGACY_LEARNED_STATE) return { job, bloqueado: true }
+    if (job?.state === AWAITING_MATERIALIZATION_STATE) {
+      // A lição já gravada fica no job (learningReceipt); o artefato entra na série a partir daqui.
+      job.state = 'baseline-captured'
+      job.retryAt = null
+    }
     if (!job) {
-      job = {
-        id: `improvement-job-${randomUUID()}`,
-        candidateId,
-        candidateFingerprint: candidate.fingerprint,
-        targetFingerprint: hash(candidate.destination),
-        state: 'baseline-captured',
-        generation: 1,
-        attempts: 0,
-        delegationId: null,
-        dispatchSessionFingerprint: null,
-        executorFingerprint: null,
-        reasonFingerprint: null,
-        retryAt: null,
-        baselineRepositoryFingerprint: null,
-        baselineCommitSha: null,
-        baselineBranchFingerprint: null,
-        baselineStatusFingerprint: null,
-        baselineCapturedAt: null,
-        artifactFingerprint: null,
-        implementationReceiptFingerprint: null,
-        releaseAttempts: 0,
-        releaseRetryAt: null,
-        createdAt: timestamp,
-        updatedAt: timestamp
-      }
+      job = novoJob(candidate, 'baseline-captured', timestamp)
       store.jobs.push(job)
     }
     if (job.candidateFingerprint !== candidate.fingerprint) {
@@ -474,18 +553,97 @@ export async function materializarMelhoriaComBaselineConfigurada(casa, candidate
     job.baselineCapturedAt = captured.baseline.capturedAt
     job.reasonFingerprint = null
     job.updatedAt = timestamp
-    return job
+    return { job, bloqueado: false }
   })
-  const result = await materialize(casa, candidateId)
+  if (preso.bloqueado) {
+    const resultado = preso.job.state === LEGACY_LEARNED_STATE ? 'legacy-learned' : preso.job.state
+    return responder({ result: resultado, candidateId, jobFingerprint: hash(preso.job.id) })
+  }
+  let result
+  try {
+    result = await materialize(casa, candidateId, { baseline: captured.baseline, at: timestamp })
+  } catch (error) {
+    result = {
+      result: 'materialization-failed',
+      candidateId,
+      errorFingerprint: hash(`${error?.name ?? 'Error'}:${error?.code ?? 'unknown'}`)
+    }
+  }
+  if (MATERIALIZACAO_AGUARDA_DONO.has(result?.result)) {
+    // Não fica em baseline-captured (estado serial): o job sai da fila em preparado, com motivo.
+    await alterar(casa, (store) => {
+      const job = store.jobs.find((item) => item.candidateId === candidateId && item.state === 'baseline-captured')
+      if (!job) return null
+      job.state = PREPARED_STATE
+      job.reasonFingerprint = hash(`${PREPARED_STATE}:${result.result}`)
+      job.retryAt = null
+      job.releaseRetryAt = null
+      job.updatedAt = timestamp
+      return job
+    })
+  } else if (!MATERIALIZACAO_ANDOU.has(result?.result)) {
+    // V4 (EN3.8): materialização que não anda (exceção ou recusa) não segura a fila serial em
+    // baseline-captured. O job volta a esperar a materialização com espera crescente; no teto
+    // global vai a terminal com motivo. Nenhuma exceção sai daqui sem tratamento.
+    await alterar(casa, (store, policy) => {
+      const job = store.jobs.find((item) => item.candidateId === candidateId && item.state === 'baseline-captured')
+      if (!job) return null
+      job.attempts += 1
+      if (tetoAtingido(job, policy)) {
+        esgotar(job, 'materialization')
+      } else {
+        job.state = AWAITING_MATERIALIZATION_STATE
+        job.reasonFingerprint = HASH.test(result?.errorFingerprint ?? '')
+          ? result.errorFingerprint
+          : hash(`materialization:${result?.result ?? 'sem-resultado'}`)
+        job.retryAt = proximaEspera(policy, job.attempts, timestamp)
+      }
+      job.updatedAt = timestamp
+      return job
+    })
+  }
   await sincronizarAutomacaoMelhorias(casa, { at: timestamp })
-  return result
+  return responder(result)
+}
+
+function novoJob(candidate, state, timestamp) {
+  return {
+    id: `improvement-job-${randomUUID()}`,
+    candidateId: candidate.id,
+    candidateFingerprint: candidate.fingerprint,
+    targetFingerprint: hash(candidate.destination),
+    state,
+    generation: 1,
+    attempts: 0,
+    delegationId: null,
+    dispatchSessionFingerprint: null,
+    executorFingerprint: null,
+    reasonFingerprint: null,
+    retryAt: null,
+    baselineRepositoryFingerprint: null,
+    baselineCommitSha: null,
+    baselineBranchFingerprint: null,
+    baselineStatusFingerprint: null,
+    baselineCapturedAt: null,
+    artifactFingerprint: null,
+    implementationReceiptFingerprint: null,
+    releaseAttempts: 0,
+    releaseRetryAt: null,
+    createdAt: timestamp,
+    updatedAt: timestamp
+  }
 }
 
 /** Persist useful knowledge now, without a Git release or another owner approval.
  * Never call a learned procedure a loaded code fix. Existing artifacts/audits stay intact.
+ * V3 (EN3.8): virar lição (09) não tira o artefato da fila do 10. O recibo da lição é anexado ao
+ * job sem trocar o estado dele; candidata pronta sem job ganha um job esperando a materialização.
+ * O registro canônico (EN3.3) guarda a lição separada do artefato.
  */
 export async function ativarAprendizadosOperacionais(casa, { candidateId, at } = {}) {
-  const cycle = await lerCicloOperacional(casa)
+  // Ler não grava (EN3.2): as candidatas só são lidas aqui, a cada UserPromptSubmit. A trava do ciclo fica
+  // para quem grava; um gravador ocupado não soma espera ao turno (limite de 10 s do host).
+  const { store: cycle } = await lerCicloOperacionalSemGravar(casa)
   const timestamp = agora(at)
   const receipts = []
   for (const candidate of cycle.improvementCandidates) {
@@ -494,38 +652,32 @@ export async function ativarAprendizadosOperacionais(casa, { candidateId, at } =
     if (receipt) receipts.push({ candidate, receipt })
   }
   if (!receipts.length) return { result: 'idle', memoryIds: [] }
-  // Learned só é gravado na transição (V30, EN1.6): job já aprendido com o mesmo recibo não é
-  // regravado a cada prompt. A leitura da lição vem da memória e nunca depende desta regravação.
-  const jaAprendido = (job, receipt) => job?.state === 'learned' &&
-    job.learningReceipt?.memoryId === receipt.memoryId &&
+  // Só a transição grava (V30, EN1.6): job com o mesmo recibo não é regravado a cada prompt. Job
+  // existente nunca muda de estado aqui; MPR e instalada sem job ganham o job pela sincronização.
+  const mesmoRecibo = (job, receipt) => job?.learningReceipt?.memoryId === receipt.memoryId &&
     job.learningReceipt?.candidateFingerprint === receipt.candidateFingerprint
+  const precisaGravar = (job, candidate, receipt) => job ? !mesmoRecibo(job, receipt) : candidate.status === 'ready'
+  const jobVivo = (jobs, candidate) => jobs.find((item) => item.candidateId === candidate.id && item.state !== 'completed')
   const atual = await ler(casa)
-  const transicoes = receipts.filter(({ candidate, receipt }) => !jaAprendido(
-    atual.jobs.find(item => item.candidateId === candidate.id && item.state !== 'completed'),
-    receipt
-  ))
-  if (transicoes.length) await alterar(casa, store => {
+  const transicoes = receipts.filter(({ candidate, receipt }) => precisaGravar(jobVivo(atual.jobs, candidate), candidate, receipt))
+  if (transicoes.length) await alterar(casa, (store) => {
     for (const { candidate, receipt } of transicoes) {
-      let job = store.jobs.find(item => item.candidateId === candidate.id && item.state !== 'completed')
-      if (jaAprendido(job, receipt)) continue
+      let job = jobVivo(store.jobs, candidate)
+      if (!precisaGravar(job, candidate, receipt)) continue
       if (!job) {
-        job = { id: `improvement-job-${randomUUID()}`, candidateId: candidate.id,
-          candidateFingerprint: candidate.fingerprint, targetFingerprint: hash(candidate.destination),
-          state: 'learned', generation: 1, attempts: 0, delegationId: null,
-          dispatchSessionFingerprint: null, executorFingerprint: null, reasonFingerprint: null,
-          retryAt: null, baselineRepositoryFingerprint: null, baselineCommitSha: null,
-          baselineBranchFingerprint: null, baselineStatusFingerprint: null, baselineCapturedAt: null,
-          artifactFingerprint: null, implementationReceiptFingerprint: null,
-          releaseAttempts: 0, releaseRetryAt: null, createdAt: timestamp, updatedAt: timestamp }
+        job = novoJob(candidate, AWAITING_MATERIALIZATION_STATE, timestamp)
         store.jobs.push(job)
       }
-      job.state = 'learned'
-      job.learningReceipt = { ...receipt, recordedAt: job.learningReceipt?.recordedAt || timestamp }
-      job.reasonFingerprint = null; job.retryAt = null; job.releaseRetryAt = null
+      job.learningReceipt = {
+        memoryId: receipt.memoryId,
+        candidateFingerprint: receipt.candidateFingerprint,
+        recordedAt: timestamp
+      }
       job.updatedAt = timestamp
     }
   })
-  return { result: 'learned', memoryIds: receipts.map(item => item.receipt.memoryId) }
+  await registrarLicoesDasEntidades(casa, receipts, { at: timestamp })
+  return { result: 'learned', memoryIds: receipts.map((item) => item.receipt.memoryId) }
 }
 
 function promptExecucao(candidate, marker) {
@@ -556,6 +708,17 @@ export async function prepararDespachoAutomaticoMelhoria(casa, {
   if (!job) return { result: 'idle', job: null }
   if (job.state !== 'queued') return { result: 'pipeline-busy', job: null }
   const cycle = await lerCicloOperacional(casa)
+  // X11 (revisão do #43): cancelamento sem leitura de volta ainda ocupa a vaga de execução, como no
+  // despacho de falhas. Antes do baseline, que já grava no store do job.
+  const semLeituraDeVolta = cancelamentosSemLeituraDeVolta(cycle)
+  if (semLeituraDeVolta.length > 0) {
+    return {
+      result: 'pipeline-busy',
+      reason: 'cancellation-without-readback',
+      blockingDelegations: semLeituraDeVolta.map((item) => item.id),
+      job: null
+    }
+  }
   const candidate = cycle.improvementCandidates.find((item) =>
     item.id === job.candidateId && item.status === 'implementation-required'
   )
@@ -904,11 +1067,63 @@ async function persistirBaselineRecuperado(casa, jobId, baseline, timestamp, rea
   })
 }
 
+// V4 (EN3.8): terminal com motivo que libera a fila serial. Não reabre com a mesma entrada; só a
+// conclusão observada (loaded-verified ou superseded) o leva a completed, pela sincronização.
+async function terminarIrrecuperavel(casa, jobId, motivo, reasonFingerprint, timestamp) {
+  return alterar(casa, (latest) => {
+    const current = latest.jobs.find((item) => item.id === jobId)
+    if (!current || current.state !== 'awaiting-release') return current ?? null
+    current.state = UNRECOVERABLE_STATE
+    current.terminalReason = motivo
+    current.reasonFingerprint = reasonFingerprint
+    current.retryAt = null
+    current.releaseRetryAt = null
+    current.updatedAt = timestamp
+    return current
+  })
+}
+
+// Falha que não prova nada (Git ou disco indisponível, exceção na recuperação): nova tentativa com
+// espera crescente, contada no teto global; no teto, terminal com motivo.
+async function adiarRelease(casa, jobId, reasonFingerprint, timestamp) {
+  return alterar(casa, (latest, policy) => {
+    const current = latest.jobs.find((item) => item.id === jobId)
+    if (!current || current.state !== 'awaiting-release') return current ?? null
+    current.releaseAttempts += 1
+    if (tetoAtingido(current, policy)) {
+      esgotar(current, 'release')
+    } else {
+      current.reasonFingerprint = reasonFingerprint
+      current.releaseRetryAt = proximoRetryRelease(current, policy, timestamp)
+    }
+    current.updatedAt = timestamp
+    return current
+  })
+}
+
+// V1 (EN3.8): artefato ausente rebaixa o estado canônico (registro de entidades) com anotação e o
+// job vai a terminal com motivo. Sem a anotação gravada, não há terminal: tenta de novo com espera.
+async function terminarPorArtefatoAusente(casa, jobId, candidate, motivo, timestamp) {
+  try {
+    await marcarArtefatoAusente(casa, candidate, { motivo, at: timestamp })
+  } catch (error) {
+    const errorFingerprint = hash(`artifact-annotation:${error?.name ?? 'Error'}:${error?.code ?? 'unknown'}`)
+    const adiado = await adiarRelease(casa, jobId, errorFingerprint, timestamp)
+    return { result: 'artifact-annotation-failed', artifactReason: motivo, errorFingerprint, job: adiado }
+  }
+  const terminal = await terminarIrrecuperavel(casa, jobId, 'artifact-missing', hash(`artifact-missing:${motivo}`), timestamp)
+  return { result: UNRECOVERABLE_STATE, terminalReason: 'artifact-missing', artifactReason: motivo, job: terminal }
+}
+
+const impressaoDoErro = (error) => hash(`${error?.name ?? 'Error'}:${error?.code ?? 'unknown'}`)
+
 export async function processarReleasePendenteMelhoria(casa, {
   at,
   releaseOperational = prepararReleaseAutonomaOperacional,
   recoverInstalled = tentarReadbackDaReleaseCarregada,
-  recoverBaseline = recuperarBaselineReleaseOperacionalLegado
+  recoverBaseline = recuperarBaselineReleaseOperacionalLegado,
+  recaptureIsolated = recapturarBaselineReleaseIsolada,
+  verifyArtifact = verificarArtefatoDaCandidata
 } = {}) {
   const timestamp = agora(at)
   await sincronizarAutomacaoMelhorias(casa, { at: timestamp })
@@ -937,61 +1152,92 @@ export async function processarReleasePendenteMelhoria(casa, {
     return { result: TERMINAL_REASON, job: exhausted }
   }
   let baseline = baselineDoJob(job)
+  let loaded = null
   if (!baseline) {
     // `recoverInstalled` permanece como nome de injecao legado, mas a prova
     // exigida aqui ja e exclusivamente a do runtime efetivamente carregado.
-    const loaded = await recoverInstalled({ casa, candidateId: job.candidateId, at: timestamp })
+    loaded = await recoverInstalled({ casa, candidateId: job.candidateId, at: timestamp })
     await sincronizarAutomacaoMelhorias(casa, { at: timestamp })
     const afterReadback = await lerAutomacaoMelhorias(casa)
     const readbackJob = afterReadback.jobs.find((item) => item.id === job.id)
     if (readbackJob?.state === 'completed') {
       return { result: 'completed-from-loaded-readback', recoveryResult: loaded.result, job: readbackJob }
     }
-    const configuration = await lerRepositorioCanonico(casa)
-    const recovered = configuration.status === 'configured'
-      ? await recoverBaseline({
-          casa,
-          candidateId: job.candidateId,
-          sourceRepository: configuration.sourceRepository,
-          at: timestamp
-        })
-      : { result: 'source-repository-unconfigured', baseline: null }
-    if (recovered.result === 'recovered-single-audited-artifact' && recovered.baseline) {
-      await persistirBaselineRecuperado(casa, job.id, recovered.baseline, timestamp, 'legacy-baseline-recovered')
-      baseline = recovered.baseline
-    } else {
-      const blocked = await alterar(casa, (latest) => {
-        const current = latest.jobs.find((item) => item.id === job.id)
-        current.reasonFingerprint = hash(JSON.stringify({
-          class: 'legacy-unrecoverable',
-          loadedObservation: loaded.observationFingerprint ?? hash(loaded.result),
-          baselineObservation: recovered.observationFingerprint ?? recovered.statusFingerprint ?? hash(recovered.result)
-        }))
-        current.releaseRetryAt = null
-        current.updatedAt = timestamp
-        return current
-      })
-      return {
-        result: 'legacy-unrecoverable',
-        loadedReadbackResult: loaded.result,
-        baselineRecoveryResult: recovered.result,
-        baselineRecoveryObservation: {
-          changedPathCount: recovered.changedPathCount ?? null,
-          auditedArtifactIsOnlyChange: recovered.auditedArtifactIsOnlyChange ?? null,
-          observedPathFingerprint: recovered.observedPathFingerprint ?? null,
-          auditedPathFingerprint: recovered.auditedPathFingerprint ?? null
-        },
-        job: blocked
-      }
-    }
   }
+  // Sem repositório configurado nada anda (nem a materialização): espera sem gastar tentativa.
+  const configuration = await lerRepositorioCanonico(casa)
+  if (configuration.status !== 'configured') return { result: 'source-repository-unconfigured', job }
   const cycle = await lerCicloOperacional(casa)
   const candidate = cycle.improvementCandidates.find((item) =>
     item.id === job.candidateId && ['materialized-pending-release', 'installed-verified'].includes(item.status)
   )
-  if (!candidate?.artifactRef) return { result: 'stale', job }
-  const configuration = await lerRepositorioCanonico(casa)
-  if (configuration.status !== 'configured') return { result: 'source-repository-unconfigured', job }
+  if (!candidate?.artifactRef) {
+    // V4: candidata que sumiu ou saiu da release não segura a fila com 'stale' a cada varredura.
+    const terminal = await terminarIrrecuperavel(casa, job.id, 'candidate-not-awaiting-release', hash('candidate-not-awaiting-release'), timestamp)
+    return { result: UNRECOVERABLE_STATE, terminalReason: 'candidate-not-awaiting-release', job: terminal }
+  }
+  if (candidate.status === 'materialized-pending-release') {
+    // V1 (EN3.8): a presença do artefato (commit isolado ou entrada na árvore) é conferida antes de
+    // qualquer recuperação ou release. Ausência provada é terminal com anotação; dúvida espera.
+    let presenca
+    try {
+      presenca = await verifyArtifact({ casa, candidate, sourceRepository: configuration.sourceRepository })
+    } catch (error) {
+      presenca = { ok: false, transient: true, reason: 'artifact-check-exception', errorFingerprint: impressaoDoErro(error) }
+    }
+    if (presenca?.ok !== true && presenca?.transient !== true) {
+      return terminarPorArtefatoAusente(casa, job.id, candidate, presenca?.reason ?? 'artifact-missing', timestamp)
+    }
+    if (presenca?.ok !== true) {
+      const motivo = presenca.errorFingerprint ?? hash(`artifact-unverifiable:${presenca.reason ?? 'sem-motivo'}`)
+      const adiado = await adiarRelease(casa, job.id, motivo, timestamp)
+      return { result: 'artifact-unverifiable', artifactReason: presenca.reason ?? null, job: adiado }
+    }
+  }
+  if (!baseline) {
+    let recovered
+    try {
+      recovered = await recoverBaseline({
+        casa,
+        candidateId: job.candidateId,
+        sourceRepository: configuration.sourceRepository,
+        at: timestamp
+      })
+    } catch (error) {
+      const errorFingerprint = impressaoDoErro(error)
+      const adiado = await adiarRelease(casa, job.id, errorFingerprint, timestamp)
+      return { result: 'baseline-recovery-exception', errorFingerprint, job: adiado }
+    }
+    if (recovered?.result === 'recovered-single-audited-artifact' && recovered.baseline) {
+      await persistirBaselineRecuperado(casa, job.id, recovered.baseline, timestamp, 'legacy-baseline-recovered')
+      baseline = recovered.baseline
+    } else {
+      // V4 (EN3.8): sem prova do baseline, o job legado não anda nunca com a mesma entrada; antes
+      // ficava classificado e voltava a cada varredura, segurando a fila serial. Agora é terminal.
+      const motivo = recovered?.result === 'candidate-not-awaiting-release'
+        ? 'candidate-not-awaiting-release'
+        : 'legacy-baseline-unprovable'
+      const reasonFingerprint = hash(JSON.stringify({
+        class: motivo,
+        loadedObservation: loaded.observationFingerprint ?? hash(loaded.result),
+        baselineObservation: recovered?.observationFingerprint ?? recovered?.statusFingerprint ?? hash(recovered?.result)
+      }))
+      const terminal = await terminarIrrecuperavel(casa, job.id, motivo, reasonFingerprint, timestamp)
+      return {
+        result: UNRECOVERABLE_STATE,
+        terminalReason: motivo,
+        loadedReadbackResult: loaded.result,
+        baselineRecoveryResult: recovered?.result ?? null,
+        baselineRecoveryObservation: {
+          changedPathCount: recovered?.changedPathCount ?? null,
+          auditedArtifactIsOnlyChange: recovered?.auditedArtifactIsOnlyChange ?? null,
+          observedPathFingerprint: recovered?.observedPathFingerprint ?? null,
+          auditedPathFingerprint: recovered?.auditedPathFingerprint ?? null
+        },
+        job: terminal
+      }
+    }
+  }
 
   let release
   try {
@@ -1010,19 +1256,31 @@ export async function processarReleasePendenteMelhoria(casa, {
     }
   }
   if (release.result === 'baseline-diverged') {
-    const recovered = await recoverBaseline({
+    // A recuperação legada lê a árvore de trabalho; o artefato isolado (EN3.5) nunca está lá: a
+    // recaptura dele confere o commit isolado e exige o checkout limpo (o mesmo portão, sem exceção).
+    // Quem diz onde o artefato mora é a própria release (`isolated`), lida do registro de entidades.
+    const recoveryInput = {
       casa,
       candidateId: candidate.id,
       sourceRepository: configuration.sourceRepository,
       at: timestamp
-    })
-    if (recovered.result === 'recovered-single-audited-artifact' && recovered.baseline) {
+    }
+    let recovered
+    try {
+      recovered = release.isolated === true
+        ? await recaptureIsolated(recoveryInput)
+        : await recoverBaseline(recoveryInput)
+    } catch (error) {
+      // A exceção da recuperação entra como mais uma tentativa de release (V4): nada sai sem tratamento.
+      recovered = { result: 'baseline-recovery-exception', baseline: null, errorFingerprint: impressaoDoErro(error) }
+    }
+    if (BASELINE_RECUPERADO.has(recovered?.result) && recovered.baseline) {
       const recaptured = await persistirBaselineRecuperado(
         casa,
         job.id,
         recovered.baseline,
         timestamp,
-        'baseline-diverged-recaptured'
+        release.isolated === true ? 'isolated-baseline-recaptured' : 'baseline-diverged-recaptured'
       )
       return {
         result: 'baseline-recaptured',
@@ -1031,6 +1289,10 @@ export async function processarReleasePendenteMelhoria(casa, {
         job: recaptured
       }
     }
+  }
+  if (release.result === 'artifact-missing') {
+    // A release confirmou a ausência (corrida depois da conferência de presença): mesmo terminal.
+    return terminarPorArtefatoAusente(casa, job.id, candidate, release.reason ?? 'artifact-missing', timestamp)
   }
   await sincronizarAutomacaoMelhorias(casa, { at: timestamp })
   const currentCycle = await lerCicloOperacional(casa)
@@ -1046,7 +1308,8 @@ export async function processarReleasePendenteMelhoria(casa, {
       current.reasonFingerprint = null
     } else if (release.result === PREPARED_STATE) {
       current.state = PREPARED_STATE
-      current.reasonFingerprint = hash(`${PREPARED_STATE}:${release.releaseFingerprint ?? 'sem-impressao'}`)
+      current.reasonFingerprint = hash(`${PREPARED_STATE}:${release.releaseFingerprint ??
+        release.isolatedArtifact?.contentFingerprint ?? 'sem-impressao'}`)
       current.retryAt = null
       current.releaseRetryAt = null
     } else if (tetoAtingido(current, policy)) {

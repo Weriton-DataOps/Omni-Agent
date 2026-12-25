@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/transicao.schema.json",
-  "title": "Omni Fundacao Transicao V1",
-  "description": "EN0.5 (r34 55, 83, Q22). Registro de uma transicao de estado: responsavel, versao-base, motivo, origem, destino e chave de idempotencia. entidade.geracao e a geracao corrente em que a transicao acontece; a reabertura sai de um terminal dessa geracao e abre a seguinte. Alem da forma, a transicao precisa ser permitida pela tabela de contratos/fundacao/estados.json (o validador puro confere as duas coisas).",
+  "title": "Omni Fundacao Transicao V2",
+  "description": "EN0.5 (r34 55, 83, Q22; v2 r35 X11). Registro de uma transicao de estado: responsavel, versao-base, motivo, origem, destino e chave de idempotencia. entidade.geracao e a geracao corrente em que a transicao acontece; a reabertura sai de um terminal dessa geracao e abre a seguinte. Alem da forma, a transicao precisa ser permitida pela tabela de contratos/fundacao/estados.json (o validador puro confere as duas coisas).",
   "type": "object",
   "required": [
     "schemaVersion",
@@ -23,7 +23,7 @@
   ],
   "properties": {
     "schemaVersion": { "const": 1 },
-    "contract": { "const": "omni-fundacao-transicao-v1" },
+    "contract": { "const": "omni-fundacao-transicao-v2" },
     "entidade": {
       "type": "object",
       "required": ["perfil", "id", "geracao"],
@@ -39,15 +39,15 @@
     "gatilho": {
       "enum": [
         "despacho", "assumir", "relato", "verificacao", "falta-de-prova", "contradicao", "bloqueio",
-        "resolucao", "resposta", "pausa", "retomada", "encerramento", "cancelamento", "revogacao",
-        "fonte-indisponivel", "readback", "readback-sem-efeito", "ativacao", "falha-sem-efeito",
-        "falha-parcial", "volta", "volta-falhou", "publicacao", "desfazer", "reabertura", "comentario",
-        "evento-tardio"
+        "resolucao", "resposta", "pausa", "retomada", "encerramento", "cancelamento",
+        "terminacao-confirmada", "revogacao", "fonte-indisponivel", "readback", "readback-sem-efeito",
+        "ativacao", "falha-sem-efeito", "falha-parcial", "volta", "volta-falhou", "publicacao", "desfazer",
+        "reabertura", "comentario", "evento-tardio"
       ]
     },
     "origem": {
       "enum": [
-        "dono-tela", "dono-sessao", "dono-canal-autenticado", "reenvio-tela", "portao", "omni",
+        "dono-tela", "dono-sessao", "dono-canal-autenticado", "reenvio-tela", "portao", "omni", "host",
         "executor", "ponte", "comentario-de-agente", "rotina", "indeterminada"
       ]
     },
@@ -69,8 +69,8 @@
     "estado": {
       "enum": [
         "preparado", "na-fila", "em-execucao", "aguardando", "pausada", "relatado", "nao-verificado",
-        "verificado", "incerta", "aplicado", "ativacao-incerta", "degradado", "publicado", "concluida",
-        "cancelada", "falhou"
+        "verificado", "incerta", "cancelamento-pedido", "cancelamento-incerto", "aplicado",
+        "ativacao-incerta", "degradado", "publicado", "concluida", "cancelada", "falhou"
       ]
     },
     "textoOuNulo": {

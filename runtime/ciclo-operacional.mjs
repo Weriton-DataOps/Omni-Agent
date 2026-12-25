@@ -5,7 +5,8 @@ import { isAbsolute, join } from 'node:path'
 import { pareceConterSegredo } from './memoria.mjs'
 import {
   resolverImplementacaoDelegadaAuditoria,
-  resolverVerificacaoDelegacaoAuditoria
+  resolverVerificacaoDelegacaoAuditoria,
+  resolverVerificacaoTrabalhoDelegadoAuditoria
 } from './auditoria-autocorrecao.mjs'
 
 export const OPERATIONAL_CYCLE_SCHEMA_VERSION = 1
@@ -107,7 +108,12 @@ async function contrato() {
     value.delegation.executorReportProduces !== 'reported' ||
     JSON.stringify(value.delegation.inboundCannotProduce) !== JSON.stringify(['verified', 'closed', 'archived']) ||
     value.delegation.externalCorrelation !== 'delegation-id' ||
-    value.delegation.untrackedExecutorProduces !== 'failed' ||
+    // Executor sem correlação não produz estado (EN3.1); o `failed` que a regra declarava até a
+    // 0.44.4 fica como histórico e é lido como "não verificado" pela leitura derivada (EN3.2).
+    value.delegation.untrackedExecutorProduces !== 'rejected-no-state' ||
+    value.delegation.untrackedExecutorProduces !== value.delegation.adapterCorrelation?.uncorrelatedEvent ||
+    value.delegation.untrackedExecutorHistorical?.produced !== 'failed' ||
+    value.delegation.untrackedExecutorHistorical?.readAs !== 'nao-verificado' ||
     value.delegation.adapterCorrelation?.requiresExplicitDelegationId !== true ||
     value.delegation.adapterCorrelation?.uncorrelatedEvent !== 'rejected-no-state' ||
     value.delegation.adapterCorrelation?.bindExecutorOnStarted !== true ||
@@ -851,7 +857,9 @@ function valido(store, path) {
     !Array.isArray(store.events) ||
     !Array.isArray(store.improvementCandidates) ||
     !store.improvementCandidates.every(melhoriaValida)
-  ) throw new Error(`Ciclo operacional fora do contrato v1: ${path}`)
+  ) throw Object.assign(new Error(`Ciclo operacional fora do contrato v1: ${path}`), {
+    code: 'OMNI_CICLO_FORA_DO_CONTRATO'
+  })
 }
 
 async function travar(casa) {
@@ -887,7 +895,9 @@ async function carregar(casa) {
       migrarDelegacoesLegadas(JSON.parse(await readFile(path, 'utf8')))
     )
     if (store.schemaVersion > OPERATIONAL_CYCLE_SCHEMA_VERSION) {
-      throw new Error(`Ciclo operacional v${store.schemaVersion} e mais novo que este plugin.`)
+      throw Object.assign(new Error(`Ciclo operacional v${store.schemaVersion} e mais novo que este plugin.`), {
+        code: 'OMNI_CICLO_CONTRATO_FUTURO'
+      })
     }
     valido(store, path)
     return { store, initialized: false }
@@ -919,6 +929,13 @@ async function alterar(casa, mutate) {
 }
 
 // Ler não grava (V30, EN1.6): só persiste quando a migração de legado muda o conteúdo lido.
+// Leitura que nunca grava (EN3.2; G3 "ler não grava"): migra só em memória e valida, sem travar,
+// sem regravar e sem criar o arquivo. lerCicloOperacional, abaixo, regrava quando a migração muda.
+export async function lerCicloOperacionalSemGravar(casa) {
+  const { store } = await carregar(casa)
+  return { fonte: caminhoDoCiclo(casa), store }
+}
+
 export async function lerCicloOperacional(casa) {
   const release = await travar(casa)
   try {
@@ -1044,6 +1061,9 @@ function aplicarTransicao(item, state, input, policy, timestamp) {
   if (!allowed.includes(state)) {
     throw new Error(`Transicao de delegacao invalida: ${item.state} -> ${state}`)
   }
+  // O relato só vale do executor que iniciou a delegação (EN3.1): outro executor é recusado antes
+  // de qualquer gravação, como o segundo início.
+  if (state === 'reported') recusarOutroExecutor(item, input)
 
   let evidenceFingerprint = null
   let reason = null
@@ -1113,13 +1133,18 @@ function aplicarTransicao(item, state, input, policy, timestamp) {
   item.updatedAt = timestamp
   // `correlated-start`: o início veio com correlação positiva do executor (EN3.1). Valor novo
   // no campo livre `kind`, que o validador não enumera; a raiz anterior lê e regrava igual.
+  // `host-confirmed-termination`: o cancelamento pedido teve o término confirmado pelo host (X11).
   item.transitionHistory = [...item.transitionHistory, {
     from: previous,
     to: state,
     evidenceFingerprint,
     kind: state === 'verified'
       ? 'audit-verified-transition'
-      : state === 'running' && input?.correlatedStart === true ? 'correlated-start' : 'explicit-transition',
+      : state === 'running' && input?.correlatedStart === true
+        ? 'correlated-start'
+        : state === 'cancelled' && input?.hostConfirmedTermination === true
+          ? 'host-confirmed-termination'
+          : 'explicit-transition',
     recordedAt: timestamp
   }].slice(-50)
   return { result: state, delegation: item }
@@ -1164,54 +1189,6 @@ function delegacaoPreparada(input, prompt, target, timestamp, policy) {
       to: 'prepared',
       evidenceFingerprint: promptFingerprint,
       kind: 'briefing-prepared',
-      recordedAt: timestamp
-    }],
-    createdAt: timestamp,
-    updatedAt: timestamp
-  }
-}
-
-function delegacaoNaoRastreada(input, agentFingerprint, evidence, timestamp) {
-  const target = textoSeguro(input?.agentType, 240) ?? 'agent'
-  const id = `delegation-${randomUUID()}`
-  const authorityEnvelope = envelopeLegado({ id, target })
-  authorityEnvelope.source = 'untracked-delegation'
-  authorityEnvelope.fingerprint = fingerprintEnvelope(authorityEnvelope)
-  const evidenceFingerprint = hash(evidence)
-  return {
-    lifecycleVersion: 2,
-    id,
-    sessionFingerprint: hash(input?.sessionId || 'session-unknown'),
-    agentFingerprint,
-    target,
-    promptSummary: null,
-    promptFingerprint: null,
-    state: 'failed',
-    visiblePromptConfirmed: false,
-    visibilityEvidenceFingerprint: null,
-    executionEvidenceFingerprint: evidenceFingerprint,
-    reportEvidenceFingerprint: null,
-    verificationEvidenceFingerprint: null,
-    evidenceFingerprint: null,
-    reasonFingerprint: hash('executor-observed-without-prepared-visible-delegation'),
-    checkpointFingerprint: null,
-    rollbackFingerprint: null,
-    correlationFingerprint: null,
-    reportAuditActionId: null,
-    reportAuditEvidenceId: null,
-    verificationAuditActionId: null,
-    verificationAuditEvidenceId: null,
-    authorityEnvelope,
-    authorityFingerprint: authorityEnvelope.fingerprint,
-    resultSummary: null,
-    verificationSummary: null,
-    finalOutcome: 'failed',
-    legacyUnverified: false,
-    transitionHistory: [{
-      from: null,
-      to: 'failed',
-      evidenceFingerprint,
-      kind: 'untracked-executor-observed',
       recordedAt: timestamp
     }],
     createdAt: timestamp,
@@ -1473,6 +1450,55 @@ export async function reconciliarDelegacoesOperacionais(casa, {
   })
 }
 
+// Cancelamento em dois tempos (EN3.1; r35 X11). Quem decide é `decidirCancelamentoDelegado`; estas
+// duas funções só gravam o que ele decidiu. O pedido fica no registro vivo e o estado continua
+// `running`: o executor real segue de pé até o host confirmar o término. O campo é novo e livre
+// (o validador não o enumera e a migração o preserva); a raiz anterior lê e regrava igual.
+export async function pedirCancelamentoDelegacao(casa, id, { reason, evidence } = {}, { at } = {}) {
+  const motivo = textoIntegralSeguro(reason, 'Motivo do cancelamento', 2000, { required: true })
+  const evidencia = evidence === undefined
+    ? motivo
+    : textoIntegralSeguro(evidence, 'Evidencia do cancelamento', 2000, { required: true })
+  const timestamp = agora(at)
+  return alterar(casa, (store) => {
+    const item = store.delegations.find((candidate) => candidate.id === id) ?? null
+    if (!item) return { result: 'not-found', delegation: null }
+    if (item.state !== 'running') return { result: 'not-running', delegation: item }
+    if (item.cancellationRequest) return { result: 'duplicate', delegation: item }
+    item.cancellationRequest = {
+      requestedAt: timestamp,
+      reasonFingerprint: hash(motivo),
+      evidenceFingerprint: hash(evidencia)
+    }
+    return { result: 'cancellation-requested', delegation: item }
+  })
+}
+
+// O fim do executor vindo do host (SubagentStop) depois do pedido: grava `cancelled` com a marca
+// do término confirmado. O efeito externo continua incerto até a leitura de volta (EN5.6).
+export async function confirmarTerminacaoDelegacao(casa, id, { executorRef, hostEvent } = {}, { at } = {}) {
+  const executor = textoIntegralSeguro(executorRef, 'Executor do termino', 500, { required: true })
+  const evento = textoIntegralSeguro(hostEvent, 'Evento do host', 2000, { required: true })
+  const timestamp = agora(at)
+  return alterar(casa, (store, policy) => {
+    const item = store.delegations.find((candidate) => candidate.id === id) ?? null
+    if (!item) return { result: 'not-found', delegation: null }
+    if (item.state !== 'running' || !item.cancellationRequest) {
+      return { result: 'no-cancellation-request', delegation: item }
+    }
+    if (item.agentFingerprint === null || item.agentFingerprint !== hash(executor)) {
+      throw Object.assign(new Error('Termino confirmado pertence a outro executor da delegacao.'), {
+        code: 'OMNI_DELEGACAO_OUTRO_EXECUTOR'
+      })
+    }
+    return aplicarTransicao(item, 'cancelled', {
+      reason: 'Termino confirmado pelo host depois do pedido de cancelamento; efeito externo e processos filhos incertos ate a leitura de volta.',
+      evidence: evento,
+      hostConfirmedTermination: true
+    }, policy, timestamp)
+  })
+}
+
 export async function verificarEFecharDelegacaoImplementacao(casa, id, {
   implementationReceipt,
   targetFingerprints,
@@ -1513,65 +1539,42 @@ export async function verificarEFecharDelegacaoImplementacao(casa, id, {
   })
 }
 
-export async function observarDelegacao(casa, input, { at } = {}) {
-  const observedState = input?.state === 'completed' ? 'reported' : input?.state
+// Retorno delegado de falhas (EN3.1, r34 X1 e Q22): relatada -> verificada -> encerrada na mesma
+// escrita, quando a leitura do Omni acha no livro auditado da sessao o relato correlacionado do
+// executor e uma verificacao real (readback do estado) gravada durante esta delegacao. A conclusao
+// pedida pelo executor e degrau 1 e nao chega aqui sozinha. Sem relato: awaiting-report; prova que
+// nao confere: unverified. Nos dois casos nada muda; o consumidor decide o que fica registrado.
+export async function verificarEFecharDelegacaoFalha(casa, id, {
+  verificationActionId,
+  verificationEvidenceId,
+  notBefore
+} = {}, { at } = {}) {
   const timestamp = agora(at)
-  return alterar(casa, (store, policy) => {
-    const agentId = textoIntegralSeguro(input?.agentId, 'Identificador do executor', 500)
-    if (!agentId) return { result: 'ignored', delegation: null }
-    const agentFingerprint = hash(agentId)
-    const sessionFingerprint = hash(input?.sessionId || 'session-unknown')
-    let item = store.delegations.find((candidate) => candidate.agentFingerprint === agentFingerprint)
-
-    if (!item && observedState === 'running') {
-      const candidates = store.delegations.filter((candidate) =>
-        candidate.sessionFingerprint === sessionFingerprint &&
-        candidate.state === 'visible' &&
-        candidate.agentFingerprint === null
-      )
-      if (candidates.length === 1) {
-        item = candidates[0]
-        item.agentFingerprint = agentFingerprint
-      } else {
-        item = delegacaoNaoRastreada(input, agentFingerprint, `agent-start:${agentId}`, timestamp)
-        store.delegations = [...store.delegations, item].slice(-policy.delegationRetention)
-        return { result: 'failed', delegation: item }
-      }
+  return alterar(casa, async (store, policy) => {
+    const item = store.delegations.find((candidate) => candidate.id === id)
+    if (!item) return { result: 'not-found', delegation: null }
+    if (item.state === 'closed' && item.finalOutcome === 'verified') {
+      return { result: 'duplicate', delegation: item }
     }
-
-    if (!item) {
-      item = delegacaoNaoRastreada(input, agentFingerprint, `agent-stop:${agentId}`, timestamp)
-      store.delegations = [...store.delegations, item].slice(-policy.delegationRetention)
+    if (item.state !== 'reported') return { result: 'awaiting-report', delegation: item }
+    if (item.reportAuditActionId === null || item.reportAuditEvidenceId === null) {
+      return { result: 'unverified', delegation: item }
     }
-
-    if (observedState === 'running') {
-      return aplicarTransicao(item, 'running', {
-        ...input,
-        evidence: input?.evidence ?? `agent-start:${agentId}`
-      }, policy, timestamp)
-    }
-
-    if (observedState === 'reported') {
-      const evidence = textoIntegralSeguro(input?.evidence, 'Evidencia do relato', 2000)
-      if (item.state !== 'running') {
-        if (evidence) item.reportEvidenceFingerprint = hash(evidence)
-        item.resultSummary = textoSeguro(input?.summary, 500)
-        item.updatedAt = timestamp
-        return { result: item.state, delegation: item }
-      }
-      if (!evidence) {
-        return aplicarTransicao(item, 'failed', {
-          reason: 'SubagentStop sem evidencia verificavel do relato.',
-          evidence: `agent-stop:${agentId}`
-        }, policy, timestamp)
-      }
-      return aplicarTransicao(item, 'reported', {
-        ...input,
-        evidence
-      }, policy, timestamp)
-    }
-
-    return aplicarTransicao(item, observedState, input, policy, timestamp)
+    const proof = await resolverVerificacaoTrabalhoDelegadoAuditoria(casa, {
+      sessionFingerprint: item.sessionFingerprint,
+      reportActionId: item.reportAuditActionId,
+      reportEvidenceId: item.reportAuditEvidenceId,
+      verificationActionId,
+      verificationEvidenceId,
+      notBefore
+    })
+    if (proof.result !== 'verified') return { result: 'unverified', delegation: item }
+    aplicarTransicao(item, 'verified', {
+      auditProof: proof,
+      summary: 'Retorno delegado confirmado pela leitura do Omni da verificacao auditada desta geracao.'
+    }, policy, timestamp)
+    aplicarTransicao(item, 'closed', {}, policy, timestamp)
+    return { result: 'closed', delegation: item }
   })
 }
 
@@ -1585,6 +1588,12 @@ export async function proporMelhoriaOperacional(casa, input, { at } = {}) {
     : normalizarSourceRef(input.sourceRef)
   if (input?.sourceRef !== undefined && input?.sourceRef !== null && !sourceRef) {
     throw new Error('Referencia de origem da melhoria fora do contrato.')
+  }
+  // EN3.3 (V2): a candidata nascida de falha grava o padrão de origem. Campo aditivo e opcional: a
+  // raiz antiga não o valida e o preserva ao regravar (migrarMelhoriaLegada espalha o item).
+  const patternId = input?.patternId === undefined || input?.patternId === null ? null : input.patternId
+  if (patternId !== null && !/^failure-pattern-[A-Za-z0-9-]{1,80}$/.test(String(patternId))) {
+    throw new Error('Padrao de falha de origem da melhoria fora do contrato.')
   }
   const timestamp = agora(at)
   const fingerprint = hash(`${category}:${destination}:${statement.toLowerCase()}`)
@@ -1615,6 +1624,7 @@ export async function proporMelhoriaOperacional(casa, input, { at } = {}) {
       category,
       destination,
       statement,
+      ...(patternId !== null ? { patternId } : {}),
       sourceRefs: sourceRef ? [sourceRef] : [],
       status: 'observing',
       occurrences: 1,

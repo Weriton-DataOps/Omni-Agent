@@ -8,7 +8,8 @@ import {
   devolverBriefingNaoEntregueFalha,
   lerAutomacaoFalhas,
   localizarDespachoAtivoAutomacaoFalha,
-  prepararDespachoAutomaticoFalha
+  prepararDespachoAutomaticoFalha,
+  registrarRelatoAutomacaoFalha
 } from './automacao-falhas.mjs'
 import {
   adiarDespachoAutomaticoMelhoria,
@@ -18,11 +19,12 @@ import {
   prepararDespachoAutomaticoMelhoria,
   registrarRelatoAutomacaoMelhoria
 } from './automacao-melhorias.mjs'
-import { lerCicloOperacional, observarEvento } from './ciclo-operacional.mjs'
+import { confirmarTerminacaoDelegacao, lerCicloOperacional, observarEvento } from './ciclo-operacional.mjs'
 import {
   CONTRATO_PORTA_DELEGACAO,
   receberEventoDelegacao
 } from './porta-delegacao.mjs'
+import { decidirCancelamentoDelegado } from './retorno-delegado.mjs'
 
 const TERMINAL_DELEGATION_STATES = new Set(['verified', 'closed', 'failed', 'cancelled', 'archived'])
 
@@ -608,19 +610,24 @@ async function delegacaoDoFim(casa, input, executorRef, { at } = {}) {
   return { delegationId: executorDaDelegacao(start.delegation, executorRef) ? binding.delegationId : null, start }
 }
 
+async function relatoSemCorrelacao(casa, input, executorRef, summary, { at } = {}) {
+  await observarEvento(casa, {
+    eventType: 'delegation-report-uncorrelated',
+    sessionId: input?.session_id,
+    evidenceId: `claude-uncorrelated-report:${executorRef ?? 'unknown'}`,
+    cwd: input?.cwd,
+    status: 'rejected',
+    summary
+  }, { at })
+  return { result: 'uncorrelated', delegation: null }
+}
+
 export async function adaptarFimSubagenteClaude(casa, input, { at } = {}) {
   const executorRef = texto(input?.agent_id, 500)
   const { delegationId, start } = await delegacaoDoFim(casa, input, executorRef, { at })
   if (!executorRef || !delegationId) {
-    await observarEvento(casa, {
-      eventType: 'delegation-report-uncorrelated',
-      sessionId: input?.session_id,
-      evidenceId: `claude-uncorrelated-report:${executorRef ?? 'unknown'}`,
-      cwd: input?.cwd,
-      status: 'rejected',
-      summary: 'Relato recusado sem correlacao explicita com uma delegacao iniciada.'
-    }, { at })
-    return { result: 'uncorrelated', delegation: null }
+    return relatoSemCorrelacao(casa, input, executorRef,
+      'Relato recusado sem correlacao explicita com uma delegacao iniciada.', { at })
   }
 
   const cycle = await lerCicloOperacional(casa)
@@ -628,8 +635,38 @@ export async function adaptarFimSubagenteClaude(casa, input, { at } = {}) {
   if (!delegation || delegation.sessionFingerprint !== hash(input?.session_id ?? 'session-unknown')) {
     throw new Error('Relato Claude nao corresponde a delegacao da sessao atual.')
   }
-  if (TERMINAL_DELEGATION_STATES.has(delegation.state)) {
+  // blocked: o lease venceu sem relato e a delegação espera a leitura de volta; o relato tardio
+  // vira anotação, como o de delegação terminal (EN3.1, X9).
+  if (TERMINAL_DELEGATION_STATES.has(delegation.state) || delegation.state === 'blocked') {
     return { result: 'ignored-stale', delegation, audit: null, automation: null }
+  }
+  // O campo explícito aponta a delegação, mas não prova o executor: o relato só vale de quem a
+  // iniciou, conferido antes de gravar auditoria e relato (EN3.1).
+  if (delegation.agentFingerprint !== hash(executorRef)) {
+    return relatoSemCorrelacao(casa, input, executorRef,
+      'Relato recusado: o executor nao e o que iniciou a delegacao.', { at })
+  }
+  // X11: com o cancelamento pedido, este fim do executor vindo do host é o término confirmado. O
+  // relato dele não vira relato: o efeito fica incerto até a leitura de volta (EN5.6).
+  if (delegation.cancellationRequest) {
+    const hostEvent = `claude-subagent-stop:${executorRef}`
+    const decisao = decidirCancelamentoDelegado({
+      delegacao: delegation,
+      evento: { gatilho: 'terminacao-confirmada', origem: 'host', evidencia: hostEvent }
+    })
+    if (decisao.gravar !== 'host-confirmed-termination') {
+      return { result: decisao.motivo, delegation, audit: null, automation: null }
+    }
+    const terminacao = await confirmarTerminacaoDelegacao(casa, delegationId, { executorRef, hostEvent }, { at })
+    await observarEvento(casa, {
+      eventType: 'delegation-termination-confirmed',
+      sessionId: input?.session_id,
+      evidenceId: `claude-termination:${delegationId}:${executorRef}`,
+      cwd: input?.cwd,
+      status: terminacao.result,
+      summary: 'Termino do executor confirmado pelo host depois do pedido de cancelamento'
+    }, { at })
+    return { ...terminacao, audit: null, automation: null }
   }
 
   const audit = await registrarDelegacaoAuditoria(casa, input, 'reported', { at })
@@ -655,10 +692,13 @@ export async function adaptarFimSubagenteClaude(casa, input, { at } = {}) {
     },
     at
   })
-  const automation = await registrarRelatoAutomacaoMelhoria(casa, {
+  const improvement = await registrarRelatoAutomacaoMelhoria(casa, {
     delegationId,
     lastAssistantMessage: input?.last_assistant_message
   }, { at })
+  const automation = improvement.result !== 'ignored'
+    ? improvement
+    : await registrarRelatoAutomacaoFalha(casa, { delegationId }, { at })
   await observarEvento(casa, {
     eventType: 'delegation-report',
     sessionId: input?.session_id,

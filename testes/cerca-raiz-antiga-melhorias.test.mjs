@@ -2,6 +2,8 @@
 // o código anterior à 0.44.2, que exige schemaVersion === 1 e lança sem gravar, deixe de ler e escrever
 // esse estado (laço de release do R-G1-04, regravação dos learned por prompt). Mesmo molde do v5→v6
 // da automação de falhas (R-G1-01): backup do arquivo antigo, migração na primeira escrita, leitura pura.
+// EN3.8 sobe para v3 pelo mesmo motivo contra a 0.44.2: ela lê v1 e v2, converteria job em learned e
+// giraria o legado sem terminal; diante do v3 ela lança "mais nova que este plugin" sem gravar.
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -59,6 +61,15 @@ function leitorAteA0441(store) {
   return store
 }
 
+// O que a 0.44.2 (1e30601, lerComOrigem) faz: versão acima da dela (v2) lança sem gravar; lê v1 e v2.
+function leitorDaA0442(store) {
+  if (Number.isInteger(store?.schemaVersion) && store.schemaVersion > 2) {
+    throw new Error(`Automacao de melhorias v${store.schemaVersion} é mais nova que este plugin.`)
+  }
+  if (![1, 2].includes(store?.schemaVersion)) throw new Error('Automacao de melhorias fora do contrato v2')
+  return store
+}
+
 async function casaCom(conteudo) {
   const casa = await mkdtemp(join(tmpdir(), 'omni-cerca-melhorias-'))
   const path = caminhoDaAutomacaoMelhorias(casa)
@@ -68,35 +79,54 @@ async function casaCom(conteudo) {
   return { casa, path, bruto }
 }
 
-test('cerca: a primeira escrita migra v1 para v2 com backup, preserva os jobs e a raiz antiga deixa de ler', async () => {
+test('cerca: a primeira escrita migra v1 para v3 com backup, preserva os jobs e a raiz antiga deixa de ler', async () => {
   const { casa, path, bruto } = await casaCom(storeV(1))
   try {
     assert.doesNotThrow(() => leitorAteA0441(JSON.parse(bruto)), 'pré-condição: a raiz antiga lê o v1')
     await sincronizarAutomacaoMelhorias(casa, { at: '2026-12-24T21:00:00.000Z' })
     const depois = JSON.parse(await readFile(path, 'utf8'))
-    assert.equal(depois.schemaVersion, 2)
+    assert.equal(depois.schemaVersion, 3)
     assert.deepEqual(depois.jobs, storeV(1).jobs, 'a migração não mexe em job nenhum')
     assert.equal(await readFile(`${path}.v1.backup`, 'utf8'), bruto, 'backup com os bytes do v1')
     assert.throws(() => leitorAteA0441(depois), /fora do contrato v1/)
+    assert.throws(() => leitorDaA0442(depois), /v3 é mais nova que este plugin/)
   } finally {
     await rm(casa, { recursive: true, force: true })
   }
 })
 
-test('cerca: ler um v1 promove só em memória e não grava (ler não grava, EN1.6)', async () => {
-  const { casa, path, bruto } = await casaCom(storeV(1))
+test('cerca EN3.8: a primeira escrita migra v2 para v3 com backup do v2; a 0.44.2 deixa de ler sem gravar', async () => {
+  const { casa, path, bruto } = await casaCom(storeV(2))
   try {
-    const lido = await lerAutomacaoMelhorias(casa)
-    assert.equal(lido.schemaVersion, 2)
-    assert.equal(await readFile(path, 'utf8'), bruto, 'o arquivo continua v1 byte a byte')
+    assert.doesNotThrow(() => leitorDaA0442(JSON.parse(bruto)), 'pré-condição: a 0.44.2 lê o v2')
+    await sincronizarAutomacaoMelhorias(casa, { at: '2026-12-24T21:00:00.000Z' })
+    const depois = JSON.parse(await readFile(path, 'utf8'))
+    assert.equal(depois.schemaVersion, 3)
+    assert.deepEqual(depois.jobs, storeV(2).jobs, 'a migração não mexe em job nenhum')
+    assert.equal(await readFile(`${path}.v2.backup`, 'utf8'), bruto, 'backup com os bytes do v2')
     await assert.rejects(stat(`${path}.v1.backup`), { code: 'ENOENT' })
+    assert.throws(() => leitorDaA0442(depois), /v3 é mais nova que este plugin/)
   } finally {
     await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('cerca: ler um v1 ou um v2 promove só em memória e não grava (ler não grava, EN1.6)', async () => {
+  for (const versao of [1, 2]) {
+    const { casa, path, bruto } = await casaCom(storeV(versao))
+    try {
+      const lido = await lerAutomacaoMelhorias(casa)
+      assert.equal(lido.schemaVersion, 3)
+      assert.equal(await readFile(path, 'utf8'), bruto, `o arquivo continua v${versao} byte a byte`)
+      await assert.rejects(stat(`${path}.v${versao}.backup`), { code: 'ENOENT' })
+    } finally {
+      await rm(casa, { recursive: true, force: true })
+    }
   }
 })
 
 test('cerca: store de versão futura é recusado na leitura e na escrita, sem tocar o arquivo', async () => {
-  const { casa, path, bruto } = await casaCom(storeV(3))
+  const { casa, path, bruto } = await casaCom(storeV(4))
   try {
     await assert.rejects(lerAutomacaoMelhorias(casa), /mais nova que este plugin/)
     await assert.rejects(sincronizarAutomacaoMelhorias(casa, { at: '2026-12-24T21:00:00.000Z' }), /mais nova que este plugin/)
@@ -114,7 +144,7 @@ test('cerca: backup existente não é sobrescrito e a segunda sincronização n�
     assert.equal(await readFile(`${path}.v1.backup`, 'utf8'), 'backup anterior\n')
     const migrado = await readFile(path, 'utf8')
     await sincronizarAutomacaoMelhorias(casa, { at: '2026-12-24T22:00:00.000Z' })
-    assert.equal(await readFile(path, 'utf8'), migrado, 'v2 sem mudança não é regravado')
+    assert.equal(await readFile(path, 'utf8'), migrado, 'v3 sem mudança não é regravado')
   } finally {
     await rm(casa, { recursive: true, force: true })
   }

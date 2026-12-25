@@ -5,17 +5,50 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { acquireLocalFileLock } from '../dist/adapters/local-json/node-local-file-lock.js'
 import {
   SELF_REPAIR_PROFILES,
+  SELF_REPAIR_PROFILES_V2,
   summarizeSelfRepairRun
 } from '../dist/core/repair/self-repair-run.js'
 
-const SCHEMA_VERSION = 2
 const LEGACY_SCHEMA_VERSION = 1
 const MAXIMUM_RUNS = 100
+const STORE_ID = 'omni-local-self-repair-telemetry'
 const EVENTS = new Set(['SessionStart', 'Stop'])
-const PROFILES = new Set(Object.keys(SELF_REPAIR_PROFILES))
-const KNOWN_STAGES = new Set(Object.values(SELF_REPAIR_PROFILES).flat())
 const HASH = /^[a-f0-9]{64}$/
 const RUN_ID = /^self-repair-run-[a-z0-9-]{8,80}$/
+
+// Arquivo de telemetria com contrato mais novo que esta raiz: a leitura segue com o resto e um aviso,
+// e nada é gravado (nem quarentena, nem substituição); o registro lança com este código sem gravar.
+export const TELEMETRIA_CONTRATO_FUTURO = 'OMNI_TELEMETRIA_CONTRATO_FUTURO'
+export const TELEMETRIA_TRAVA_OCUPADA = 'OMNI_TELEMETRIA_TRAVA_OCUPADA'
+
+function contrato(schemaVersion, arquivo, profiles, { legacyRuns }) {
+  return Object.freeze({
+    schemaVersion,
+    arquivo,
+    profiles,
+    names: new Set(Object.keys(profiles)),
+    stages: new Set(Object.values(profiles).flat()),
+    legacyRuns
+  })
+}
+
+// v2: o arquivo que a raiz 0.44.2 também lê e grava, com a manutenção de 4 etapas. Ela põe em
+// quarentena e substitui o arquivo inteiro diante de etapa que não conhece ou de schema mais novo;
+// por isso ele segue v2 e só recebe os perfis cujas etapas o v3 não mudou (a reconciliação).
+const V2 = contrato(2, 'self-repair-runs.json', SELF_REPAIR_PROFILES_V2, { legacyRuns: true })
+// v3 (EN3.4): arquivo próprio para os perfis que mudaram, hoje a manutenção com as 6 etapas que o
+// hook de varredura executa. A raiz antiga não o lê.
+const V3 = contrato(3, 'self-repair-runs-v3.json', SELF_REPAIR_PROFILES, { legacyRuns: false })
+
+function mesmasEtapas(a, b) {
+  return Array.isArray(a) && Array.isArray(b) &&
+    a.length === b.length && a.every((stage, index) => stage === b[index])
+}
+
+function contratoDoPerfil(profile) {
+  if (!V3.names.has(profile)) return null
+  return mesmasEtapas(V2.profiles[profile], V3.profiles[profile]) ? V2 : V3
+}
 
 function now(value) {
   return value ? new Date(value).toISOString() : new Date().toISOString()
@@ -45,8 +78,8 @@ function privacy() {
   }
 }
 
-function validStagePayload(item, { allowLegacyUnknown = false } = {}) {
-  const known = KNOWN_STAGES.has(item?.stage) || (allowLegacyUnknown && item?.stage === 'legacy-unknown')
+function validStagePayload(item, c, { allowLegacyUnknown = false } = {}) {
+  const known = c.stages.has(item?.stage) || (allowLegacyUnknown && item?.stage === 'legacy-unknown')
   return Boolean(
     item &&
     known &&
@@ -59,30 +92,31 @@ function validStagePayload(item, { allowLegacyUnknown = false } = {}) {
   )
 }
 
-function normalizedStage(item, { legacy = false } = {}) {
-  const stage = KNOWN_STAGES.has(item.stage) ? item.stage : legacy ? 'legacy-unknown' : item.stage
+function normalizedStage(item, c, { legacy = false } = {}) {
+  const stage = c.stages.has(item.stage) ? item.stage : legacy ? 'legacy-unknown' : item.stage
   return item.status === 'fulfilled'
     ? { stage, status: 'fulfilled', resultFingerprint: item.resultFingerprint }
     : { stage, status: 'rejected', errorFingerprint: item.errorFingerprint }
 }
 
-function normalizeProfileRun(run) {
+function normalizeProfileRun(run, c) {
   if (
     !RUN_ID.test(run?.id ?? '') ||
-    !PROFILES.has(run?.profile) ||
+    !c.names.has(run?.profile) ||
     !EVENTS.has(run?.event) ||
     !validDate(run?.executedAt) ||
     !Array.isArray(run?.stages) ||
-    !run.stages.every((item) => validStagePayload(item)) ||
+    !run.stages.every((item) => validStagePayload(item, c)) ||
     !validPrivacy(run?.privacy)
-  ) throw new Error('Rodada classificada de autocorrecao fora do contrato v2.')
+  ) throw new Error(`Rodada classificada de autocorrecao fora do contrato v${c.schemaVersion}.`)
 
   const summary = summarizeSelfRepairRun(
     run.profile,
-    run.stages.map(({ stage, status }) => ({ stage, status }))
+    run.stages.map(({ stage, status }) => ({ stage, status })),
+    c.profiles
   )
   const byStage = new Map(run.stages.map((item) => [item.stage, item]))
-  const stages = SELF_REPAIR_PROFILES[run.profile].map((stage) => normalizedStage(byStage.get(stage)))
+  const stages = c.profiles[run.profile].map((stage) => normalizedStage(byStage.get(stage), c))
   return {
     id: run.id,
     profile: summary.profile,
@@ -96,18 +130,18 @@ function normalizeProfileRun(run) {
   }
 }
 
-function normalizeLegacyRun(run) {
+function normalizeLegacyRun(run, c) {
   if (
     !RUN_ID.test(run?.id ?? '') ||
     run?.profile !== 'legacy-unclassified' ||
     !EVENTS.has(run?.event) ||
     !validDate(run?.executedAt) ||
     !Array.isArray(run?.stages) ||
-    !run.stages.every((item) => validStagePayload(item, { allowLegacyUnknown: true })) ||
+    !run.stages.every((item) => validStagePayload(item, c, { allowLegacyUnknown: true })) ||
     !validPrivacy(run?.privacy)
-  ) throw new Error('Rodada legada de autocorrecao fora do contrato v2.')
+  ) throw new Error(`Rodada legada de autocorrecao fora do contrato v${c.schemaVersion}.`)
 
-  const stages = run.stages.map((item) => normalizedStage(item, { legacy: true }))
+  const stages = run.stages.map((item) => normalizedStage(item, c, { legacy: true }))
   const completedStages = stages.filter((item) => item.status === 'fulfilled').length
   const failedStages = stages.length - completedStages
   return {
@@ -127,34 +161,36 @@ function normalizeLegacyRun(run) {
   }
 }
 
-function emptyStore(at = now()) {
+function emptyStore(c, at = now()) {
   return {
-    schemaVersion: SCHEMA_VERSION,
-    store: { id: 'omni-local-self-repair-telemetry', createdAt: at, updatedAt: at },
+    schemaVersion: c.schemaVersion,
+    store: { id: STORE_ID, createdAt: at, updatedAt: at },
     runs: [],
-    legacyRuns: []
+    ...(c.legacyRuns ? { legacyRuns: [] } : {})
   }
 }
 
-function normalizeV2Store(value, at = now()) {
+function normalizeStore(value, c, at = now()) {
   if (
-    value?.schemaVersion !== SCHEMA_VERSION ||
-    value.store?.id !== 'omni-local-self-repair-telemetry' ||
+    value?.schemaVersion !== c.schemaVersion ||
+    value.store?.id !== STORE_ID ||
     !validDate(value.store?.createdAt) ||
     !validDate(value.store?.updatedAt) ||
     !Array.isArray(value.runs) ||
-    !Array.isArray(value.legacyRuns)
-  ) throw new Error('Telemetria de autocorrecao fora do contrato v2.')
+    (c.legacyRuns ? !Array.isArray(value.legacyRuns) : value.legacyRuns !== undefined)
+  ) throw new Error(`Telemetria de autocorrecao fora do contrato v${c.schemaVersion}.`)
 
   const normalized = {
-    schemaVersion: SCHEMA_VERSION,
+    schemaVersion: c.schemaVersion,
     store: {
-      id: 'omni-local-self-repair-telemetry',
+      id: STORE_ID,
       createdAt: value.store.createdAt,
       updatedAt: value.store.updatedAt
     },
-    runs: value.runs.slice(-MAXIMUM_RUNS).map(normalizeProfileRun),
-    legacyRuns: value.legacyRuns.slice(-MAXIMUM_RUNS).map(normalizeLegacyRun)
+    runs: value.runs.slice(-MAXIMUM_RUNS).map((run) => normalizeProfileRun(run, c)),
+    ...(c.legacyRuns
+      ? { legacyRuns: value.legacyRuns.slice(-MAXIMUM_RUNS).map((run) => normalizeLegacyRun(run, c)) }
+      : {})
   }
   const changed = JSON.stringify(normalized) !== JSON.stringify(value)
   if (changed) normalized.store.updatedAt = at
@@ -190,11 +226,12 @@ function safeMigratedRunId(value) {
     : `self-repair-run-legacy-${hash(value).slice(0, 24)}`
 }
 
+// O v1 migra para o arquivo v2, com o contrato que a raiz antiga também aplica.
 function inferProfile(stages) {
   if (!Array.isArray(stages)) return null
   const ids = stages.map((item) => item.stage)
-  if (ids.some((id) => !KNOWN_STAGES.has(id)) || new Set(ids).size !== ids.length) return null
-  for (const [profile, expected] of Object.entries(SELF_REPAIR_PROFILES)) {
+  if (ids.some((id) => !V2.stages.has(id)) || new Set(ids).size !== ids.length) return null
+  for (const [profile, expected] of Object.entries(V2.profiles)) {
     if (ids.length === expected.length && expected.every((stage) => ids.includes(stage))) return profile
   }
   return null
@@ -207,18 +244,18 @@ function migrateV1Run(run) {
     profile: profile ?? 'legacy-unclassified',
     event: run.event,
     executedAt: run.executedAt,
-    stages: run.stages.map((item) => normalizedStage(item, { legacy: profile === null })),
+    stages: run.stages.map((item) => normalizedStage(item, V2, { legacy: profile === null })),
     privacy: privacy()
   }
   return profile === null
-    ? normalizeLegacyRun(migrated)
-    : normalizeProfileRun(migrated)
+    ? normalizeLegacyRun(migrated, V2)
+    : normalizeProfileRun(migrated, V2)
 }
 
 function migrateV1Store(value, at = now()) {
   if (
     value?.schemaVersion !== LEGACY_SCHEMA_VERSION ||
-    value.store?.id !== 'omni-local-self-repair-telemetry' ||
+    value.store?.id !== STORE_ID ||
     !validDate(value.store?.createdAt) ||
     !validDate(value.store?.updatedAt) ||
     !Array.isArray(value.runs) ||
@@ -233,9 +270,9 @@ function migrateV1Store(value, at = now()) {
     else classified.push(migrated)
   }
   return {
-    schemaVersion: SCHEMA_VERSION,
+    schemaVersion: V2.schemaVersion,
     store: {
-      id: 'omni-local-self-repair-telemetry',
+      id: STORE_ID,
       createdAt: value.store.createdAt,
       updatedAt: at
     },
@@ -244,9 +281,17 @@ function migrateV1Store(value, at = now()) {
   }
 }
 
-export function caminhoDaTelemetriaAutocorrecao(casa) {
+function caminho(casa, c) {
   if (!isAbsolute(casa ?? '')) throw new Error('A casa do Omni precisa usar caminho absoluto.')
-  return join(casa, 'audits', 'self-repair-runs.json')
+  return join(casa, 'audits', c.arquivo)
+}
+
+export function caminhoDaTelemetriaAutocorrecao(casa) {
+  return caminho(casa, V2)
+}
+
+export function caminhoDaTelemetriaAutocorrecaoV3(casa) {
+  return caminho(casa, V3)
 }
 
 async function persist(path, store) {
@@ -267,7 +312,7 @@ async function persist(path, store) {
   }
 }
 
-async function quarantineAndReplace(path, reason, at = now()) {
+async function quarantineAndReplace(path, c, reason, at = now()) {
   await mkdir(dirname(path), { recursive: true })
   const safeTimestamp = at.replace(/[:.]/g, '-')
   const quarantine = `${path}.quarantine-${reason}-${safeTimestamp}-${randomUUID()}`
@@ -276,25 +321,35 @@ async function quarantineAndReplace(path, reason, at = now()) {
   } catch (error) {
     if (error?.code !== 'ENOENT') throw error
   }
-  const replacement = emptyStore(at)
+  const replacement = emptyStore(c, at)
   await persist(path, replacement)
   return replacement
 }
 
-function quarantineReason(value, error) {
-  if (value?.schemaVersion > SCHEMA_VERSION) return 'future-schema'
-  if (value?.schemaVersion === LEGACY_SCHEMA_VERSION) return 'invalid-v1'
-  if (value?.schemaVersion === SCHEMA_VERSION) return 'invalid-v2'
+function quarantineReason(value, error, c) {
+  if (c.legacyRuns && value?.schemaVersion === LEGACY_SCHEMA_VERSION) return 'invalid-v1'
+  if (value?.schemaVersion === c.schemaVersion) return `invalid-v${c.schemaVersion}`
   return error instanceof SyntaxError ? 'invalid-json' : 'unsupported-schema'
 }
 
-async function loadUnderLock(casa, { at = now() } = {}) {
-  const path = caminhoDaTelemetriaAutocorrecao(casa)
+function contratoFuturo(value, c) {
+  return typeof value?.schemaVersion === 'number' && value.schemaVersion > c.schemaVersion
+}
+
+function erroContratoFuturo(c) {
+  return Object.assign(
+    new Error(`Telemetria de autocorrecao com contrato mais novo que o v${c.schemaVersion} desta raiz; nada foi gravado.`),
+    { code: TELEMETRIA_CONTRATO_FUTURO }
+  )
+}
+
+async function loadUnderLock(casa, c, { at = now() } = {}) {
+  const path = caminho(casa, c)
   let raw
   try {
     raw = await readFile(path, 'utf8')
   } catch (error) {
-    if (error?.code === 'ENOENT') return emptyStore(at)
+    if (error?.code === 'ENOENT') return emptyStore(c, at)
     throw error
   }
 
@@ -302,53 +357,80 @@ async function loadUnderLock(casa, { at = now() } = {}) {
   try {
     value = JSON.parse(raw)
   } catch (error) {
-    return quarantineAndReplace(path, quarantineReason(null, error), at)
+    return quarantineAndReplace(path, c, quarantineReason(null, error, c), at)
   }
 
-  if (value?.schemaVersion === LEGACY_SCHEMA_VERSION) {
+  if (contratoFuturo(value, c)) throw erroContratoFuturo(c)
+  if (c.legacyRuns && value?.schemaVersion === LEGACY_SCHEMA_VERSION) {
     let migrated
     try {
       migrated = migrateV1Store(value, at)
     } catch (error) {
-      return quarantineAndReplace(path, quarantineReason(value, error), at)
+      return quarantineAndReplace(path, c, quarantineReason(value, error, c), at)
     }
     await persist(path, migrated)
     return migrated
   }
-  if (value?.schemaVersion === SCHEMA_VERSION) {
+  if (value?.schemaVersion === c.schemaVersion) {
     let normalized
     try {
-      normalized = normalizeV2Store(value, at)
+      normalized = normalizeStore(value, c, at)
     } catch (error) {
-      return quarantineAndReplace(path, quarantineReason(value, error), at)
+      return quarantineAndReplace(path, c, quarantineReason(value, error, c), at)
     }
     if (normalized.changed) await persist(path, normalized.store)
     return normalized.store
   }
-  return quarantineAndReplace(path, quarantineReason(value), at)
+  return quarantineAndReplace(path, c, quarantineReason(value, undefined, c), at)
 }
 
-async function safeReadOnlySnapshot(casa, at = now()) {
-  const path = caminhoDaTelemetriaAutocorrecao(casa)
+async function lerArquivo(casa, c) {
+  try {
+    return { store: await loadUnderLock(casa, c) }
+  } catch (error) {
+    if (error?.code === TELEMETRIA_CONTRATO_FUTURO) return { store: emptyStore(c), aviso: TELEMETRIA_CONTRATO_FUTURO }
+    throw error
+  }
+}
+
+async function safeReadOnlySnapshot(casa, c, at = now()) {
+  const path = caminho(casa, c)
   try {
     const value = JSON.parse(await readFile(path, 'utf8'))
-    if (value?.schemaVersion === LEGACY_SCHEMA_VERSION) return migrateV1Store(value, at)
-    if (value?.schemaVersion === SCHEMA_VERSION) return normalizeV2Store(value, at).store
-    return emptyStore(at)
+    if (contratoFuturo(value, c)) return { store: emptyStore(c, at), aviso: TELEMETRIA_CONTRATO_FUTURO }
+    if (c.legacyRuns && value?.schemaVersion === LEGACY_SCHEMA_VERSION) return { store: migrateV1Store(value, at) }
+    if (value?.schemaVersion === c.schemaVersion) return { store: normalizeStore(value, c, at).store }
+    return { store: emptyStore(c, at) }
   } catch {
-    return emptyStore(at)
+    return { store: emptyStore(c, at) }
   }
+}
+
+// A leitura devolve a forma do v2 (schemaVersion, store, legacyRuns) com as rodadas dos dois
+// arquivos juntas, em ordem de execução; o aviso diz que um deles ficou de fora por ser mais novo.
+function vistaUnica(v2, v3) {
+  const runs = [...v2.store.runs, ...v3.store.runs]
+    .map((run, ordem) => ({ run, ordem }))
+    .sort((a, b) => Date.parse(a.run.executedAt) - Date.parse(b.run.executedAt) || a.ordem - b.ordem)
+    .map(({ run }) => run)
+  const aviso = v2.aviso ?? v3.aviso
+  return { ...v2.store, runs, ...(aviso ? { aviso } : {}) }
 }
 
 async function lock(casa) {
   const path = join(casa, 'audits', 'self-repair-runs.lock')
-  return acquireLocalFileLock(path, {
-    acquisitionTimeoutMs: 2_000,
-    retryDelayMs: 25,
-    staleLockMs: 30_000,
-    heartbeatMs: 5_000,
-    timeoutMessage: 'A telemetria de autocorrecao esta ocupada por outra escrita.'
-  })
+  try {
+    return await acquireLocalFileLock(path, {
+      acquisitionTimeoutMs: 2_000,
+      retryDelayMs: 25,
+      staleLockMs: 30_000,
+      heartbeatMs: 5_000,
+      timeoutMessage: 'A telemetria de autocorrecao esta ocupada por outra escrita.'
+    })
+  } catch (error) {
+    if (error?.name === 'LocalJsonLockTimeoutError' && error.code === undefined) error.code = TELEMETRIA_TRAVA_OCUPADA
+    throw error
+  }
 }
 
 export async function lerTelemetriaAutocorrecao(casa) {
@@ -356,11 +438,14 @@ export async function lerTelemetriaAutocorrecao(casa) {
   try {
     held = await lock(casa)
   } catch (error) {
-    if (error?.name === 'LocalJsonLockTimeoutError') return safeReadOnlySnapshot(casa)
+    if (error?.name === 'LocalJsonLockTimeoutError') {
+      const at = now()
+      return vistaUnica(await safeReadOnlySnapshot(casa, V2, at), await safeReadOnlySnapshot(casa, V3, at))
+    }
     throw error
   }
   try {
-    return await loadUnderLock(casa)
+    return vistaUnica(await lerArquivo(casa, V2), await lerArquivo(casa, V3))
   } finally {
     await held.release()
   }
@@ -372,7 +457,8 @@ export async function registrarTelemetriaAutocorrecao(casa, {
   stages,
   at
 } = {}) {
-  if (!PROFILES.has(profile)) throw new Error('Perfil de autocorrecao fora do contrato.')
+  const c = contratoDoPerfil(profile)
+  if (!c) throw new Error('Perfil de autocorrecao fora do contrato.')
   if (!EVENTS.has(event)) throw new Error('Evento de autocorrecao fora do contrato.')
   if (!Array.isArray(stages)) throw new Error('Etapas de autocorrecao precisam ser uma lista.')
   const timestamp = now(at)
@@ -383,15 +469,15 @@ export async function registrarTelemetriaAutocorrecao(casa, {
     executedAt: timestamp,
     stages,
     privacy: privacy()
-  })
+  }, c)
   const held = await lock(casa)
   try {
-    const path = caminhoDaTelemetriaAutocorrecao(casa)
-    const store = await loadUnderLock(casa, { at: timestamp })
+    const path = caminho(casa, c)
+    const store = await loadUnderLock(casa, c, { at: timestamp })
     store.runs.push(run)
     store.runs = store.runs.slice(-MAXIMUM_RUNS)
     store.store.updatedAt = timestamp
-    const normalized = normalizeV2Store(store, timestamp).store
+    const normalized = normalizeStore(store, c, timestamp).store
     await persist(path, normalized)
     return run
   } finally {

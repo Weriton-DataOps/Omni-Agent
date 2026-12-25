@@ -12,7 +12,18 @@ import { verificarIntegridadeRelease } from './integridade-release.mjs'
 import { pareceConterSegredo } from './memoria.mjs'
 import { resolverImplementacaoOperacionalAuditoria } from './auditoria-autocorrecao.mjs'
 import { validarSuite } from './eval-personalidade.mjs'
+import {
+  commitarEntradaIsolada,
+  desfazerRefIsolada,
+  desligarMaterializacaoIsolada,
+  diferencasDoCheckout,
+  executarGit,
+  fotografarCheckout,
+  lerBlobDoCommit,
+  lerChaveIsolamento
+} from './ramo-isolado.mjs'
 import { registrarRecibo } from './recibos-evolucao.mjs'
+import { registrarArtefatoDaEntidade, registrarEntidadeDaCandidata } from './registro-entidades.mjs'
 
 // Materializações que viram conhecimento ativo local (regra, procedimento, caso de eval) entram
 // no ledger recibo-com-veto. Personalidade fica de fora aqui: ela tem o próprio fluxo revisado.
@@ -220,6 +231,26 @@ function referenciaDaEntrada(path, collection, item, candidate) {
   }
 }
 
+// Mudança de fonte (rota, hook, runtime, capacidade) não vira arquivo aqui: a candidata só passa a
+// exigir implementação auditada. Vale para o caminho do CLI e para a materialização isolada.
+async function marcarImplementacaoNecessaria(casa, id, candidate, sourceTarget) {
+  const marked = await marcarMelhoriaOperacional(casa, id, {
+    status: 'implementation-required',
+    artifact: sourceTarget
+  })
+  return {
+    result: 'implementation-required',
+    candidateId: id,
+    destination: candidate.destination,
+    route: {
+      kind: 'source-change',
+      targetHint: sourceTarget,
+      requiredGates: ['patch', 'regression-test', 'full-suite', 'release-fingerprint', 'installed-readback']
+    },
+    candidate: marked.candidate
+  }
+}
+
 export async function materializarMelhoriaOperacional(casa, id, repoRoot) {
   const root = await validarRepositorio(repoRoot)
   const cycle = await lerCicloOperacional(casa)
@@ -228,23 +259,7 @@ export async function materializarMelhoriaOperacional(casa, id, repoRoot) {
   if (candidate.status !== 'ready') return { result: 'not-ready', candidate }
   if (pareceConterSegredo(candidate.statement)) throw new Error('Melhoria contem material sensivel.')
   const sourceTarget = SOURCE_CHANGE_DESTINATIONS[candidate.destination]
-  if (sourceTarget) {
-    const marked = await marcarMelhoriaOperacional(casa, id, {
-      status: 'implementation-required',
-      artifact: sourceTarget
-    })
-    return {
-      result: 'implementation-required',
-      candidateId: id,
-      destination: candidate.destination,
-      route: {
-        kind: 'source-change',
-        targetHint: sourceTarget,
-        requiredGates: ['patch', 'regression-test', 'full-suite', 'release-fingerprint', 'installed-readback']
-      },
-      candidate: marked.candidate
-    }
-  }
+  if (sourceTarget) return marcarImplementacaoNecessaria(casa, id, candidate, sourceTarget)
   const destination = DESTINATIONS[candidate.destination]
   if (!destination) return { result: 'local-only', candidate }
   const release = await adquirirTravaRepositorio(root)
@@ -331,6 +346,135 @@ export async function materializarMelhoriaConfigurada(casa, id) {
   const configuration = await lerRepositorioCanonico(casa)
   if (configuration.status !== 'configured') return { result: 'unconfigured', candidateId: id }
   return materializarMelhoriaOperacional(casa, id, configuration.sourceRepository)
+}
+
+function casosCanonicosDoCommit(root, commitSha, git) {
+  const blob = lerBlobDoCommit(root, commitSha, 'contratos/eval/personalidade.json', git)
+  if (!blob) return new Set()
+  const document = validarSuite(JSON.parse(blob.toString('utf8')))
+  return new Set(document.cases.map((item) => item?.id).filter((caseId) => typeof caseId === 'string'))
+}
+
+/**
+ * EN3.5 (AC21, P1-7): a manutenção materializa a evolução num ramo isolado com commit local, nunca no
+ * checkout de trabalho do dono e nunca com push. O baseline limpo (mesmo portão de hoje, sem exceção)
+ * é a base do commit. V1: "materializado" só com commit verificado e impressão do conteúdo, gravados
+ * no registro de entidades (EN3.3). Se a fotografia do checkout mudar durante a operação, a ref é
+ * desfeita, a materialização isolada é desligada e quem chama deixa o job em preparado.
+ */
+export async function materializarMelhoriaIsolada(casa, id, { baseline, at, git = executarGit } = {}) {
+  const configuration = await lerRepositorioCanonico(casa)
+  if (configuration.status !== 'configured') return { result: 'unconfigured', candidateId: id }
+  const root = configuration.sourceRepository
+  const chave = await lerChaveIsolamento(casa)
+  if (chave.state !== 'enabled') {
+    return { result: 'isolated-materialization-disabled', candidateId: id, reason: chave.reason }
+  }
+  const cycle = await lerCicloOperacional(casa)
+  const candidate = cycle.improvementCandidates.find((item) => item.id === id)
+  if (!candidate) throw new Error(`Melhoria operacional inexistente: ${id}`)
+  if (candidate.status !== 'ready') return { result: 'not-ready', candidate }
+  if (pareceConterSegredo(candidate.statement)) throw new Error('Melhoria contem material sensivel.')
+  const sourceTarget = SOURCE_CHANGE_DESTINATIONS[candidate.destination]
+  if (sourceTarget) return marcarImplementacaoNecessaria(casa, id, candidate, sourceTarget)
+  const destination = DESTINATIONS[candidate.destination]
+  if (!destination) return { result: 'local-only', candidate }
+  if (!/^[a-f0-9]{40,64}$/.test(baseline?.commitSha ?? '')) {
+    throw new Error('Materializacao isolada exige o baseline limpo capturado antes.')
+  }
+  // V2: colisão de chave deixa a entidade ambígua e pendente; nada é fundido por texto.
+  const entidade = await registrarEntidadeDaCandidata(casa, candidate, { at })
+  if (entidade.status === 'ambiguous-pending') {
+    return { result: 'ambiguous-entity', candidateId: id, entityId: entidade.id }
+  }
+  const [directory, area, file, collection] = destination
+  const portablePath = [directory, area, file].join('/')
+  const release = await adquirirTravaRepositorio(root)
+  let commit
+  try {
+    const antes = fotografarCheckout(root, git)
+    const verificarVazamento = async () => {
+      const vazou = diferencasDoCheckout(antes, fotografarCheckout(root, git))
+      if (vazou.length === 0) return null
+      if (commit?.result === 'committed') desfazerRefIsolada(root, commit, git)
+      await desligarMaterializacaoIsolada(casa, { motivo: 'isolated-tree-leaked', diferencas: vazou, at })
+      return { result: 'isolated-tree-leaked', candidateId: id, changed: vazou, checkout: 'changed' }
+    }
+    try {
+      const canonicalCaseIds = candidate.destination === 'personality' || candidate.destination === 'eval'
+        ? casosCanonicosDoCommit(root, baseline.commitSha, git)
+        : new Set()
+      commit = await commitarEntradaIsolada({
+        root,
+        baseCommitSha: baseline.commitSha,
+        caminho: portablePath,
+        colecao: collection,
+        entrada: artefato(candidate, canonicalCaseIds),
+        mesmaEntradaPorTexto: (item) => item?.id !== candidate.id && mesmoArtefato(item, candidate),
+        mensagem: `evolucao(omni): ${candidate.destination} ${id} [isolada, sem push]`,
+        git
+      })
+    } catch (error) {
+      // Falha no meio do encanamento também passa pela fotografia: vazamento nunca fica escondido.
+      const vazamento = await verificarVazamento()
+      if (vazamento) return vazamento
+      throw error
+    }
+    const vazamento = await verificarVazamento()
+    if (vazamento) return vazamento
+  } finally {
+    await release()
+  }
+  if (commit.result === 'ambiguous-entry') {
+    return { result: 'ambiguous-entity', candidateId: id, entityId: entidade.id, reason: 'text-equal-entry-with-other-id' }
+  }
+  const registrado = await registrarArtefatoDaEntidade(casa, candidate, {
+    path: commit.path,
+    branch: commit.branch,
+    commitSha: commit.commitSha,
+    baseCommitSha: commit.parentSha,
+    blobSha: commit.blobSha,
+    contentFingerprint: commit.contentFingerprint,
+    entryFingerprint: commit.entryFingerprint
+  }, { at })
+  if (registrado.result !== 'recorded') {
+    return { result: 'ambiguous-entity', candidateId: id, entityId: entidade.id }
+  }
+  const reference = referenciaDaEntrada(portablePath, collection, { id: candidate.id }, candidate)
+  const marked = await marcarMelhoriaOperacional(casa, id, {
+    status: 'materialized-pending-release',
+    artifactRef: reference
+  })
+  const reciboKind = RECIBO_POR_DESTINO_OPERACIONAL[candidate.destination]
+  if (reciboKind) {
+    try {
+      await registrarRecibo(casa, {
+        kind: reciboKind,
+        summary: `Incorporei no ramo isolado ${candidate.destination}: "${String(candidate.statement ?? '').slice(0, 180)}"`,
+        reason: `Melhoria operacional ${id} materializada em ${portablePath} no ramo omni/evolucao (commit ${commit.commitSha.slice(0, 12)}), sem tocar o checkout e sem push.`,
+        subjectId: id,
+        revert: { strategy: 'contract-revert', ref: `${portablePath}#${id}` }
+      })
+    } catch {
+      // Retrovisor opcional: um recibo que não grava não pode desfazer a materialização.
+    }
+  }
+  return {
+    result: 'materialized-pending-release',
+    candidateId: id,
+    destination: candidate.destination,
+    artifact: portablePath,
+    artifactRef: reference,
+    isolated: {
+      branch: commit.branch,
+      commitSha: commit.commitSha,
+      contentFingerprint: commit.contentFingerprint,
+      reused: commit.result === 'reused'
+    },
+    checkout: 'untouched',
+    candidate: marked.candidate,
+    next: ['owner-review', 'owner-merge', 'release', 'installed-readback']
+  }
 }
 
 export async function registrarImplementacaoOperacional(casa, id, repoRoot, artifactPath, {

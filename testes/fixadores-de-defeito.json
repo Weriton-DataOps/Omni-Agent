@@ -12,32 +12,6 @@
   },
   "fixadores": [
     {
-      "id": "F02",
-      "arquivo": "testes/aprendizado-resultados.test.mjs",
-      "ancora": "cinco lições ativadas não exigem Git limpo, release ou nova autorização; código não é promovido",
-      "linhas": "50-68 (asserção 65)",
-      "afirmaHoje": "todo job do funil vira state learned com learningReceipt; o aprendido engole o job",
-      "defeito": "aprendido como sumidouro: a release fica parada",
-      "refs": ["E1", "V3", "P1-13"],
-      "acDaCorrecao": "AC18, AC19, AC21",
-      "acao": "inverter",
-      "inverteEm": "EN3.8",
-      "depois": "lição e artefato com estados separados; o job segue na fila do 10; ficam as partes válidas do mesmo teste (lição local não exige Git limpo; runtime-fix não é promovido)"
-    },
-    {
-      "id": "F03",
-      "arquivo": "testes/automacao-melhorias.test.mjs",
-      "ancora": "job legado sem prova de prebaseline fica classificado sem retry cego",
-      "linhas": "427-473 (asserções 461-468)",
-      "afirmaHoje": "legacy-unrecoverable com releaseAttempts 0 e releaseRetryAt null, sem estado terminal",
-      "defeito": "inanição: o item que não anda não vai a terminal com motivo nem libera a fila",
-      "refs": ["E2", "V4", "P1-13"],
-      "acDaCorrecao": "AC18, AC19, AC21",
-      "acao": "inverter",
-      "inverteEm": "EN3.8",
-      "depois": "estado terminal com motivo; a fila é liberada; nenhuma exceção fora de tratamento"
-    },
-    {
       "id": "F04",
       "arquivo": "testes/automacao-melhorias.test.mjs",
       "ancora": "pipeline serializa duas regras prontas ate a primeira release ficar instalada",
@@ -76,74 +50,6 @@
       "acao": "inverter",
       "inverteEm": "EN5.8",
       "depois": "estado explícito de não corrigível automaticamente, sem job de implementação"
-    },
-    {
-      "id": "F07",
-      "arquivo": "testes/hook-varredura.test.mjs",
-      "ancora": "function dependencies",
-      "linhas": "16-36 (dublê em 31-34) e 51",
-      "afirmaHoje": "o dublê da telemetria aceita a rodada de 6 etapas e :51 afirma telemetry persisted; a telemetria real (perfil maintenance com 4 etapas) recusa a rodada",
-      "defeito": "manutenção invisível: a rodada inteira é recusada e o teste fica verde por causa do dublê",
-      "refs": ["P1-6", "R5", "Q5", "C8.2", "P1-13"],
-      "acDaCorrecao": "AC20",
-      "acao": "inverter",
-      "inverteEm": "EN3.4",
-      "depois": "o teste usa a telemetria real; a rodada com as 6 etapas grava"
-    },
-    {
-      "id": "F10",
-      "arquivo": "testes/automacao-falhas.test.mjs",
-      "ancora": "eval concluido nao rouba do subagente o fechamento com evidencia",
-      "linhas": "422-458 (asserções 447-454)",
-      "afirmaHoje": "o job conclui com o id de evidência sem ler a delegação (relatada, verificada, encerrada)",
-      "defeito": "retorno delegado fecha sem evidência do destino",
-      "refs": ["X1", "P1-10"],
-      "acDaCorrecao": "AC18",
-      "acao": "inverter",
-      "inverteEm": "EN3.1",
-      "depois": "relatada, verificada pelo Omni, encerrada; o job conclui depois"
-    },
-    {
-      "id": "F12",
-      "arquivo": "testes/ciclo-operacional.test.mjs",
-      "ancora": "SubagentStop produz relato, nunca sucesso; execução sem ciclo verificável falha",
-      "linhas": "252-301",
-      "afirmaHoje": "testa observarDelegacao, que não tem chamador no runtime (só testes)",
-      "defeito": "teste verde de código morto",
-      "refs": ["P1-13", "seção 07 (X1 a X18)"],
-      "acDaCorrecao": "AC18",
-      "acao": "remover",
-      "inverteEm": "EN3.1",
-      "depois": "o teste sai junto com a função",
-      "observacao": "testes/auditoria-sistema.test.mjs:483 usa observarDelegacao só como preparo do achado unverified-delegations; ao remover a função, trocar esse preparo no mesmo commit (não é fixador). O G8 não nomeia a EN que remove a função; EN3.1 é a leitura mais próxima (ciclo-operacional.mjs:1448-1485)"
-    },
-    {
-      "id": "F13",
-      "arquivo": "testes/executor-eval-personalidade.test.mjs",
-      "ancora": "autonomia reprovada sem diretiva do juiz ganha correcao canonica em vez de esgotar",
-      "linhas": "207-248 (asserções 233, 241, 244)",
-      "afirmaHoje": "a correção de personalidade aplica a diretiva assume-authorized-operation e o prompt retestado traz o texto dela",
-      "defeito": "texto de autoridade no dicionário de personalidade",
-      "refs": ["V29", "P1-9"],
-      "acDaCorrecao": "AC15",
-      "acao": "inverter",
-      "inverteEm": "EN2.3",
-      "depois": "nenhum ajuste aprendido traz texto de autoridade; o caso de eval mede pela política",
-      "observacao": "não estava na lista da r34; achado ao confirmar o 'nos pontos válidos' do EN2.3 (executor-eval-personalidade.mjs:66, ajustes-personalidade.mjs:27)"
-    },
-    {
-      "id": "F14",
-      "arquivo": "testes/self-repair-run.typescript.test.ts",
-      "ancora": "perfis exatos derivam saude e contagens em ordem canonica",
-      "linhas": "29-38",
-      "afirmaHoje": "perfil maintenance com 2 etapas recusadas soma completedStages 2, ou seja, o perfil de 4 etapas",
-      "defeito": "contrato da telemetria conhece 4 das 6 etapas reais",
-      "refs": ["P1-6", "R5", "Q5", "C8.2"],
-      "acDaCorrecao": "AC20",
-      "acao": "inverter",
-      "inverteEm": "EN3.4",
-      "depois": "contagens do perfil com as 6 etapas",
-      "observacao": "não estava na lista da r34; só roda depois de build:test:ts, que não é executado nesta entrega"
     }
   ],
   "coberturaFaltante": [
@@ -167,20 +73,24 @@
     { "arquivo": "testes/automacao-melhorias.test.mjs", "linhas": [244, 904], "motivo": "regressão do EN1.6, EN3.5 e EN3.8" },
     { "arquivo": "testes/automacao-melhorias.test.mjs", "linhas": [319], "motivo": "a serialização da release é regressão do EN5.6; só o bloqueio do preparo é fixador (F04)" },
     { "arquivo": "testes/executor-eval-personalidade.test.mjs", "linhas": [79, 109, 332, 389, 433, 513, 555, 611, 658], "motivo": "pontos válidos (EN2.3); o dublê releasePreparada devolve published-loaded-verified e muda de valor quando o contrato de publicação mudar (EN1.5, EN5.8), sem mudar a asserção de cada caso" },
-    { "arquivo": "testes/hook-varredura.test.mjs", "linhas": [38, 54, 68, 93, 113, 141, 158, 172], "motivo": "ordem, isolamento de falha, sigilo e single-flight; só o dublê e a asserção :51 são fixadores (F07)" },
-    { "arquivo": "testes/automacao-falhas.test.mjs", "linhas": [35, 55, 173, 218, 232, 260, 281, 368, 403, 460], "motivo": "asserções válidas; os que usam iniciarTrabalhoReal mudaram só pelo helper (F08, invertido no EN3.1)" },
+    { "arquivo": "testes/hook-varredura.test.mjs", "linhas": [38, 54, 68, 93, 113, 141, 158, 172], "motivo": "ordem, isolamento de falha, sigilo e single-flight; o dublê da telemetria e a asserção :51 eram o fixador F07, invertido no EN3.4 (telemetria real numa casa temporária; a rodada com as 6 etapas grava no arquivo v3). Linhas da base" },
+    { "arquivo": "testes/automacao-falhas.test.mjs", "linhas": [35, 55, 173, 218, 232, 260, 281, 368, 403, 460], "motivo": "asserções válidas; os que usam iniciarTrabalhoReal mudaram só pelo helper (F08, invertido no EN3.1). Exceção: o lease expirado (:281 na base) afirmava a delegação failed; o EN3.1 (X9) passou a afirmar blocked, sem falha só por falta de evidência" },
     { "arquivo": "testes/ciclo-operacional.test.mjs", "linhas": [429, 626], "motivo": "regressão do EN3.1" },
     { "arquivo": "testes/varredura-diaria.test.mjs", "linhas": [296], "motivo": "retomada do cursor sem revarrer é comportamento certo do V36; vigiar no EN5.12 a linha de ativação de 27/08 lida no dia 28" },
     { "arquivo": "testes/adaptador-claude-delegacao.test.mjs", "linhas": [46], "motivo": "contrato da correlação explícita por delegation_id (ramo válido)" },
     { "arquivo": "testes/porta-delegacao.test.mjs", "linhas": [196], "motivo": "correlação explícita e recusa de evento sem id conhecido" },
     { "arquivo": "testes/release-session.test.mjs", "linhas": [9], "motivo": "válido como está; ganha o caso do Q17 (C01)" },
-    { "arquivo": "testes/self-repair-run.typescript.test.ts", "linhas": [41, 68], "motivo": "recusa de etapa ausente, extra, duplicada ou desconhecida e de perfil forjado" }
+    { "arquivo": "testes/self-repair-run.typescript.test.ts", "linhas": [41, 68], "motivo": "recusa de etapa ausente, extra, duplicada ou desconhecida e de perfil forjado; as contagens de :29-38 eram o fixador F14, invertido no EN3.4 (perfil de 6 etapas). Linhas da base" },
+    { "arquivo": "testes/telemetria-autocorrecao.test.mjs", "linhas": [248], "motivo": "o cenário future-schema afirmava quarentena e substituição do store mais novo; não estava no registro e foi invertido no EN3.4 (r35 l.374, NM21): contrato futuro é lido com aviso, nada é gravado e o registro lança OMNI_TELEMETRIA_CONTRATO_FUTURO. O cenário invalid-v2 fica" },
+    { "arquivo": "testes/auditoria-sistema.test.mjs", "linhas": [775], "motivo": "a rodada de manutenção com 4 etapas fixava o contrato antigo da telemetria (P1-6, 08 R5: o hook roda 6); não estava no registro e foi invertida no EN3.4 (r35 l.372): a rodada tem as 6 etapas e vai para o arquivo v3. As asserções ficam iguais: falha de manutenção não é mascarada pela reconciliação saudável, contagens da rodada degradada e nenhum erro bruto vazado" },
+    { "arquivo": "testes/leitura-delegacoes.test.mjs", "linhas": [74], "motivo": "cancelada com início sem correlação segue cancelada: sem executor provado não há término a esperar (X11, EN3.1); com início correlacionado e sem término do host, a leitura passa a ser cancelamento pedido (testes/cancelamento-dois-tempos.test.mjs)" },
+    { "arquivo": "testes/codigos-estaveis-hook.test.mjs", "linhas": [138, 139], "motivo": "o aprendizado e o contexto da memória degradando com a trava do ciclo ocupada era o defeito, não o contrato: a leitura esperava a trava do gravador e somava ~2 s por leitor ao UserPromptSubmit (8,6 s com a trava ocupada, limite de 10 s do host). Invertido no EN3.2 (ler não grava, revisão do #43 item 3): os dois leem por lerCicloOperacionalSemGravar e não degradam; o observador, que grava, segue degradando com OMNI_CICLO_TRAVA_OCUPADA, e o código estável do aprendizado segue provado com a trava do store de melhorias (mesmo arquivo, l.173)" }
   ],
   "examinadosSemFixador": [
     { "arquivo": "testes/varredura-diaria.test.mjs", "motivo": "a r34 (AO E3, V36) fala em testes que fixam o cursor por data; nenhum caso afirma linha de outra data avançando o cursor nem arquivo pulado em silêncio" },
     { "arquivo": "testes/hook-varredura.test.mjs", "motivo": "idem para o cursor: o daily-scan é dublê, sem asserção de cursor" },
     { "arquivo": "testes/personality-autonomy.typescript.test.ts", "motivo": "afirma texto canônico de autonomia nas âncoras de identidade, não ajuste aprendido; vigiar no EN2.2 e EN2.3" },
-    { "arquivo": "testes/auditoria-sistema.test.mjs", "motivo": "usa observarDelegacao como preparo (ver F12)" },
+    { "arquivo": "testes/auditoria-sistema.test.mjs", "motivo": "o preparo do achado unverified-delegations usava observarDelegacao; com a função removida no EN3.1 (F12), usa prepararDelegacao e atualizarDelegacao" },
     { "arquivo": "testes/acao-subagente-auditoria.test.mjs", "motivo": "correlação explícita por delegation_id; ramo válido" }
   ]
 }
