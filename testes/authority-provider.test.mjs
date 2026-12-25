@@ -145,7 +145,9 @@ test('servidor aceita somente token local e devolve JSON', async () => {
   }
 })
 
-test('servidor revalida o efeito reversivel imediatamente antes da escrita', async () => {
+// P0-1 (EN2.1): o teto do pedido é do próprio solicitante e não concede a escrita. A revalidação
+// imediatamente antes do efeito sai `revoked` (fechada) e a avaliação, `deny`; a leitura segue acima.
+test('servidor revalida o efeito reversivel antes da escrita: o teto do solicitante nao concede, sai revoked (P0-1)', async () => {
   const token = 'token-local-omni-revalidation-test-0001'
   const server = criarServidorAutoridadeOvercore({
     token,
@@ -170,7 +172,18 @@ test('servidor revalida o efeito reversivel imediatamente antes da escrita', asy
       })
     })
     assert.equal(response.status, 200)
-    assert.equal((await response.json()).status, 'active')
+    const revalidation = await response.json()
+    assert.equal(revalidation.status, 'revoked')
+    assert.equal(revalidation.reasonCode, 'outside-delegated-authority')
+    const evaluated = await fetch(`http://127.0.0.1:${address.port}/v1/authority/evaluate`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(authorizationRequest)
+    })
+    assert.equal(evaluated.status, 200)
+    const decision = await evaluated.json()
+    assert.equal(decision.outcome, 'deny')
+    assert.deepEqual(decision.actionDecisions.map((item) => item.reasonCode), ['outside-delegated-authority'])
   } finally {
     await new Promise((resolve) => server.close(resolve))
   }

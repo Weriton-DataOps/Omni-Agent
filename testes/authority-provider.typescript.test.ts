@@ -205,17 +205,24 @@ test('schemas emitidos preservam fingerprints pinados de proveniência', async (
   }
 })
 
-test('autoridade permite somente mutacao reversivel journaled com todos os controles e revalida o mesmo efeito', () => {
+// P0-1 (EN2.1): o teto vem do próprio solicitante e não concede mutação. A mutação reversível com
+// todos os controles passa a sair `deny` (fora da autoridade delegada), a revalidação do mesmo efeito
+// sai `revoked` e a decisão continua válida no schema público 1.0 (o contrato não muda de forma).
+test('mutacao reversivel journaled com todos os controles: o teto do solicitante nao concede (P0-1) e a revalidacao do mesmo efeito sai revoked', () => {
+  const validators = compileSchemas()
   const input = reversibleMutationRequest()
   const adapter = new OvercoreAuthorityAdapter(
     new AuthorityService({ now: () => fixedAt }),
     fingerprinter
   )
   const decision = adapter.evaluate(input)
-  assert.equal(decision.outcome, 'permit-with-constraints')
-  assert.equal(decision.actionDecisions[0]?.outcome, 'permit')
+  assert.equal(decision.outcome, 'deny')
+  assert.equal(decision.actionDecisions[0]?.outcome, 'deny')
+  assert.equal(decision.actionDecisions[0]?.reasonCode, 'outside-delegated-authority')
+  assert.deepEqual(decision.actionDecisions[0]?.requiredControls, [])
+  assert.equal(validators.decision(decision), true, JSON.stringify(validators.decision.errors))
 
-  const active = adapter.revalidateEffect({
+  const revoked = adapter.revalidateEffect({
     contractVersion: '1.0',
     authorizationRequest: input,
     effect: {
@@ -225,14 +232,18 @@ test('autoridade permite somente mutacao reversivel journaled com todos os contr
       operation: 'filesystem.modify'
     }
   })
-  assert.equal(active.status, 'active')
+  assert.equal(revoked.status, 'revoked')
+  assert.equal(revoked.reasonCode, 'outside-delegated-authority')
 
+  // A política de risco vem antes: sem os controles, o motivo segue sendo o de hoje.
   const missingControl = structuredClone(input)
   const actions = missingControl.actions as Array<Record<string, unknown>>
   if (actions[0]) actions[0].requestedControls = ['checkpoint-before-mutation']
   delete missingControl.authorizationRequestFingerprint
   missingControl.authorizationRequestFingerprint = fingerprinter.fingerprint(missingControl)
-  assert.equal(adapter.evaluate(missingControl).outcome, 'deny')
+  const missing = adapter.evaluate(missingControl)
+  assert.equal(missing.outcome, 'deny')
+  assert.equal(missing.actionDecisions[0]?.reasonCode, 'risk-policy')
 
   assert.throws(() => adapter.revalidateEffect({
     contractVersion: '1.0',
@@ -246,7 +257,7 @@ test('autoridade permite somente mutacao reversivel journaled com todos os contr
   }), /efeito nao corresponde/i)
 })
 
-test('readback do mesmo recurso acompanha apenas a mutação reversível válida', () => {
+test('readback do mesmo recurso segue permitido; a mutação que ele acompanha é negada pelo teto do solicitante (P0-1)', () => {
   const input = reversibleMutationRequest()
   const base = structuredClone(input) as Record<string, unknown>
   const ceiling = base.authorityCeiling as Record<string, unknown>
@@ -270,8 +281,9 @@ test('readback do mesmo recurso acompanha apenas a mutação reversível válida
   base.authorizationRequestFingerprint = fingerprinter.fingerprint(base)
 
   const decision = evaluateOvercoreAuthorizationRequest(base, { at: fixedAt })
-  assert.equal(decision.outcome, 'permit-with-constraints')
-  assert.deepEqual(decision.actionDecisions.map((item) => item.outcome), ['permit', 'permit'])
+  assert.equal(decision.outcome, 'deny')
+  assert.deepEqual(decision.actionDecisions.map((item) => item.outcome), ['deny', 'permit'])
+  assert.deepEqual(decision.actionDecisions.map((item) => item.reasonCode), ['outside-delegated-authority', 'within-delegated-authority'])
 
   const readOnlyMedium = structuredClone(base)
   const mediumActions = readOnlyMedium.actions as Array<Record<string, unknown>>
@@ -284,7 +296,7 @@ test('readback do mesmo recurso acompanha apenas a mutação reversível válida
   assert.equal(evaluateOvercoreAuthorizationRequest(readOnlyMedium, { at: fixedAt }).outcome, 'deny')
 })
 
-test('schema PostgreSQL só é liberado como sonda reversível com leitura do mesmo serviço', () => {
+test('schema PostgreSQL: a sonda reversível é negada pelo teto do solicitante (P0-1); a leitura do mesmo serviço segue', () => {
   const base = reversibleMutationRequest()
   const ceiling = base.authorityCeiling as Record<string, unknown>
   ceiling.grants = [{ resourceRef: 'resource-omni-ts-test', operations: ['database.schema.modify', 'database.schema.read'] }]
@@ -304,5 +316,6 @@ test('schema PostgreSQL só é liberado como sonda reversível com leitura do me
   delete base.authorizationRequestFingerprint
   base.authorizationRequestFingerprint = fingerprinter.fingerprint(base)
   const decision = evaluateOvercoreAuthorizationRequest(base, { at: fixedAt })
-  assert.deepEqual(decision.actionDecisions.map((item) => item.outcome), ['permit', 'permit'])
+  assert.equal(decision.outcome, 'deny')
+  assert.deepEqual(decision.actionDecisions.map((item) => item.outcome), ['deny', 'permit'])
 })

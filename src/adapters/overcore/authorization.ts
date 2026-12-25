@@ -184,6 +184,8 @@ function parseExternalAction(value: unknown, index: number): AuthorityAction {
   }
 }
 
+// P0-1 (EN2.1): o teto vem do solicitante e só restringe; não concede mutação (o núcleo nega a mutação
+// de recurso pedido, e a revalidação do efeito sai `revoked`). A forma do contrato 1.0 não muda.
 function parseCeiling(value: unknown): unknown {
   const path = 'authorizationRequest.authorityCeiling'
   const input = closedRecord(value, path, ['mode', 'grants', 'expansionBoundaries', 'expiresAt'])

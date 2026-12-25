@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "contract": "omni-fundacao-avaliador-politica-v1",
-  "descricao": "EN0.6 (r34 P0-1, 65, E11, 106.2b, RI.1 P2). Interface unica do avaliador e registro de concessoes, sem conceder nada. O avaliador continua um so; os cinco juizes de hoje sao inventariados para serem unificados atras desta interface (EN2.1), sem criar, ampliar, extinguir nem presumir aprovacao de nenhuma autorizacao (EN2.4).",
+  "descricao": "EN0.6 (r34 P0-1, 65, E11, 106.2b, RI.1 P2). Interface unica do avaliador e registro de concessoes, sem conceder nada. O avaliador continua um so; os juizes de hoje sao inventariados para serem unificados atras desta interface (EN2.1), sem criar, ampliar, extinguir nem presumir aprovacao de nenhuma autorizacao (EN2.4). EN2.1: o consumidor unico no runtime (runtime/autoridade-efeito.mjs) consulta nas tres posicoes e le so o registro vivo; o sexto e o setimo juizes entraram no inventario.",
   "interface": {
     "consulta": "contratos/fundacao/avaliador.schema.json#/$defs/consulta",
     "decisao": "contratos/fundacao/avaliador.schema.json#/$defs/decisao",
@@ -22,7 +22,8 @@
   ],
   "registroVivo": {
     "dono": "06",
-    "guarda": "casa (omni.db)",
+    "guarda": "casa: <casa>/autoridade/registro.json (casa = OMNI_HOME, senao APPDATA/omni, senao ~/.omni), fora do omni.db",
+    "justificativa": "EN2.1: sem migracao do omni.db antes do EN2.6; arquivo unico com lock de arquivo, troca atomica (temporario e rename) e leitura sem lock; o unico leitor e runtime/autoridade-efeito.mjs; registro ilegivel, de versao futura ou travado nega o efeito, nunca lanca; o backup do EN2.6 leva a pasta <casa>/autoridade inteira",
     "repositorio": "nunca: contratos/fundacao/concessoes-vazio.json e so a forma vazia",
     "concessoesNoG0": 0
   },
@@ -56,10 +57,23 @@
       "onde": "runtime/automacao-falhas.mjs",
       "marca": "owner-authority",
       "hoje": "portao owner-authority e needs-owner da automacao de falhas"
+    },
+    {
+      "id": "autorizacao-de-envio-a-terceiro",
+      "onde": "servicos/whatsapp/omni/terceiros.mjs",
+      "marca": "export async function verificarAutorizacao(",
+      "hoje": "autorizacao literal do dono (chat do bot ou sessao do PC) para enviar a terceiro; desde o EN2.1 vira comando do dono de uso unico no registro e o envio consulta o avaliador antes do efeito; inventario no EN2.4"
+    },
+    {
+      "id": "aprovacao-por-reacao-no-whatsapp",
+      "onde": "servicos/whatsapp/omni/aprovacoes.mjs",
+      "marca": "export function decidir(",
+      "hoje": "reacao do dono ao pedido de aprovacao da visita do Actions; desde o EN2.1 o polegar do numero do dono vira comando de uso unico (4 h) no registro, consumido sob o lock antes do efeito, e aprovacoes.json e so caixa de entrada e evidencia; inventario no EN2.4. Errata do inventario do G0: este juiz nao estava na lista; foi achado na execucao do EN2.1"
     }
   ],
+  "camadaDoHarness": "o guardiao global, na camada do harness, segue fora do registro unico; a decisao e do dono",
   "aplicacao": {
-    "consulta-nos-tres-momentos": { "en": "EN2.1", "modulo": null, "exportacao": null },
+    "consulta-nos-tres-momentos": { "en": "EN2.1", "modulo": "runtime/autoridade-efeito.mjs", "exportacao": "consultarAvaliador" },
     "evidencia-nao-concede": { "en": "EN2.2", "modulo": null, "exportacao": null },
     "inventario-das-autorizacoes-permanentes": { "en": "EN2.4", "modulo": null, "exportacao": null }
   }

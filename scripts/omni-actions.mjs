@@ -7,9 +7,13 @@
 // Uso: node scripts/omni-actions.mjs <comando> [argumentos]   (saída em JSON)
 //   avisar <texto>                               WhatsApp de decisão madura (2 por dia)
 //   risco --titulo --repo --commit --comando --toca --nivel   pedido de risco (1 por visita)
-//   aprovacao <waId> --commit --comando          estado do pedido (não consome)
+//   aprovacao <waId> --commit --comando          estado do pedido (não consome); leva a consulta do despacho
 //   usar <waId> --commit --comando               consome a aprovação: só "sim" libera, e uma vez só
-//     nos três, --comando-arquivo <caminho|-> troca o --comando: o texto exato vai em bytes, sem o
+//     (EN2.1: o 👍 dele vira comando no registro de autoridade da casa; o "sim" do aprovacao e do usar
+//     só sai se o avaliador permitir, e o consumo é gravado lá, sob lock, com o ID da visita)
+//   recibo <waId> --commit --comando             recibo do uso, depois de rodar: "aplicado", ou "incerta"
+//     se a reação dele saiu ou mudou com o efeito em curso (EN2.1; o roteiro da visita chama, item 6)
+//     nos quatro, --comando-arquivo <caminho|-> troca o --comando: o texto exato vai em bytes, sem o
 //     shell comer as aspas (furo medido em 27/10, ponto claude-duet-agente-proativo)
 //   explicar <waId> <texto>                      resposta ao ❓ dele
 //   pendentes                                    pedidos de risco ainda abertos
@@ -84,14 +88,20 @@ try {
       break
     }
     case 'aprovacao': {
-      const { consultar } = await zap()
-      sair({ ok: true, ...(await consultar(args[0], { commit: opcao('commit'), comando: comandoDoPedido() })) })
+      const { consultarComAutoridade } = await zap()
+      sair({ ok: true, ...(await consultarComAutoridade(args[0], { commit: opcao('commit'), comando: comandoDoPedido() })) })
       break
     }
     case 'usar': {
       const { consumir } = await zap()
-      const r = await consumir(args[0], { commit: opcao('commit'), comando: comandoDoPedido() })
+      const r = await consumir(args[0], { commit: opcao('commit'), comando: comandoDoPedido() }, { visita })
       sair({ ok: r.estado === 'sim', ...r }, r.estado === 'sim' ? 0 : 2)
+      break
+    }
+    case 'recibo': {
+      const { reciboDaAprovacao } = await zap()
+      const r = await reciboDaAprovacao(args[0], { commit: opcao('commit'), comando: comandoDoPedido() })
+      sair({ ok: r.estado === 'aplicado', ...r }, r.estado === 'aplicado' ? 0 : 2)
       break
     }
     case 'explicar': {

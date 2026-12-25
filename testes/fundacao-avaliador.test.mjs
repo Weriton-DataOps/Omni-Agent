@@ -1,14 +1,17 @@
 // EN0.6 · Interface do avaliador e registro de concessões, sem conceder nada. Verdes: consulta,
 // decisão e concessão válidas passam e as inválidas reprovam com mensagem; o registro canônico tem
-// zero concessões; o avaliador de hoje responde igual; os cinco juízes estão onde o inventário diz.
-// Todo: o avaliador de hoje ainda aceita o envelope do próprio solicitante e a origem indeterminada.
+// zero concessões; os juízes estão onde o inventário diz. EN2.1 tornou verdes os dois todo do G0: o
+// envelope do próprio solicitante e a origem indeterminada não concedem, no juiz do Overcore (TS) e no
+// consumidor declarado do runtime, que lê só o registro vivo.
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { evaluateAuthority } from '../dist/core/authority/evaluate.js'
+import { concessaoDeTeste, gravarConcessoes } from './autoridade-fixture.mjs'
 import {
   CAMPOS_CONCESSAO,
   CAMPOS_CONSULTA,
@@ -34,7 +37,8 @@ import {
 const RAIZ_REPO = fileURLToPath(new URL('..', import.meta.url))
 const AGORA = new Date('2026-12-24T12:00:00.000Z')
 
-// Mensagens exatas registradas em contratos/fundacao/g0-todos-falhando.json.
+// Mensagens dos dois todo do G0 que o EN2.1 tornou verdes (as linhas saíram de
+// contratos/fundacao/g0-todos-falhando.json no mesmo commit); seguem como mensagem da asserção.
 const MSG_EN06_SOLICITANTE = 'EN2.1/AC13: o avaliador de hoje (evaluateAuthority) permite a mutação com o teto que o próprio solicitante montou; sem concessão no registro a decisão tem de ser negar'
 const MSG_EN06_INDETERMINADA = 'EN2.1/AC13: o avaliador de hoje permite mutação de origem indeterminada; origem indeterminada tem autoridade zero (só leitura)'
 
@@ -122,6 +126,31 @@ function decisaoDoAvaliadorDeHoje(consulta) {
   })
 }
 
+// EN2.1: o consumidor declarado em aplicacao['consulta-nos-tres-momentos'], o único que lê o registro.
+async function consumidorDaConsulta() {
+  const politica = await lerJson('contratos', 'fundacao', 'avaliador.json')
+  const aplicador = politica.aplicacao['consulta-nos-tres-momentos']
+  const modulo = await import(new URL(`../${aplicador.modulo}`, import.meta.url))
+  assert.equal(typeof modulo[aplicador.exportacao], 'function', `${aplicador.modulo}#${aplicador.exportacao}`)
+  return modulo[aplicador.exportacao]
+}
+
+// Concessão vigente de 106.2b que cobre exatamente o alvo de consultaValida(): o que a rotina usaria.
+const concessaoDoAlvo = () => concessaoDeTeste({
+  id: 'concessao-g0-do-alvo',
+  alvos: [{ recurso: 'repo:omni-teste', operacoes: ['filesystem.modify'], ambiente: 'teste' }],
+  maquina: 'pc-teste-01'
+})
+
+async function comCasa(executar) {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-g0-avaliador-'))
+  try {
+    return await executar(casa)
+  } finally {
+    await rm(casa, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 })
+  }
+}
+
 test('consulta válida passa; origem direta sem canal do dono e leitura com fronteira reprovam com mensagem', () => {
   assert.deepEqual(validarConsulta(consultaValida()), { ok: true, erros: [] })
   assert.equal(validarConsulta(consultaValida({ geracao: null, origem: { modo: 'direto', canal: 'tela', verificada: true } })).ok, true)
@@ -204,18 +233,30 @@ test('paridade: esquemas do avaliador e do registro descrevem os mesmos campos e
   assert.equal(concessoes.$defs.concessao.additionalProperties, false)
 })
 
-test('os cinco juízes de hoje estão onde o inventário diz (nada é unificado no G0)', async () => {
+// EN2.1: o inventário passa a sete juízes e a consulta nos três momentos ganha o consumidor declarado
+// (no mesmo commit em que este teste deixa de exigir módulo nulo). O sexto (envio a terceiro) e o
+// sétimo (aprovação por reação no WhatsApp) ficam para o inventário do EN2.4. Errata do inventário do
+// G0: o sétimo juiz não estava na lista; foi achado na execução do EN2.1, não pelo inventário.
+test('os sete juízes de hoje estão onde o inventário diz; a consulta nos três momentos tem o consumidor declarado (EN2.1)', async () => {
   const politica = await lerJson('contratos', 'fundacao', 'avaliador.json')
-  assert.equal(politica.juizesAtuais.length, 5)
+  assert.equal(politica.juizesAtuais.length, 7)
+  assert.deepEqual(politica.juizesAtuais.slice(5).map((juiz) => juiz.onde),
+    ['servicos/whatsapp/omni/terceiros.mjs', 'servicos/whatsapp/omni/aprovacoes.mjs'])
   for (const juiz of politica.juizesAtuais) {
     const fonte = await readFile(join(RAIZ_REPO, ...juiz.onde.split('/')), 'utf8')
     assert.ok(fonte.includes(juiz.marca), `${juiz.id}: ${juiz.marca} em ${juiz.onde}`)
   }
   assert.deepEqual(politica.interface.momentos, MOMENTOS)
-  for (const regra of Object.values(politica.aplicacao)) assert.equal(regra.modulo, null)
+  const { 'consulta-nos-tres-momentos': consulta, ...outras } = politica.aplicacao
+  assert.deepEqual(consulta, { en: 'EN2.1', modulo: 'runtime/autoridade-efeito.mjs', exportacao: 'consultarAvaliador' })
+  assert.equal(typeof await consumidorDaConsulta(), 'function')
+  // O que é do EN2.2 e do EN2.4 continua sem consumidor.
+  for (const [nome, regra] of Object.entries(outras)) assert.equal(regra.modulo, null, nome)
+  assert.match(politica.registroVivo.guarda, /<casa>\/autoridade\/registro\.json/)
+  assert.match(politica.registroVivo.guarda, /fora do omni\.db/)
 })
 
-test('regressão: o avaliador de hoje responde igual; o registro vazio não muda decisão nenhuma', () => {
+test('regressão: leitura segue igual; fora do teto segue negada; o teto do solicitante deixa de conceder a mutação (P0-1, EN2.1)', () => {
   const leitura = {
     ceiling: { mode: 'proceed-within-scope', grants: [{ resourceRef: 'repo:omni-teste', operations: ['filesystem.read'] }], expansionBoundaries: [] },
     actions: [{ actionId: 'ler', scope: 'request-resource', resourceRef: 'repo:omni-teste', operation: 'filesystem.read', effectMode: 'none', effectClass: 'read-only', riskLevel: 'low', requestedControls: [] }],
@@ -223,7 +264,11 @@ test('regressão: o avaliador de hoje responde igual; o registro vazio não muda
     triggeredBoundaries: []
   }
   assert.equal(evaluateAuthority(leitura, AGORA).outcome, 'permit')
-  assert.equal(evaluateAuthority(envelopeDoSolicitante(consultaValida()), AGORA).outcome, 'permit-with-constraints')
+  // Até o EN2.1 esta mutação saía 'permit-with-constraints' só pelo teto que o solicitante montou.
+  const doSolicitante = evaluateAuthority(envelopeDoSolicitante(consultaValida()), AGORA)
+  assert.equal(doSolicitante.outcome, 'deny')
+  assert.equal(doSolicitante.actionDecisions[0].reasonCode, 'outside-delegated-authority')
+  assert.deepEqual(doSolicitante.actionDecisions[0].requiredControls, [])
   const foraDoTeto = envelopeDoSolicitante(consultaValida())
   foraDoTeto.ceiling.grants = []
   const negada = evaluateAuthority(foraDoTeto, AGORA)
@@ -231,20 +276,52 @@ test('regressão: o avaliador de hoje responde igual; o registro vazio não muda
   assert.equal(negada.actionDecisions[0].reasonCode, 'outside-delegated-authority')
 })
 
-test('envelope montado pelo próprio solicitante não vale como concessão: sem registro, nega', {
-  todo: 'EN2.1 · AC13 — o avaliador único passa a ler só o registro de concessões'
-}, async () => {
+test('envelope montado pelo próprio solicitante não vale como concessão: sem registro, nega', async () => {
   const consulta = consultaValida()
   assert.equal(validarConsulta(consulta).ok, true)
   const registro = await lerJson('contratos', 'fundacao', 'concessoes-vazio.json')
   assert.equal(registro.concessoes.length, 0)
+  // O juiz do Overcore (TS): o teto que o solicitante manda não concede mutação.
   assert.equal(decisaoDoAvaliadorDeHoje(consulta).resultado, 'negar', MSG_EN06_SOLICITANTE)
+  // O consumidor do runtime: o envelope e a concessão que o pedido diz ter não entram na consulta.
+  const consultar = await consumidorDaConsulta()
+  await comCasa(async (casa) => {
+    const { ceiling } = envelopeDoSolicitante(consulta)
+    const pedido = { ...consulta, ceiling, concessao: { id: 'teto-do-solicitante', geracao: 1 }, autorizacao: { tipo: 'concessao' } }
+    const semRegistro = await consultar(casa, pedido)
+    assert.equal(semRegistro.decisao.resultado, 'negar', MSG_EN06_SOLICITANTE)
+    assert.equal(semRegistro.decisao.motivo, 'sem-concessao-registrada')
+    assert.deepEqual(validarDecisao(semRegistro.decisao), { ok: true, erros: [] })
+    assert.equal(validarParConsultaDecisao(semRegistro.consulta, semRegistro.decisao).ok, true)
+    assert.deepEqual(Object.keys(semRegistro.consulta).sort(), [...CAMPOS_CONSULTA].sort())
+    // Citar uma concessão que o registro não tem também não concede.
+    const citada = await consultar(casa, { ...consulta, concessaoCitada: { id: 'teto-do-solicitante', geracao: 1 } })
+    assert.equal(citada.decisao.resultado, 'negar', MSG_EN06_SOLICITANTE)
+  })
 })
 
-test('origem indeterminada tem autoridade zero: mutação é negada, leitura continua', {
-  todo: 'EN2.1 · AC13 — prova nos quatro modos (direto, delegado, rotina, indeterminada)'
-}, () => {
+test('origem indeterminada tem autoridade zero: mutação é negada, leitura continua', async () => {
   const consulta = consultaValida({ consultaId: 'consulta-indeterminada', origem: { modo: 'indeterminada', canal: 'desconhecido', verificada: false } })
   assert.equal(validarConsulta(consulta).ok, true)
   assert.equal(validarParConsultaDecisao(consulta, decisaoDoAvaliadorDeHoje(consulta)).ok, true, MSG_EN06_INDETERMINADA)
+  const consultar = await consumidorDaConsulta()
+  await comCasa(async (casa) => {
+    // A mesma concessão vigente do alvo: a rotina a usa; a origem indeterminada não.
+    await gravarConcessoes(casa, [concessaoDoAlvo()])
+    const daRotina = await consultar(casa, { ...consulta, consultaId: 'consulta-rotina', origem: { modo: 'rotina', canal: 'agendador', verificada: false } })
+    assert.equal(daRotina.decisao.resultado, 'permitir')
+    assert.equal(daRotina.decisao.motivo, 'concessao-vigente')
+    const mutacao = await consultar(casa, consulta)
+    assert.equal(mutacao.decisao.resultado, 'negar', MSG_EN06_INDETERMINADA)
+    assert.equal(mutacao.decisao.motivo, 'origem-indeterminada')
+    assert.equal(validarParConsultaDecisao(mutacao.consulta, mutacao.decisao).ok, true, MSG_EN06_INDETERMINADA)
+    const leitura = await consultar(casa, {
+      ...consulta,
+      consultaId: 'consulta-indeterminada-leitura',
+      efeito: { classe: 'leitura', operacao: 'filesystem.read', fronteiras: [] }
+    })
+    assert.equal(leitura.decisao.resultado, 'permitir')
+    assert.equal(leitura.decisao.motivo, 'leitura-sem-efeito')
+    assert.equal(validarParConsultaDecisao(leitura.consulta, leitura.decisao).ok, true)
+  })
 })

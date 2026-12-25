@@ -44,6 +44,9 @@ script garante os limites (histórico só de acréscimo, 2 propostas de veredito
    - Depois `aprovacao <waId> --commit ... --comando ...`: "sim" → `usar <waId> ...` (consome; só então
      rode, exatamente aquele comando, naquele commit); "explica" ainda não explicado → `explicar <waId>
      "<detalhe claro>"`; "outra" → siga o texto dele; "nao", "expirado", "invalido" → não rode.
+   - Depois de `usar` e de rodar o comando: `recibo <waId> --commit ... --comando ...` (vale o
+     --comando-arquivo). "aplicado" → siga normal; "incerta" → `historico <slug> "efeito incerto: <o que rodou> - <o que a pasta mostra agora>"`,
+     e esse resultado não vira "Pra você".
    - Código mudou depois do pedido = pedido novo (na próxima visita).
    - Downloads ficam numa pasta nova e vazia dentro de pontos/<slug>/testes/; Python que lê arquivo
      baixado roda com -I.

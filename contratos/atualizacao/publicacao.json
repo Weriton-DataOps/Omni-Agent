@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "contract": "omni-publication-v1",
-  "descricao": "EN1.5 (r34 V5, A24, M52; 106.1, 106.3; P0-4, E6). Contrato unico de publicacao, lido pelos dois caminhos de release (personalidade e operacional) e pelo adaptador Git. Preparar e aplicar nunca publicam; o eval aprovado termina em B1 preparado; commit no ramo publicado, push e instalacao so pela classe C, com flag explicita e autorizacao vinculada do dono. O juiz local nao e autoridade de publicacao.",
+  "descricao": "EN1.5 (r34 V5, A24, M52; 106.1, 106.3; P0-4, E6) e EN2.1 (P0-1, V7, V31, AC13). Contrato unico de publicacao, lido pelos dois caminhos de release (personalidade e operacional) e pelo adaptador Git. Preparar e aplicar nunca publicam; o eval aprovado termina em B1 preparado, e a rotina so prepara com concessao vigente no registro de autoridade. Commit no ramo publicado, push e instalacao so pela classe C, com flag explicita e o comando direto do dono registrado na casa para o item, conferido pelo avaliador no despacho, antes de cada efeito e no recibo. A autorizacao nunca e declarada pelo chamador. O juiz local nao e autoridade de publicacao.",
   "runtimeGitPublication": false,
   "caminhos": ["personalidade", "operacional"],
   "preparar": {
@@ -12,21 +12,26 @@
     "push": false,
     "instalacao": false,
     "arvoreDepoisDosGates": "restaurada",
-    "proximaClasse": "C"
+    "proximaClasse": "C",
+    "semAutoridade": "awaiting-authority"
   },
   "publicar": {
     "classe": "C",
     "efeitos": ["commit-no-ramo-publicado", "push", "instalacao"],
-    "exige": ["flag-explicita", "classe-c", "autorizacao-vinculada-do-dono"],
+    "exige": ["flag-explicita", "classe-c", "comando-do-dono-no-registro", "avaliador-permite-no-efeito"],
     "flag": "publicacao.publicar === true",
     "autorizacao": {
       "tipo": "autorizacao-vinculada",
       "vinculo": "identidade-do-item",
+      "fonte": "registro-de-autoridade-da-casa",
+      "declaradaPeloChamador": false,
+      "momentos": ["despacho", "antes-do-efeito", "recibo"],
       "canais": "CANAIS_DO_DONO do avaliador da fundacao"
     },
     "concessaoPreviaCobre": false,
     "juizLocalEAutoridade": false,
-    "semAutorizacao": "awaiting-owner-authorization"
+    "semAutorizacao": "awaiting-owner-authorization",
+    "revogadaEmCurso": "authority-revoked-in-flight"
   },
   "concordancia": {
     "contratos/aprendizado/varredura-diaria.json": "requestedWorkflow.runtimeGitPublication === runtimeGitPublication",
