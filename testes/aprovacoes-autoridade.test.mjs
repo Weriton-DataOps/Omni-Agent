@@ -102,6 +102,7 @@ test('aprovação válida: o 👍 dele vira comando no registro; aprovacao diz s
   assert.deepEqual(comando.alvos, [{ recurso: aprov.recursoDaAprovacao(COMMIT, COMANDO), operacoes: ['actions.rodar-aprovado'], ambiente: 'casa' }])
   assert.equal(comando.janela.de, new Date(mensagem.timestamp * 1000).toISOString(), 'a janela conta da mensagem no serviço')
   assert.equal(Date.parse(comando.janela.ate) - Date.parse(comando.janela.de), aprov.VALIDADE_MS)
+  assert.equal(aprov.VALIDADE_MS, 4 * 3600_000, 'o polegar vale 4 h: a janela não cresce junto com a constante')
   assert.deepEqual(a.autoridade.concessao, { id: comando.id, geracao: comando.geracao })
   const texto = JSON.stringify(registro)
   assert.equal(texto.includes(waId), false, 'o ID da mensagem só entra por hash')
