@@ -5,12 +5,16 @@ export const SELF_REPAIR_STAGE_IDS = [
   'historical-turn-reconciliation',
   'system-audit',
   'personality-eval',
-  'operational-release'
+  'operational-release',
+  'durable-missions',
+  'operational-learning'
 ] as const
 
 export type SelfRepairStageId = typeof SELF_REPAIR_STAGE_IDS[number]
 export type SelfRepairStageStatus = 'fulfilled' | 'rejected'
 
+// Contrato v3 (EN3.4; r34 P1-6, 08·R5, Q5): a manutenção declara as 6 etapas que o hook de
+// varredura executa, na ordem dele.
 export const SELF_REPAIR_PROFILES = {
   reconciliation: [
     'failure-automation',
@@ -21,11 +25,26 @@ export const SELF_REPAIR_PROFILES = {
     'daily-scan',
     'system-audit',
     'personality-eval',
-    'operational-release'
+    'operational-release',
+    'durable-missions',
+    'operational-learning'
   ]
 } as const satisfies Record<string, readonly SelfRepairStageId[]>
 
 export type SelfRepairProfile = keyof typeof SELF_REPAIR_PROFILES
+export type SelfRepairProfiles = Readonly<Record<SelfRepairProfile, readonly SelfRepairStageId[]>>
+
+// Contrato v2, o da 0.44.2: a manutenção com 4 etapas. Serve só para ler e manter o arquivo que a
+// raiz antiga também lê; perfil cujas etapas mudaram no v3 não é gravado nele.
+export const SELF_REPAIR_PROFILES_V2 = {
+  reconciliation: SELF_REPAIR_PROFILES.reconciliation,
+  maintenance: [
+    'daily-scan',
+    'system-audit',
+    'personality-eval',
+    'operational-release'
+  ]
+} as const satisfies SelfRepairProfiles
 
 export interface SelfRepairStageObservation {
   readonly stage: SelfRepairStageId
@@ -44,9 +63,10 @@ const KNOWN_STAGE_IDS = new Set<string>(SELF_REPAIR_STAGE_IDS)
 
 export function summarizeSelfRepairRun(
   profile: SelfRepairProfile,
-  stages: readonly SelfRepairStageObservation[]
+  stages: readonly SelfRepairStageObservation[],
+  profiles: SelfRepairProfiles = SELF_REPAIR_PROFILES
 ): SelfRepairRunSummary {
-  const expectedStages = SELF_REPAIR_PROFILES[profile]
+  const expectedStages = Object.hasOwn(profiles, profile) ? profiles[profile] : undefined
   if (!expectedStages) throw new Error(`Perfil de autocorrecao desconhecido: ${String(profile)}.`)
   const seen = new Set<string>()
   const observed = new Map<SelfRepairStageId, SelfRepairStageStatus>()

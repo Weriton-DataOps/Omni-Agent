@@ -780,7 +780,10 @@ test('falha de manutenção não é mascarada por reconciliação saudável e n�
         { stage: 'daily-scan', status: 'rejected', errorFingerprint: 'a'.repeat(64) },
         { stage: 'system-audit', status: 'fulfilled', resultFingerprint: 'b'.repeat(64) },
         { stage: 'personality-eval', status: 'fulfilled', resultFingerprint: 'c'.repeat(64) },
-        { stage: 'operational-release', status: 'fulfilled', resultFingerprint: 'd'.repeat(64) }
+        { stage: 'operational-release', status: 'fulfilled', resultFingerprint: 'd'.repeat(64) },
+        // EN3.4: a manutenção tem as 6 etapas do hook; a rodada vai para o arquivo v3 e a auditoria a lê.
+        { stage: 'durable-missions', status: 'fulfilled', resultFingerprint: '2'.repeat(64) },
+        { stage: 'operational-learning', status: 'fulfilled', resultFingerprint: '3'.repeat(64) }
       ]
     })
     await registrarTelemetriaAutocorrecao(casa, {
