@@ -575,11 +575,14 @@ function arquivosDeProducao() {
   return saida
 }
 
-test('fonte única: só o autoridade-efeito decide, lê e grava o registro; só os dois juízes do WhatsApp registram comando; a costura de prova não aparece em produção', () => {
+test('fonte única: só o autoridade-efeito decide, lê e grava o registro; só os dois juízes do WhatsApp registram comando, pela porta do EN2.2; a costura de prova não aparece em produção', () => {
   const arquivos = arquivosDeProducao().map((caminho) => ({ caminho: relative(RAIZ, caminho).split(sep).join('/'), texto: readFileSync(caminho, 'utf8') }))
   assert.ok(arquivos.length > 100, 'a varredura achou o código de produção')
   const quem = (trecho) => arquivos.filter((a) => a.texto.includes(trecho)).map((a) => a.caminho).sort()
-  assert.deepEqual(quem('registrarComandoDoDono('), ['runtime/autoridade-efeito.mjs', 'servicos/whatsapp/omni/aprovacoes.mjs', 'servicos/whatsapp/omni/terceiros.mjs'])
+  // EN2.2: o comando só nasce do pedido do dono com origem verificada, pela porta única; a gravação
+  // direta fica dentro do módulo.
+  assert.deepEqual(quem('registrarComandoDoDono('), ['runtime/autoridade-efeito.mjs'])
+  assert.deepEqual(quem('registrarPedidoDoDono('), ['runtime/autoridade-efeito.mjs', 'servicos/whatsapp/omni/aprovacoes.mjs', 'servicos/whatsapp/omni/terceiros.mjs'])
   assert.deepEqual(quem('revogarAutoridade('), ['runtime/autoridade-efeito.mjs', 'servicos/whatsapp/omni/aprovacoes.mjs'])
   assert.deepEqual(quem('consumirComandoDoDono('), ['runtime/autoridade-efeito.mjs', 'servicos/whatsapp/omni/aprovacoes.mjs'])
   assert.deepEqual(quem('registrarReciboDoConsumo('), ['runtime/autoridade-efeito.mjs', 'servicos/whatsapp/omni/aprovacoes.mjs'])

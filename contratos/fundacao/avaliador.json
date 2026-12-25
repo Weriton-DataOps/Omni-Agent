@@ -47,12 +47,6 @@
       "hoje": "prosa de limites no texto do despacho do Actions"
     },
     {
-      "id": "prosa-do-turno",
-      "onde": "src/application/build-turn-context/build-turn-context.ts",
-      "marca": "autoridade operacional",
-      "hoje": "o compositor injeta o pedido atual como autoridade operacional"
-    },
-    {
       "id": "portao-needs-owner",
       "onde": "runtime/automacao-falhas.mjs",
       "marca": "owner-authority",
@@ -62,19 +56,29 @@
       "id": "autorizacao-de-envio-a-terceiro",
       "onde": "servicos/whatsapp/omni/terceiros.mjs",
       "marca": "export async function verificarAutorizacao(",
-      "hoje": "autorizacao literal do dono (chat do bot ou sessao do PC) para enviar a terceiro; desde o EN2.1 vira comando do dono de uso unico no registro e o envio consulta o avaliador antes do efeito; inventario no EN2.4"
+      "hoje": "autorizacao literal do dono (chat do bot ou sessao do PC) para enviar a terceiro; desde o EN2.1 vira comando do dono de uso unico no registro e o envio consulta o avaliador antes do efeito; desde o EN2.2 o comando entra pela porta do pedido do dono com origem verificada (registrarPedidoDoDono); inventario no EN2.4"
     },
     {
       "id": "aprovacao-por-reacao-no-whatsapp",
       "onde": "servicos/whatsapp/omni/aprovacoes.mjs",
       "marca": "export function decidir(",
-      "hoje": "reacao do dono ao pedido de aprovacao da visita do Actions; desde o EN2.1 o polegar do numero do dono vira comando de uso unico (4 h) no registro, consumido sob o lock antes do efeito, e aprovacoes.json e so caixa de entrada e evidencia; inventario no EN2.4. Errata do inventario do G0: este juiz nao estava na lista; foi achado na execucao do EN2.1"
+      "hoje": "reacao do dono ao pedido de aprovacao da visita do Actions; desde o EN2.1 o polegar do numero do dono vira comando de uso unico (4 h) no registro, consumido sob o lock antes do efeito, e aprovacoes.json e so caixa de entrada e evidencia; desde o EN2.2 o comando entra pela porta do pedido do dono com origem verificada (registrarPedidoDoDono); inventario no EN2.4. Errata do inventario do G0: este juiz nao estava na lista; foi achado na execucao do EN2.1"
+    }
+  ],
+  "juizesAposentados": [
+    {
+      "id": "prosa-do-turno",
+      "onde": "src/application/build-turn-context/build-turn-context.ts",
+      "marcaRetirada": "autoridade operacional",
+      "en": "EN2.2",
+      "agora": "a frase que tratava o pedido atual como autoridade saiu da RULES; o turno do dono e o SubagentStart recebem a fronteira da r34 RI.5 (evidencia, nunca concessao) como bloco obrigatorio (EVIDENCE_BOUNDARY_RULE), e quem concede e o registro que o avaliador le"
     }
   ],
   "camadaDoHarness": "o guardiao global, na camada do harness, segue fora do registro unico; a decisao e do dono",
   "aplicacao": {
     "consulta-nos-tres-momentos": { "en": "EN2.1", "modulo": "runtime/autoridade-efeito.mjs", "exportacao": "consultarAvaliador" },
-    "evidencia-nao-concede": { "en": "EN2.2", "modulo": null, "exportacao": null },
+    "evidencia-nao-concede": { "en": "EN2.2", "modulo": "runtime/autoridade-efeito.mjs", "exportacao": "registrarPedidoDoDono" },
+    "politica-a-b1-preparada-nao-vigente": { "en": "EN2.5", "modulo": "runtime/autoridade-efeito.mjs", "exportacao": "registrarConcessaoProposta", "rascunho": "RASCUNHO_CONCESSAO_ROTINA", "estado": "proposta", "ondeMora": "so na casa de teste; nada no repositorio (registroVivo.repositorio) e nenhuma concessao nova na casa real ate o dono aprovar na implantacao" },
     "inventario-das-autorizacoes-permanentes": { "en": "EN2.4", "modulo": null, "exportacao": null }
   }
 }
