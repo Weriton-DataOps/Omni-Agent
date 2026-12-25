@@ -26,6 +26,7 @@ import {
   caminhoDoEstadoReleaseAutonoma,
   prepararReleaseAutonomaPersonalidade
 } from '../runtime/release-autonoma.mjs'
+import { concederPreparoDaRotina } from './autoridade-fixture.mjs'
 
 // V29 (EN2.3; AC15; r34 V29, P1-9, NM46, NM48): nenhum ajuste aprendido traz texto de autoridade.
 // Teste de paridade de contratos/personalidade/autoridade-fora-da-personalidade.json e do caminho
@@ -319,8 +320,12 @@ function gates(gate) {
   }
 }
 
-async function promover({ ajustesNoStore = [], directiveIds }) {
+// Costura EN2.1 x EN2.3: desde o EN2.1 a rotina consulta o avaliador antes de preparar. Para o
+// V29 ser exercido, a casa de teste recebe a concessao sintetica de preparo (B1) do caminho da
+// personalidade; sem ela a rodada para em awaiting-authority antes de qualquer gravacao.
+async function promover({ ajustesNoStore = [], directiveIds, concessao = true }) {
   const { root, casa, evaluatedPayloadFingerprint } = await fixture({ ajustes: ajustesNoStore })
+  if (concessao) await concederPreparoDaRotina(casa, { caminhos: ['personalidade'] })
   const antes = {
     store: await readFile(join(root, ...STORE), 'utf8'),
     pacote: await readFile(join(root, 'package.json'), 'utf8'),
@@ -391,6 +396,24 @@ test('V29: store com diretiva de autoridade de raiz antiga barra a promocao segu
       JSON.parse(promocao.antes.store).adjustments.map((item) => item.directiveId),
       [RETIRADA],
       'o gravador nao limpa nem sobrescreve o que a raiz antiga gravou'
+    )
+  } finally {
+    await rm(promocao.root, { recursive: true, force: true })
+    await rm(promocao.casa, { recursive: true, force: true })
+  }
+})
+
+test('V29 x EN2.1: sem concessao de rotina a rodada com a diretiva retirada para na autoridade, antes de gravar ou rodar gates', async () => {
+  const promocao = await promover({ directiveIds: [VOZ, RETIRADA], concessao: false })
+  try {
+    assert.equal(promocao.result.result, 'awaiting-authority')
+    assert.equal(promocao.gate.chamadas, 0)
+    assert.equal(promocao.git.chamadas.commit + promocao.git.chamadas.push, 0)
+    assert.equal(await readFile(join(promocao.root, ...STORE), 'utf8'), promocao.antes.store)
+    assert.equal(await readFile(join(promocao.root, 'package.json'), 'utf8'), promocao.antes.pacote)
+    await assert.rejects(
+      readFile(join(promocao.root, 'contratos', 'eval', 'resultados', `${RODADA}.json`)),
+      (error) => error.code === 'ENOENT'
     )
   } finally {
     await rm(promocao.root, { recursive: true, force: true })
