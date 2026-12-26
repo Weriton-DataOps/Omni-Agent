@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { createBuildTurnContext } from '../dist/application/build-turn-context/build-turn-context.js'
+import { filtrarLicoesVetadasDoTurno } from './aprendizado-resultados.mjs'
 import { lerAtalhos, registrarUsoAtalhos, selecionarAtalhosRelevantes } from './atalhos.mjs'
 import { lerCicloOperacionalSemGravar } from './ciclo-operacional.mjs'
 import { lerMemoria, registrarUsoMemorias } from './memoria.mjs'
@@ -68,8 +69,17 @@ async function carregarContextoEstruturadoDoTurno(home, { sessionId = null, proj
   return { ...store, checkpoints, backlog }
 }
 
+// G5 gate de recuperação: a memória confirmada que o turno ranqueia já sai sem a lição atribuída de entidade
+// vetada ou rejeitada (a próxima ativação a retira da memória; até lá, o turno não a consome). Sem memória
+// atribuída, nada além da memória é lido. Sem ler a decisão, as atribuídas ficam fora e a casa anota.
+async function memoriaDoTurno(home) {
+  const filtrada = await filtrarLicoesVetadasDoTurno(home, await lerMemoria(home))
+  if (filtrada.error) registrarDegradacao(home, 'aprendizado.gate-recuperacao', filtrada.error)
+  return filtrada.memory
+}
+
 const fontesFixas = {
-  loadMemory: lerMemoria,
+  loadMemory: memoriaDoTurno,
   loadCapabilityCatalog: () => lerJson(caminhos.capabilityCatalog),
   loadPersonality: () => lerPersonalidadeAtiva({ pluginRoot: raiz }),
   loadBudgetPolicy: () => lerJson(caminhos.budgetPolicy),

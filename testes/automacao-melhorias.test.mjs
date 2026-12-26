@@ -620,6 +620,50 @@ test('release recusada dentro da trava pela compatibilidade nao gasta tentativa 
   }
 })
 
+// G5 (revisão do EN5.10c): a release recusada pela recuperação pendente do veto espera a resolução sem gastar
+// tentativa nem agendar espera: o teto não pode levar o job a terminal enquanto o dono não resolve.
+test('G5 recuperacao pendente: release recusada por owner-veto-recovery-pending nao gasta tentativa nem agenda espera', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-g5-melhoria-home-'))
+  const repo = await mkdtemp(join(tmpdir(), 'omni-g5-melhoria-repo-'))
+  try {
+    await mkdir(join(repo, 'contratos', 'operacao'), { recursive: true })
+    await writeFile(join(repo, 'package.json'), `${JSON.stringify({ name: 'omni-agent', version: '1.0.0' })}\n`, 'utf8')
+    await writeFile(
+      join(repo, 'contratos', 'operacao', 'regras-aprendidas.json'),
+      `${JSON.stringify({ schemaVersion: 1, rules: [] })}\n`,
+      'utf8'
+    )
+    inicializarGit(repo)
+    await configurarRepositorioCanonico(casa, repo)
+    const input = {
+      category: 'owner-correction',
+      destination: 'operational-rule',
+      statement: 'Release recusada pela recuperacao pendente do veto espera o dono resolver (fixture G5).'
+    }
+    await proporMelhoriaOperacional(casa, input)
+    const ready = await proporMelhoriaOperacional(casa, input)
+    await materializarMelhoriaComBaselineConfigurada(casa, ready.candidate.id, {
+      materialize: materializarNaArvoreDeTrabalho
+    })
+    const antes = (await lerAutomacaoMelhorias(casa)).jobs[0]
+    const recusada = await processarReleasePendenteMelhoria(casa, {
+      releaseOperational: async () => ({
+        result: 'owner-veto-recovery-pending',
+        reason: 'owner-veto-recovery-pending',
+        recovery: { verified: true, pending: [{ path: 'contratos/operacao/regras-aprendidas.json', entryId: 'improvement-ficticia' }] }
+      })
+    })
+    assert.equal(recusada.result, 'owner-veto-recovery-pending')
+    const depois = (await lerAutomacaoMelhorias(casa)).jobs[0]
+    assert.equal(depois.state, 'awaiting-release', 'o job continua esperando a release')
+    assert.equal(depois.releaseAttempts, antes.releaseAttempts, 'nenhuma tentativa gasta com a recuperação pendente')
+    assert.equal(depois.releaseRetryAt, antes.releaseRetryAt, 'nenhuma espera agendada')
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+    await rm(repo, { recursive: true, force: true })
+  }
+})
+
 test('arbitro expoe uma unica fila por hook e deixa a melhoria para o ciclo seguinte', async () => {
   const { casa, repo } = await fixture()
   const sessionId = 'automation-arbiter-session'
