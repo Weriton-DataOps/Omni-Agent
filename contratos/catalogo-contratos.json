@@ -304,6 +304,24 @@
       "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/concessoes.schema.json", "canonicalSha256": "8269706e594b05bba83e74964f79ab9c0521d397ae9d9143bd9300063389c158", "typeMode": "runtime-structural", "typeSource": "runtime/fundacao/avaliador.mjs", "bindingSource": null, "parityTest": "testes/fundacao-avaliador.test.mjs" }
     },
     {
+      "path": "contratos/fundacao/envelope-v2.schema.json",
+      "kind": "schema",
+      "owner": "runtime/fundacao/envelope.mjs",
+      "validation": { "mode": "json-schema", "decoder": "runtime/fundacao/envelope.mjs", "schema": "contratos/fundacao/envelope-v2.schema.json", "parityTest": "testes/fundacao-envelope.test.mjs" },
+      "privacy": { "classification": "public-contract", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/envelope-v2.schema.json", "canonicalSha256": "c2b8f991e9593b0e0d35ac47849b4b16c700e246fadf47c896d9c32eca81c8af", "typeMode": "runtime-structural", "typeSource": "runtime/fundacao/envelope.mjs", "bindingSource": null, "parityTest": "testes/fundacao-envelope.test.mjs" }
+    },
+    {
+      "path": "contratos/fundacao/envelope.json",
+      "kind": "policy",
+      "owner": "runtime/percepcao/porta.mjs",
+      "validation": { "mode": "manual", "decoder": "runtime/percepcao/porta.mjs", "schema": null, "parityTest": "testes/fundacao-envelope.test.mjs" },
+      "privacy": { "classification": "public-contract", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": null
+    },
+    {
       "path": "contratos/fundacao/envelope.schema.json",
       "kind": "schema",
       "owner": "runtime/fundacao/envelope.mjs",

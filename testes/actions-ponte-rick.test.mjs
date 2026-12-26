@@ -264,9 +264,12 @@ const tipos = (acoes) => acoes.map((a) => a.tipo)
 
 // ═══ o miolo: decisão pura ════════════════════════════════════════════════════════════════════════════
 
-test('o projeto sai de uma lista fechada: o texto escolhe, não inventa', () => {
+// EN5.3 (caso #15; RT7, P5, P14): o projeto vem só da linha `projeto:` casada contra a lista
+// fechada. Nome citado no texto NÃO vira projeto: era assim que a issue de um projeto não cadastrado,
+// que citava outra sessão no corpo, caía nessa outra sessão. Invertido do "o nome mais longo primeiro".
+test('o projeto sai de uma lista fechada: só a linha `projeto:` escolhe, o texto não adivinha', () => {
   assert.equal(projetoDe({ titulo: 'ajuste', corpo: 'projeto: oráculo\nfazer x' }, PROJETOS), 'Oráculo')
-  assert.equal(projetoDe({ titulo: 'mexer no Omni-Agent', corpo: '' }, PROJETOS), 'Omni-Agent', 'o nome mais longo primeiro')
+  assert.equal(projetoDe({ titulo: 'mexer no Omni-Agent', corpo: '' }, PROJETOS), '', 'nome citado no texto não vira projeto')
   assert.equal(projetoDe({ titulo: 'coisa', corpo: 'projeto: Fantasma' }, PROJETOS), '', 'projeto que não existe não passa')
   assert.equal(projetoDe({ titulo: 'coisa', corpo: 'nada aqui' }, PROJETOS), '')
 })
@@ -295,13 +298,35 @@ test('issue sem projeto não trava: a execução nasce sem projeto e a ponte ped
 test('lote 5, item 1: a lista de projetos chega em nomes crus e o `projeto:` escrito casa com ela', () => {
   const NOMES = ['Station (Reengenharia GR)', 'Bot vendedora', 'Omni', 'Gaia', 'agent-skills-hub']
   assert.equal(projetoDe({ titulo: 'ajuste', corpo: 'projeto: omni\nfazer x' }, NOMES), 'Omni')
-  assert.equal(projetoDe({ titulo: 'mexer no agent-skills-hub', corpo: '' }, NOMES), 'agent-skills-hub')
+  assert.equal(projetoDe({ titulo: 'mexer no agent-skills-hub', corpo: '' }, NOMES), '', 'EN5.3: nome no texto não adivinha projeto')
   assert.equal(projetoDe({ titulo: 'coisa', corpo: 'projeto: Oracle' }, NOMES), '', 'nome fora da lista não passa')
   assert.equal(projetoDe({ titulo: 'coisa', corpo: 'nada aqui' }, NOMES), '')
   // e a forma antiga (objetos com `nome`) continua valendo: a mesma função serve às duas listas
   assert.equal(projetoDe({ titulo: 'ajuste', corpo: 'projeto: omni' }, PROJETOS), 'Omni')
   assert.equal(projetoDito({ titulo: 'x', corpo: 'Projeto:  Fantasma  ' }), 'Fantasma')
   assert.equal(projetoDito({ titulo: 'x', corpo: 'nada' }), '')
+})
+
+test('EN5.3 RT7 (caso #15): projeto declarado e não cadastrado que cita outro projeto no corpo nasce sem projeto e com o nome exato pendente', () => {
+  const NOMES = ['Omni', 'Gaia']
+  const issue = {
+    numero: 15, url: 'u', titulo: 'demanda de outro time',
+    corpo: 'projeto: Projeto Fantasma\npedir à sessão do Omni que espere; isto é de outro time',
+    etiquetas: ['demanda'], comentarios: []
+  }
+  const acoes = plano({ issues: [issue], projetos: NOMES, agora: AGORA })
+  assert.equal(acoes[0].tipo, 'criar-execucao')
+  assert.equal(acoes[0].projeto, '', 'o Omni citado no corpo não vira projeto')
+  assert.equal(acoes[0].projetoDeclarado, 'Projeto Fantasma', 'o nome declarado viaja exato, para virar pendência no servidor')
+  assert.match(acoes[1].corpo, /não reconheci o projeto `Projeto Fantasma`/)
+  // nome que casa com dois projetos da lista (caixa diferente) também espera, sem escolher um
+  const duplo = plano({ issues: [{ ...issue, corpo: 'projeto: gaia' }], projetos: ['Gaia', 'GAIA'], agora: AGORA })
+  assert.equal(duplo[0].projeto, '')
+  assert.equal(duplo[0].projetoDeclarado, 'gaia')
+  // declarado e cadastrado: o nome canônico, sem pendência
+  const certo = plano({ issues: [{ ...issue, corpo: 'projeto: gaia\ncita o Omni' }], projetos: NOMES, agora: AGORA })
+  assert.equal(certo[0].projeto, 'Gaia')
+  assert.equal(certo[0].projetoDeclarado, undefined)
 })
 
 test('lote 5, item 1: nome que não existe — a ponte diz que não reconheceu e diz quais valem', () => {

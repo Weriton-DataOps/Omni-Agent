@@ -39,6 +39,8 @@
 //     O que o freio segura vira pedido de liberação para a tela dele; com o ok, a conversa sai fora do
 //     freio e não ocupa vaga (23/12). O ok é da tela, nunca do texto: ver `chaveLiberar`.
 
+import { registroDeNomes, resolverProjeto } from '../../percepcao/projetos.mjs'
+
 export const PREFIXO = 'Omni ·'
 export const ETIQUETAS = ['demanda', 'peguei', 'andando', 'esperando-weriton', 'feita', 'resumo']
 
@@ -303,22 +305,22 @@ const LINHA_PROJETO = /^[ \t]*projeto[ \t]*:[ \t]*(.+)$/im
 export const projetoDito = (issue) =>
   LINHA_PROJETO.exec(`${issue?.titulo ?? ''}\n${issue?.corpo ?? ''}`)?.[1]?.trim() ?? ''
 
-export function projetoDe(issue, projetos) {
-  const nomes = nomesDe(projetos)
-  const texto = `${issue?.titulo ?? ''}\n${issue?.corpo ?? ''}`
+// EN5.3 (caso #15; RT7, P5, P14): o projeto vem SÓ da linha `projeto:`, resolvido contra a lista
+// fechada pela regra do registro de projetos (runtime/percepcao/projetos.mjs): casa com um nome, resolve
+// no nome canônico; casa com dois, ambíguo; com nenhum, desconhecido. Nos dois últimos a execução nasce
+// sem projeto e ESPERA, com o nome exato como pendência. Acabou a busca por nome citado no texto: era
+// ela que mandava para a sessão do Omni a issue de um projeto não cadastrado que citava o Omni no corpo.
+export function resolucaoDoProjeto(issue, projetos) {
   const dito = projetoDito(issue)
-  if (dito) {
-    const certo = nomes.find((n) => n.toLowerCase() === dito.toLowerCase())
-    if (certo) return certo
-  }
-  // sem a linha `projeto:`, vale o nome de projeto citado no texto — o mais longo primeiro, para
-  // "Omni-Agent" não ser engolido por "Omni"
-  // a borda aqui também é a acentuada ('Oráculo' não pode casar dentro de 'doOráculod'), mais o hífen,
-  // para 'Omni' não casar dentro de 'Omni-Agent'. No modo u não se escapa o '-': ele é literal fora de
-  // classe e `\-` é escape inválido.
-  const porTamanho = [...nomes].sort((a, b) => b.length - a.length)
-  const cerca = (n) => new RegExp(`(?<![\\p{L}\\p{N}_-])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_-])`, 'iu')
-  return porTamanho.find((n) => cerca(n).test(texto)) ?? ''
+  if (!dito) return { estado: 'sem-projeto', nome: '', declarado: '' }
+  const r = resolverProjeto(registroDeNomes(nomesDe(projetos)), { nome: dito })
+  return r.estado === 'resolvido'
+    ? { estado: 'resolvido', nome: r.nome, declarado: dito }
+    : { estado: r.estado, nome: '', declarado: dito }
+}
+
+export function projetoDe(issue, projetos) {
+  return resolucaoDoProjeto(issue, projetos).nome
 }
 
 // ── o resumo (texto), que só sai com o ok dele ───────────────────────────────────────────────────────
@@ -709,8 +711,11 @@ export function plano({ issues = [], execucoes = [], projetos = [], pedidos = []
 const corpoDaIssue = (issue, projetos) => {
   // quem abriu a demanda, pela assinatura do CORPO da issue (o título não assina)
   const autor = autorDe(issue?.corpo)
+  const resolucao = resolucaoDoProjeto(issue, projetos)
   return {
-    projeto: projetoDe(issue, projetos),
+    projeto: resolucao.nome,
+    // EN5.3 RT7: declarado e não resolvido viaja exato, para o servidor guardar a pendência
+    ...(resolucao.declarado && !resolucao.nome ? { projetoDeclarado: resolucao.declarado } : {}),
     titulo: `#${issue.numero} — ${String(issue.titulo ?? '').trim()}`.trim(),
     instrucao: [marcar(issue), ...(autor ? [marcarAutor(autor)] : []),
       String(issue.titulo ?? '').trim(), '', String(issue.corpo ?? '').trim()].join('\n').trim()

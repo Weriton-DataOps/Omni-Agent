@@ -7,35 +7,24 @@
 // - comporContextoDoTurno: a mesma montagem que o hook usa, para o eval (EN5.8) chamar no lugar do prompt
 //   de sistema próprio: mesmo montador, mesma versão, hash do contexto e hash por bloco.
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { buildHookTurnContext } from '../dist/application/build-turn-context/build-hook-context.js'
 import { maquinaAtual, registrarDegradacao } from './casa/banco.mjs'
 import { gravarRegistroTurno } from './casa/loja-registro-turno.mjs'
+import { lerIdentidadeDaRaiz } from './identidade-raiz.mjs'
 import { lerPersonalidadeAtiva } from './personalidade.mjs'
 
 const raizDoPlugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const SEM_ESPACO = /^\S{1,300}$/
 const SEGMENTO = /^[a-z0-9][a-z0-9-]{0,60}$/
 
-const identidadesDaRaiz = new Map()
-
 /** { version, fingerprint } da raiz, do contrato de integridade dela. Uma leitura por processo. */
 export async function identidadeDaRaiz(raiz = raizDoPlugin) {
-  if (!identidadesDaRaiz.has(raiz)) {
-    identidadesDaRaiz.set(raiz, readFile(join(raiz, 'contratos', 'atualizacao', 'integridade.json'), 'utf8').then((texto) => {
-      const identidade = JSON.parse(texto)?.identity ?? {}
-      return { version: identidade.version, fingerprint: identidade.releaseFingerprint }
-    }))
-  }
-  try {
-    return await identidadesDaRaiz.get(raiz)
-  } catch (erro) {
-    identidadesDaRaiz.delete(raiz)
-    throw erro
-  }
+  // a mesma leitura em cache do produtor do envelope (EN5.3): uma por processo, nao uma por consumidor
+  const { version, fingerprint } = lerIdentidadeDaRaiz(raiz)
+  return { version, fingerprint }
 }
 
 /**

@@ -82,9 +82,9 @@ const ehAudio = m => TIPOS_AUDIO.has(m.type)
 const ehImagem = m => TIPOS_IMAGEM.has(m.type)
 const ehComando = m => /^\/(pausa|volta)$/i.test(String(m.body || '').trim())
 
-function claude(args, cwd) {
+function claude(args, cwd, ambiente = {}) {
   return new Promise((resolve, reject) => {
-    const p = spawn(CLAUDE, args, { cwd, windowsHide: true })
+    const p = spawn(CLAUDE, args, { cwd, windowsHide: true, env: { ...process.env, ...ambiente } })
     let saida = '', erro = ''
     const minutos = Number(process.env.OMNI_PONTE_TIMEOUT_MIN) || 15
     const limite = setTimeout(() => {
@@ -238,20 +238,23 @@ async function tratar(grupo) {
   // as janelas do VS Code (modos acceptEdits/auto) ficava segurado esperando aprovação na tela.
   const extras = ['-p', prompt, '--output-format', 'json', '--append-system-prompt', SISTEMA,
     '--allowedTools', ...FERRAMENTAS_LIBERADAS, '--add-dir', MIDIA, ...PASTAS_LIBERADAS.flatMap(p => ['--add-dir', p])]
+  // A fronteira do telefone (EN5.3, P3): esta rodada nasce de mensagem conferida do numero dele, e o hook
+  // do Omni so conta o prefixo [WhatsApp · ...] como fala dele com esta marca no ambiente do processo.
+  const ambiente = { OMNI_FRONTEIRA_WHATSAPP: `whatsapp-ponte:${String(m.waMessageId).replace(/[^\w.:-]/g, '_').slice(0, 200)}` }
   let resultado
   const inicio = new Date().toISOString()
   try {
-    resultado = await claude([...args, ...extras], cwd)
+    resultado = await claude([...args, ...extras], cwd, ambiente)
   } catch (e) {
     if (alvo) throw e
     if (/already in use/i.test(e.message)) {
       // A sessão já existe no disco mas o estado mandou criar (dessincronia): retoma em vez de recriar.
       estado.centralCriada = true; salvar()
-      resultado = await claude(['--resume', estado.central, ...extras], cwd)
+      resultado = await claude(['--resume', estado.central, ...extras], cwd, ambiente)
     } else if (/no conversation found|session.*not found/i.test(e.message)) {
       // A central sumiu (transcript apagado?): recria uma vez.
       estado.central = randomUUID(); estado.centralCriada = false; salvar()
-      resultado = await claude(['--session-id', estado.central, ...extras], cwd)
+      resultado = await claude(['--session-id', estado.central, ...extras], cwd, ambiente)
       estado.centralCriada = true; salvar()
     } else {
       throw e
