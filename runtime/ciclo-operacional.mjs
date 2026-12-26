@@ -1040,9 +1040,17 @@ export async function observarEvento(casa, input, { at } = {}) {
     }
     store.events = [...store.events, event].slice(-policy.eventRetention)
     const existing = store.sessions.find((item) => item.sessionFingerprint === sessionFingerprint)
-    // EN5.3 (C4): a sessão guarda o projeto resolvido pelo registro (nunca o caminho como identidade);
-    // a sessão antiga sem projeto ganha o primeiro que for resolvido.
-    if (existing && !existing.projectId && projectId) existing.projectId = projectId
+    // EN5.3 (C4): a sessão guarda o projeto resolvido pelo registro (nunca o caminho como identidade) e
+    // segue o ÚLTIMO resolvido. Sem projeto, ganha o resolvido. Ao trocar de projeto (cwd de Alfa para
+    // Beta), o estado vivo do anterior é zerado para Alfa não vazar em Beta pelo registro da sessão; a
+    // continuidade de Alfa fica nos checkpoints explícitos de Alfa. Envelope ambíguo ou desconhecido não
+    // traz projectId, então não mexe em nada.
+    if (existing && projectId && existing.projectId !== projectId) {
+      if (existing.projectId) {
+        Object.assign(existing, { objective: null, currentStep: null, nextAction: null, dueAt: null, scheduledAt: null, openTasks: [] })
+      }
+      existing.projectId = projectId
+    }
     const session = existing ?? {
       id: `session-${randomUUID()}`,
       sessionFingerprint,

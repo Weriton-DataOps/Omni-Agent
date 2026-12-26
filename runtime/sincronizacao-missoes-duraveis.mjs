@@ -12,7 +12,8 @@ export function missaoDaSessao(session) {
     objective: session.objective,
     state: state(session.state),
     priority: 70,
-    payload: { sessionId: session.id, currentStep: session.currentStep, openTasks: session.openTasks, nextAction: session.nextAction ?? null, dueAt: session.dueAt ?? null, scheduledAt: session.scheduledAt ?? null, lastMovementAt: session.lastMovementAt ?? session.updatedAt },
+    // EN5.3 (C4): o projeto vai declarado no corpo; o escopo do turno usa o declarado antes do herdado.
+    payload: { sessionId: session.id, projectId: session.projectId ?? null, currentStep: session.currentStep, openTasks: session.openTasks, nextAction: session.nextAction ?? null, dueAt: session.dueAt ?? null, scheduledAt: session.scheduledAt ?? null, lastMovementAt: session.lastMovementAt ?? session.updatedAt },
     createdAt: session.startedAt,
     updatedAt: session.updatedAt,
     closedAt: session.state === 'closed' ? session.updatedAt : null

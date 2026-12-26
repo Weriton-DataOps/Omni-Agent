@@ -41,9 +41,9 @@ function projetoAtualDoTurno(projectId, registroProjetos) {
 // o arquivo inteiro por rename, então a leitura vê o ciclo anterior ou o novo, nunca meio.
 // EN5.3 (C4, AC30): sessões e missões passam pelo escopo do turno (própria sessão ou projeto resolvido)
 // antes de virar continuidade; o que é de outro projeto ou sem projeto conhecido fica de fora.
-async function carregarCicloDoTurno(home, { sessionId = null, projectId = null } = {}, registroProjetos = null) {
+async function carregarCicloDoTurno(home, { sessionId = null, projectId = null } = {}, registroProjetos = null, projetosSolicitados = []) {
   const { store: local } = await lerCicloOperacionalSemGravar(home)
-  const escopo = { sessaoAtual: sessionId, projetoAtual: projetoAtualDoTurno(projectId, registroProjetos) }
+  const escopo = { sessaoAtual: sessionId, projetoAtual: projetoAtualDoTurno(projectId, registroProjetos), projetosSolicitados }
   const sessoes = Array.isArray(local.sessions) ? local.sessions : []
   const soLocal = () => ({ ...local, sessions: escoparContinuidadeDoTurno({ sessoes, missoes: [] }, escopo).sessoes })
   try {
@@ -61,9 +61,9 @@ async function carregarCicloDoTurno(home, { sessionId = null, projectId = null }
 // EN5.3 (C4): checkpoints e backlog passam pelo mesmo escopo do ciclo (própria sessão ou projeto
 // resolvido pelo registro) antes de chegar ao selectContinuity, que só ordena dentro do elegível.
 // Checkpoint de outro projeto não entra, então também não força a rota deep.
-async function carregarContextoEstruturadoDoTurno(home, { sessionId = null, projectId = null } = {}, registroProjetos = null) {
+async function carregarContextoEstruturadoDoTurno(home, { sessionId = null, projectId = null } = {}, registroProjetos = null, projetosSolicitados = []) {
   const store = await lerPersistenciaContexto(home)
-  const escopo = { sessaoAtual: sessionId, projetoAtual: projetoAtualDoTurno(projectId, registroProjetos) }
+  const escopo = { sessaoAtual: sessionId, projetoAtual: projetoAtualDoTurno(projectId, registroProjetos), projetosSolicitados }
   const { checkpoints, backlog } = escoparContextoEstruturado({ checkpoints: store.checkpoints, backlog: store.backlog }, escopo)
   return { ...store, checkpoints, backlog }
 }
@@ -86,12 +86,23 @@ const fontesFixas = {
 
 // O registro de projetos é do turno, não do processo: o queryFrom do TS só repassa intent, projectId,
 // taskId e environmentId, então rankMemories e o ciclo o recebem por um fecho criado a cada chamada.
+// EN5.3 (C4, comparação solicitada): canal EXPLÍCITO. options.projetosSolicitados (IDs do registro)
+// é o único jeito de pedir outro projeto no turno; o que não for string não vazia nem ID do registro
+// carregado é ignorado. Nada é derivado do texto do pedido: detectar intenção de comparar é roteamento
+// (EN5.5). O hook não passa a lista.
+function projetosSolicitadosValidos(lista, registroProjetos) {
+  if (!Array.isArray(lista) || !Array.isArray(registroProjetos?.projetos)) return []
+  const ids = new Set(registroProjetos.projetos.map((projeto) => projeto?.id))
+  return [...new Set(lista.filter((id) => typeof id === 'string' && id && ids.has(id)))]
+}
+
 export async function montarContexto(casa, options = {}) {
   const registroProjetos = options.registroProjetos ?? null
+  const projetosSolicitados = projetosSolicitadosValidos(options.projetosSolicitados, registroProjetos)
   const construirContexto = createBuildTurnContext({
     ...fontesFixas,
-    loadStructuredContext: (home, opcoes) => carregarContextoEstruturadoDoTurno(home, opcoes, registroProjetos),
-    loadOperationalCycle: (home, opcoes) => carregarCicloDoTurno(home, opcoes, registroProjetos),
+    loadStructuredContext: (home, opcoes) => carregarContextoEstruturadoDoTurno(home, opcoes, registroProjetos, projetosSolicitados),
+    loadOperationalCycle: (home, opcoes) => carregarCicloDoTurno(home, opcoes, registroProjetos, projetosSolicitados),
     rankMemories: (confirmed, query) => ranquearMemorias(confirmed, { ...query, registroProjetos })
   })
   return construirContexto(casa, options)
