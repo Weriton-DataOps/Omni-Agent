@@ -9,7 +9,7 @@ import { lerCicloOperacional, proporMelhoriaOperacional } from './ciclo-operacio
 import { lerFalhas } from './falhas.mjs'
 import { lerMemoria, pareceConterSegredo, registrarMemoriaAnalisada } from './memoria.mjs'
 import { assinaturaDiagnosticaFalha, observarFerramenta, observarPrompt, textoEhNaoDono } from './observador.mjs'
-import { analisarExperiencias, idDeOcorrenciaDoPrompt } from './pipeline-memoria.mjs'
+import { analisarExperiencias, ocorrenciaDoPrompt } from './pipeline-memoria.mjs'
 import { materializarMelhoriaComBaselineConfigurada } from './automacao-melhorias.mjs'
 import { fingerprintObjetivo } from './passe.mjs'
 import { auditarDesktop } from './auditoria-desktop.mjs'
@@ -804,6 +804,8 @@ function novaAtividade(record, content, file, lineNumber, startOffset = 0) {
     origin,
     startOffset,
     sessionId: String(sessionId ?? hash(file)),
+    // EN5.4 (04·M1, r3): identidade do evento na transcrição, a mesma do prompt_id do hook quando existe.
+    promptId: textoSeguro(record.promptId ?? record.prompt_id, 300),
     cwd: textoSeguro(record.cwd, 500),
     prompt,
     projectId: textoSeguro(record.cwd, 500),
@@ -1144,7 +1146,7 @@ async function processarAtividade(casa, activity, cobertura) {
         source: 'daily-activity-scan-v1',
         evidenceKind: 'daily-scan-evidence',
         unverifiedSource: true,
-        occurrenceId: idDeOcorrenciaDoPrompt(activity.sessionId, activity.prompt)
+        occurrence: ocorrenciaDoPrompt(activity.sessionId, activity.prompt, activity.promptId)
       })
       if (stored.memory) results.memories += 1
     }

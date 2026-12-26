@@ -385,6 +385,15 @@
       "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/integracao/delegacao.schema.json", "canonicalSha256": "7448a6fa0986ce42da13c498e2b6ca103c182cb52dd5cb9e0e45567e63e344b5", "typeMode": "runtime-structural", "typeSource": "runtime/porta-delegacao.mjs", "bindingSource": null, "parityTest": "testes/porta-delegacao.test.mjs" }
     },
     {
+      "path": "contratos/memoria/eval-ab.json",
+      "kind": "policy",
+      "owner": "runtime/eval-memoria-ab.mjs",
+      "validation": { "mode": "manual", "decoder": "runtime/eval-memoria-ab.mjs", "schema": null, "parityTest": "testes/memoria-en54-r2.test.mjs" },
+      "privacy": { "classification": "internal-config", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": null
+    },
+    {
       "path": "contratos/memoria/garbage-collection.json",
       "kind": "policy",
       "owner": "runtime/memoria.mjs",
@@ -409,7 +418,7 @@
       "validation": { "mode": "json-schema", "decoder": "runtime/memoria.mjs", "schema": "contratos/memoria/schema.json", "parityTest": "testes/memoria.test.mjs" },
       "privacy": { "classification": "public-contract", "rawUserData": false },
       "payload": { "mode": "direct", "target": null },
-      "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/memoria/schema.json", "canonicalSha256": "c224c4a6b04de4f809cae498468a4dd1d8b5c26eb5e34904e54fa597031bbf72", "typeMode": "runtime-structural", "typeSource": "runtime/memoria.mjs", "bindingSource": null, "parityTest": "testes/memoria.test.mjs" }
+      "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/memoria/schema.json", "canonicalSha256": "727c944ac5ad28560fce069863d50c44bd3aee947cfee3c8746ac349b8b34479", "typeMode": "runtime-structural", "typeSource": "runtime/memoria.mjs", "bindingSource": null, "parityTest": "testes/memoria.test.mjs" }
     },
     {
       "path": "contratos/operacao/auditoria-autocorrecao.json",

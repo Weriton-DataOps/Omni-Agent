@@ -107,7 +107,7 @@ export async function montarContexto(casa, options = {}) {
     ...fontesFixas,
     loadMemory: async (home) => {
       const memoria = await memoriaDoTurno(home)
-      const daSessao = sessao ? lerMemoriaDaSessao(home, options.sessionId) : []
+      const daSessao = sessao ? lerMemoriaDaSessao(home, options.sessionId, { projetoAtual: projetoAtualDoTurno(options.projectId, registroProjetos) }) : []
       return daSessao.length ? { ...memoria, confirmed: [...memoria.confirmed, ...daSessao] } : memoria
     },
     loadStructuredContext: (home, opcoes) => carregarContextoEstruturadoDoTurno(home, opcoes, registroProjetos),

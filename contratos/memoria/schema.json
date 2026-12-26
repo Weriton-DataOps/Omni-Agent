@@ -49,7 +49,9 @@
         "kind": { "type": "string", "minLength": 1 },
         "recordedAt": { "type": "string", "format": "date-time" },
         "reference": { "type": "string", "minLength": 1 },
-        "occurrence": { "type": "string", "minLength": 1 }
+        "occurrence": { "type": "string", "minLength": 1 },
+        "textOccurrence": { "type": "string", "minLength": 1 },
+        "deduplication": { "enum": ["event", "conservative"] }
       },
       "additionalProperties": false
     },
@@ -86,6 +88,7 @@
         "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
         "importance": { "type": "number", "minimum": 0, "maximum": 1 },
         "occurrences": { "type": "integer", "minimum": 1 },
+        "occurrenceDeduplication": { "enum": ["event", "conservative"] },
         "validation": {
           "type": "object",
           "required": ["status", "reasons"],

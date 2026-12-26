@@ -22,6 +22,21 @@ export function idDeOcorrenciaDoPrompt(sessionId, prompt) {
   return `occ-${createHash('sha256').update(`prompt:${sessao}:${impressao}`, 'utf8').digest('hex').slice(0, 32)}`
 }
 
+/**
+ * EN5.4 (04·M1, revisão r3) · Ocorrência de um prompt com a identidade do evento quando o host a dá
+ * (UserPromptSubmit.prompt_id; na transcrição, promptId): dois pedidos iguais e independentes na mesma
+ * sessão são duas ocorrências, e o replay do mesmo evento é uma. Sem ela, cai no ID textual (sessão +
+ * texto) e a deduplicação é conservadora. Devolve { id, textual, deduplicacao } ou null sem sessão.
+ */
+export function ocorrenciaDoPrompt(sessionId, prompt, eventoId = null) {
+  const textual = idDeOcorrenciaDoPrompt(sessionId, prompt)
+  if (!textual) return null
+  const evento = typeof eventoId === 'string' || typeof eventoId === 'number' ? String(eventoId).trim() : ''
+  if (!evento) return { id: textual, textual, deduplicacao: 'conservadora' }
+  const id = `occ-${createHash('sha256').update(`evento:${sessionId.trim()}:${evento}`, 'utf8').digest('hex').slice(0, 32)}`
+  return { id, textual, deduplicacao: 'evento' }
+}
+
 const SINAIS = [
   {
     type: 'preference',
@@ -120,7 +135,12 @@ function projetoCitado(registro, original) {
  * (o fato leva o nome; o resto, o escopo pedido). Ambíguo ou desconhecido com registro: fica pendente, sem
  * autoconfirmar, e nunca escolhe um projeto.
  */
-function escopoDaFrase(original, fact, scope, registro) {
+function escopoDaFrase(original, fact, scope, registro, registroIndisponivel = false) {
+  // EN5.4 (04·M5, revisão r3): registro que falhou na leitura não é registro vazio. Sem ele não há como
+  // saber se a frase fala de um projeto: nada se autoconfirma e o motivo fica na validação.
+  if (registroIndisponivel) {
+    return { scope: fact ? { type: 'project', id: fact.project } : scope, razoes: ['project-registry-unavailable'], pendente: true }
+  }
   const temRegistro = Boolean(registro && Array.isArray(registro.projetos) && registro.projetos.length)
   if (fact) {
     if (!temRegistro) return { scope: { type: 'project', id: fact.project }, razoes: [], pendente: false }
@@ -148,7 +168,7 @@ export function analisarExperiencia(texto, { scope = { type: 'user' }, registroP
  * ('sessao' é o sinal estruturado de que tudo o que a mensagem declara vale só para a sessão: 04·M6).
  * Unidade só da sessão sai como { result: 'session', text, type, reason } e nunca como 'validated'.
  */
-export function analisarExperiencias(texto, { scope = { type: 'user' }, registroProjetos = null, duracao = null } = {}) {
+export function analisarExperiencias(texto, { scope = { type: 'user' }, registroProjetos = null, registroIndisponivel = false, duracao = null } = {}) {
   const soDaSessao = duracao === DURACAO_DE_SESSAO
   const bruto = typeof texto === 'string' ? texto.trim() : ''
   if (!bruto) return [{ result: 'discarded', reason: 'empty' }]
@@ -184,7 +204,7 @@ export function analisarExperiencias(texto, { scope = { type: 'user' }, registro
       return [{ result: 'transient', reason: 'explicitly-transient', text: original, type: signal.type }]
     }
     if (original.length < 12 || original.length > 800) return []
-    const escopo = escopoDaFrase(original, fact, scope, registroProjetos)
+    const escopo = escopoDaFrase(original, fact, scope, registroProjetos, registroIndisponivel)
 
     const specificity = Math.min(1, Math.max(0.35, original.length / 240))
     const score = arredondar(signal.confidence * 0.5 + signal.importance * 0.35 + specificity * 0.15)
@@ -213,24 +233,44 @@ export function analisarExperiencias(texto, { scope = { type: 'user' }, registro
 }
 
 // O registro de projetos vem pronto (registroProjetos) ou por um leitor (lerRegistroProjetos, o mesmo em
-// cache do turno). Registro ilegível não derruba a escrita: a frase segue sem resolver projeto, como antes
-// do registro, e quem lê o registro no turno (percepcao-projeto) já anota a degradação.
+// cache do turno). Registro ilegível não derruba a escrita, mas também não vira registro vazio: a frase
+// segue sem autoconfirmar (project-registry-unavailable), e quem lê o registro no turno
+// (percepcao-projeto) anota a degradação.
 async function registroDaEscrita(options) {
-  if (options.registroProjetos) return options.registroProjetos
-  if (typeof options.lerRegistroProjetos !== 'function') return null
+  if (options.registroProjetos) return { registro: options.registroProjetos, indisponivel: false }
+  if (typeof options.lerRegistroProjetos !== 'function') return { registro: null, indisponivel: false }
   try {
-    return await options.lerRegistroProjetos()
+    return { registro: await options.lerRegistroProjetos(), indisponivel: false }
   } catch {
-    return null
+    return { registro: null, indisponivel: true }
   }
 }
 
+/**
+ * EN5.4 (04·M6, revisão r3) · Projeto da memória só da sessão. Preferência global da sessão (globalNaSessao)
+ * vale em qualquer projeto dela: projectId null. Senão, o projeto citado na frase pelo registro ou, sem
+ * citação, o projeto do turno (cwd resolvido pelo registro). Turno fora de projeto registrado: global da
+ * sessão. Registro indisponível ou citação ambígua: escopo pendente, que não entra em turno nenhum.
+ */
+function projetoDaMemoriaDaSessao(texto, registro, indisponivel, options) {
+  if (options.globalNaSessao === true) return { projectId: null, escopoPendente: false }
+  if (indisponivel) return { projectId: null, escopoPendente: true }
+  const citado = projetoCitado(registro, texto)
+  if (citado?.estado === 'resolvido') return { projectId: citado.projetoId, escopoPendente: false }
+  if (citado) return { projectId: null, escopoPendente: true }
+  const doTurno = typeof options.cwd === 'string' && options.cwd
+    ? resolverProjeto(registro, { caminho: options.cwd, maquina: options.maquina ?? null })
+    : null
+  return { projectId: doTurno?.estado === 'resolvido' ? doTurno.projetoId : null, escopoPendente: false }
+}
+
 export async function processarExperiencia(casa, texto, options = {}) {
-  const registroProjetos = await registroDaEscrita(options)
-  const analyses = analisarExperiencias(texto, { ...options, registroProjetos })
+  const { registro: registroProjetos, indisponivel } = await registroDaEscrita(options)
+  const analyses = analisarExperiencias(texto, { ...options, registroProjetos, registroIndisponivel: indisponivel })
   // EN5.4 (04·M6): o que vale só para a sessão fica no escopo dela (arquivo efêmero da sessão) e nunca
   // chega a registrar(): 0 escrita no omni.db e no memory.json. Sem ID de sessão, só não persiste.
   const daSessao = analyses.filter((analysis) => (analysis.result === 'session' || analysis.result === 'transient') && analysis.text)
+    .map((analysis) => ({ ...analysis, ...projetoDaMemoriaDaSessao(analysis.text, registroProjetos, indisponivel, options) }))
   const sessao = daSessao.length ? guardarNaSessao(casa, options.sessionId, daSessao) : null
   const valid = analyses.filter((analysis) => analysis.result === 'validated')
   if (!valid.length) {
@@ -248,7 +288,8 @@ export async function processarExperiencia(casa, texto, options = {}) {
 
   const stored = []
   const occurrenceId = typeof options.occurrenceId === 'string' && options.occurrenceId ? options.occurrenceId : null
-  for (const analysis of valid) stored.push(await registrarMemoriaAnalisada(casa, { ...analysis, occurrenceId }))
+  const occurrence = options.ocorrencia && typeof options.ocorrencia.id === 'string' ? options.ocorrencia : null
+  for (const analysis of valid) stored.push(await registrarMemoriaAnalisada(casa, { ...analysis, occurrenceId, occurrence }))
   // Recibo-com-veto (10/10/2026): toda confirmação feita pelo pipeline — seja na primeira captura
   // de uma declaração persistente, seja por evidência repetida de um candidato — entra no ledger de
   // autoevolução para o dono ver no radar e vetar. O filtro de segredo já rodou antes; aqui nada

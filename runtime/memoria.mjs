@@ -926,6 +926,36 @@ function versaoVigenteQueSubstitui(memoria, chave) {
   return null
 }
 
+// EN5.4 (04·M1, revisão r3) · Ocorrência da entrada: { id, textual, porEvento }. occurrence vem de
+// ocorrenciaDoPrompt (com ou sem identidade de evento); occurrenceId é a forma antiga, só textual.
+function ocorrenciaDaEntrada(entrada) {
+  const dada = entrada.occurrence
+  if (dada && typeof dada.id === 'string' && dada.id) {
+    return { id: dada.id, textual: typeof dada.textual === 'string' && dada.textual ? dada.textual : dada.id, porEvento: dada.deduplicacao === 'evento' }
+  }
+  if (typeof entrada.occurrenceId === 'string' && entrada.occurrenceId) return { id: entrada.occurrenceId, textual: entrada.occurrenceId, porEvento: false }
+  return null
+}
+
+// Mesma ocorrência: o mesmo ID; ou, quando um dos dois lados não tem identidade de evento, o mesmo texto
+// na mesma sessão (conservadora: na dúvida, é o mesmo evento e não conta de novo).
+function mesmaOcorrencia(evidencia, ocorrencia) {
+  if (typeof evidencia?.occurrence !== 'string') return false
+  if (evidencia.occurrence === ocorrencia.id) return true
+  const daEvidenciaPorEvento = evidencia.deduplication === 'event'
+  if (daEvidenciaPorEvento && ocorrencia.porEvento) return false
+  const textual = evidencia.textOccurrence ?? (daEvidenciaPorEvento ? null : evidencia.occurrence)
+  return textual === ocorrencia.textual
+}
+
+// A memória diz como as ocorrências foram contadas: 'event' só quando toda ocorrência tem a identidade do
+// evento; qualquer uma sem ela torna a contagem conservadora (um piso, não a frequência exata).
+function marcarDeduplicacao(item) {
+  const comOcorrencia = item.evidence.filter((evidencia) => typeof evidencia?.occurrence === 'string')
+  if (!comOcorrencia.length) return
+  item.occurrenceDeduplication = comOcorrencia.every((evidencia) => evidencia.deduplication === 'event') ? 'event' : 'conservative'
+}
+
 async function registrar(casa, entrada) {
   const bruto = entrada.text.trim()
   if (!bruto) return { result: 'ignored', memory: null }
@@ -934,14 +964,20 @@ async function registrar(casa, entrada) {
   }
   // EN5.4 (04·M13): a memória guarda o resumo seguro, nunca a conversa crua nem o dado pessoal.
   const { texto: text, motivos: motivosDoResumo } = resumoSeguro(bruto)
-  // EN5.4 (M1): ID de ocorrência (sessão + evento), distinto do hash do texto. O mesmo evento reenviado
-  // (hook e varredura sobre o mesmo prompt, replay) é idempotente: não soma ocorrência nem confirma.
-  const ocorrencia = typeof entrada.occurrenceId === 'string' && entrada.occurrenceId ? entrada.occurrenceId : null
+  // EN5.4 (M1): ID de ocorrência, distinto do hash do texto. O mesmo evento reenviado (hook e varredura
+  // sobre o mesmo prompt, replay) é idempotente: não soma ocorrência nem confirma. Com a identidade do
+  // evento dada pelo host, dois pedidos iguais e independentes contam dois; sem ela, a deduplicação é
+  // conservadora (mesmo texto na mesma sessão = um) e o registro diz isso (revisão r3).
+  const ocorrencia = ocorrenciaDaEntrada(entrada)
   const evidencia = (recordedAt) => ({
     kind: entrada.evidenceKind,
     recordedAt,
     ...(entrada.evidenceRef ? { reference: entrada.evidenceRef } : {}),
-    ...(ocorrencia ? { occurrence: ocorrencia } : {})
+    ...(ocorrencia ? {
+      occurrence: ocorrencia.id,
+      deduplication: ocorrencia.porEvento ? 'event' : 'conservative',
+      ...(ocorrencia.porEvento ? { textOccurrence: ocorrencia.textual } : {})
+    } : {})
   })
 
   const liberar = await adquirirTrava(casa)
@@ -953,7 +989,7 @@ async function registrar(casa, entrada) {
     if (existente) {
       if (
         (entrada.evidenceRef && existente.evidence.some(item => item.reference === entrada.evidenceRef)) ||
-        (ocorrencia && existente.evidence.some((item) => item.occurrence === ocorrencia))
+        (ocorrencia && existente.evidence.some((item) => mesmaOcorrencia(item, ocorrencia)))
       ) {
         return { result: 'already-recorded', memory: existente }
       }
@@ -963,6 +999,7 @@ async function registrar(casa, entrada) {
       existente.confidence = Math.min(1, Math.max(existente.confidence, entrada.confidence) + 0.03)
       existente.importance = Math.max(existente.importance, entrada.importance ?? 0.5)
       existente.evidence = [...existente.evidence, evidencia(agora)].slice(-20)
+      marcarDeduplicacao(existente)
 
       if (existente.conflict) {
         // Conflito reforçado continua conflito: nem declaração explícita nem repetição o confirmam.
@@ -1044,6 +1081,7 @@ async function registrar(casa, entrada) {
       // vigente, nunca uma confirmação; a vigente segue intocada.
       ...(vigente ? { conflict: { currentId: vigente.id, unitId: unidadeDaMemoria(vigente), reason: 'superseded-version-reappeared', detectedAt: agora } } : {})
     }
+    marcarDeduplicacao(item)
     if (vigente) {
       abrirEspacoParaCandidata(memoria, agora)
       memoria.candidates = [...memoria.candidates, item]
@@ -1154,6 +1192,7 @@ export function registrarMemoriaAnalisada(casa, analise) {
     },
     evidenceKind: analise.evidenceKind,
     occurrenceId: analise.occurrenceId ?? null,
+    occurrence: analise.occurrence ?? null,
     // Candidato do pipeline pode se autoconfirmar ao reaparecer (>= 2 ocorrências independentes) sem
     // contraevidência, se o tipo permite; o recibo-com-veto deixa isso visível e reversível para o dono.
     autoConfirmOnReinforce: !naoVerificada

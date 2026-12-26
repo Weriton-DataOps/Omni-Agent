@@ -3,7 +3,10 @@
 // nem no arquivo morto. Mora num arquivo efêmero por sessão (memory/sessoes/<chave>.json), que vence
 // em 24 h e é podado na escrita seguinte; a chave é o sha256 do ID da sessão, nunca o ID cru.
 // O turno da mesma sessão a recebe como escopo de tarefa (scope.type 'task', id = chave da sessão): outra
-// sessão não tem a chave e não a vê. Duas escritas simultâneas na mesma sessão: a última vence (o hook
+// sessão não tem a chave e não a vê. Revisão r3: cada item leva o projeto (projectId do registro) em que
+// foi dito; o turno da mesma sessão noutro projeto não o recebe. projectId null = global da sessão (vale em
+// qualquer projeto dela); scopePending = projeto incerto (registro indisponível ou citação ambígua), que
+// não entra em turno nenhum. Duas escritas simultâneas na mesma sessão: a última vence (o hook
 // processa um prompt por vez por sessão; perder uma frase efêmera não fere a memória durável).
 import { createHash, randomUUID } from 'node:crypto'
 import { readdirSync, rmSync, statSync } from 'node:fs'
@@ -72,7 +75,9 @@ export function guardarNaSessao(casa, sessionId, unidades = [], { agora = Date.n
     const bruto = typeof unidade?.text === 'string' ? unidade.text.trim() : ''
     if (!bruto || pareceConterSegredo(bruto)) continue
     const { texto, motivos } = resumoSeguro(bruto)
-    const existente = itens.find((item) => normalizar(item.text) === normalizar(texto))
+    const projectId = typeof unidade.projectId === 'string' && unidade.projectId ? unidade.projectId : null
+    const pendente = unidade.escopoPendente === true
+    const existente = itens.find((item) => normalizar(item.text) === normalizar(texto) && (item.projectId ?? null) === projectId && Boolean(item.scopePending) === pendente)
     if (existente) {
       existente.updatedAt = quando
       existente.expiresAt = expiresAt
@@ -89,7 +94,8 @@ export function guardarNaSessao(casa, sessionId, unidades = [], { agora = Date.n
       confidence: 0.9,
       importance: 0.7,
       occurrences: 1,
-      projectId: null,
+      projectId,
+      ...(pendente ? { scopePending: true } : {}),
       validation: { status: 'confirmed', reasons: ['session-scope', unidade.reason ?? 'session-declaration', ...motivos] },
       evidence: [{ kind: 'session-declaration', recordedAt: quando }],
       createdAt: quando,
@@ -108,9 +114,14 @@ export function guardarNaSessao(casa, sessionId, unidades = [], { agora = Date.n
   return { result: guardadas.length ? 'session-scoped' : 'transient', chave, memories: guardadas }
 }
 
-/** Os registros vigentes da sessão (escopo de tarefa = chave da sessão), prontos para o ranking do turno. */
-export function lerMemoriaDaSessao(casa, sessionId, { agora = Date.now() } = {}) {
+/**
+ * Os registros vigentes da sessão (escopo de tarefa = chave da sessão) que valem no projeto do turno
+ * (projetoAtual, ID do registro ou null): os globais da sessão e os do próprio projeto; os de escopo
+ * pendente ficam de fora.
+ */
+export function lerMemoriaDaSessao(casa, sessionId, { agora = Date.now(), projetoAtual = null } = {}) {
   const chave = chaveDaSessao(sessionId)
   if (!chave) return []
   return lerArquivo(join(pasta(casa), `${chave}.json`), chave, agora)
+    .filter((item) => !item.scopePending && ((item.projectId ?? null) === null || item.projectId === projetoAtual))
 }
