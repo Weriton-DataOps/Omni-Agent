@@ -2,13 +2,13 @@
 // abrir, conferir o esquema e fechar a cada chamada; só volta conexão limpa, e processo que não liga segue
 // no abre-e-fecha de sempre.
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 
-import { ativarConexaoPorProcesso, comBanco, comBancoDaCasa } from '../runtime/casa/banco.mjs'
+import { ativarConexaoPorProcesso, comBanco, comBancoDaCasa, exigirQuiescencia, situacaoDoEsquema } from '../runtime/casa/banco.mjs'
 
 const M1 = { versao: 1, nome: 't', sql: 'CREATE TABLE t (v INTEGER)' }
 const M2 = { versao: 2, nome: 'u', sql: 'CREATE TABLE u (v INTEGER)' }
@@ -149,6 +149,60 @@ test('ligada, o desligamento por ambiente vale também para a conexão guardada'
       assert.throws(() => comBancoDaCasa(pasta, 'omni', () => null, { ...process.env, OMNI_CASA_SEM_SQLITE: '1' }),
         /OMNI_CASA_SEM_SQLITE/)
     })
+  } finally {
+    limpar(pasta)
+  }
+})
+
+test('ligada, o mesmo arquivo pedido com outro contrato de migrações não recebe a conexão em dia do contrato antigo', async () => {
+  const pasta = temporaria('contrato')
+  try {
+    const arquivo = join(pasta, 't.db')
+    await comConexaoPorProcesso(() => {
+      const antiga = comBanco(arquivo, [M1], (db) => db)
+      assert.equal(antiga.isOpen, true, 'a conexão do contrato [M1] ficou guardada')
+      const nova = comBanco(arquivo, [M1, M2], (db) => ({ db, situacao: situacaoDoEsquema(db)?.estado }))
+      assert.notEqual(nova.db, antiga, 'contrato diferente reabre e confere o esquema de novo')
+      assert.equal(nova.situacao, 'migracao-pendente', 'o banco na v1 está atrás do contrato [M1, M2]')
+      assert.equal(antiga.isOpen, false, 'a conexão do contrato antigo fecha em vez de servir')
+    })
+  } finally {
+    limpar(pasta)
+  }
+})
+
+// Processo filho que liga a conexão por processo, grava, avisa e segura a conexão até mandarem sair.
+const FILHO_QUE_SEGURA = [
+  'const { ativarConexaoPorProcesso, comBanco } = await import(process.env.OMNI_TESTE_BANCO)',
+  'ativarConexaoPorProcesso()',
+  'const M1 = { versao: 1, nome: \'t\', sql: \'CREATE TABLE t (v INTEGER)\' }',
+  'comBanco(process.env.OMNI_TESTE_ARQUIVO, [M1], (db) => db.prepare(\'INSERT INTO t (v) VALUES (42)\').run())',
+  'process.stdout.write(\'pronto\\n\')',
+  'process.stdin.once(\'data\', () => process.exit(0))'
+].join('\n')
+
+test('G4: a quiescência recusa enquanto um processo do hook segura a conexão e libera depois da saída normal, sem perder a gravação', async () => {
+  const pasta = temporaria('quiescencia')
+  try {
+    const arquivo = join(pasta, 't.db')
+    const filho = spawn(process.execPath, ['--input-type=module', '-e', FILHO_QUE_SEGURA], {
+      env: { ...process.env, OMNI_TESTE_BANCO: new URL('../runtime/casa/banco.mjs', import.meta.url).href, OMNI_TESTE_ARQUIVO: arquivo },
+      stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true
+    })
+    let erroDoFilho = ''
+    filho.stderr.on('data', (parte) => { erroDoFilho += parte })
+    const saida = new Promise((resolver) => filho.once('exit', resolver))
+    await new Promise((resolver, rejeitar) => {
+      filho.stdout.on('data', (parte) => { if (String(parte).includes('pronto')) resolver() })
+      filho.once('exit', (codigo) => rejeitar(new Error(`o filho saiu antes de ficar pronto (${codigo}): ${erroDoFilho}`)))
+    })
+    assert.throws(() => exigirQuiescencia(arquivo, process.env, { esperaMs: 100 }), { code: 'OMNI_BANCO_COM_CONEXAO' },
+      'com o hook segurando a conexão, a troca ou importação é recusada')
+    filho.stdin.write('sair\n')
+    assert.equal(await saida, 0, 'o processo do hook sai normalmente')
+    assert.deepEqual(exigirQuiescencia(arquivo, process.env, { esperaMs: 100 }), { arquivo, modo: 'delete' },
+      'depois da saída normal a quiescência é provada')
+    assert.equal(comBanco(arquivo, [M1], (db) => db.prepare('SELECT v FROM t').get().v), 42, 'a gravação do processo que segurava a conexão ficou')
   } finally {
     limpar(pasta)
   }

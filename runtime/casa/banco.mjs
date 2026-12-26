@@ -500,8 +500,19 @@ export function migrarBancosDaCasa({
 // migração pendente, que é só leitura e precisa reabrir), aberta e fora de transação. Uso que lança fecha
 // a conexão como antes. Durante o uso a conexão sai do mapa, então chamada aninhada ao mesmo arquivo abre
 // a sua própria e nunca fecha a de fora. Processo longo e teste não ligam: no Windows, conexão presa
-// impede apagar a pasta.
+// impede apagar a pasta. A chave é o arquivo e o contrato de migrações com que a conexão foi conferida:
+// o mesmo arquivo pedido com outro conjunto de migrações nunca recebe a conexão "em dia" do conjunto antigo.
 let conexoesPorProcesso = null
+const contratos = new WeakMap()
+
+function contratoDasMigracoes(migracoes) {
+  let contrato = contratos.get(migracoes)
+  if (contrato === undefined) {
+    contrato = sha256(migracoes.map((migracao) => `${migracao.versao}:${sha256(migracao.sql)}`).join('\n'))
+    contratos.set(migracoes, contrato)
+  }
+  return contrato
+}
 
 export function ativarConexaoPorProcesso() {
   if (conexoesPorProcesso === null) {
@@ -513,7 +524,7 @@ export function ativarConexaoPorProcesso() {
 
 export function fecharConexoesPorProcesso() {
   if (conexoesPorProcesso === null) return
-  for (const db of conexoesPorProcesso.values()) fecharSemLancar(db)
+  for (const { db } of conexoesPorProcesso.values()) fecharSemLancar(db)
   conexoesPorProcesso.clear()
 }
 
@@ -535,9 +546,10 @@ export function comBanco(arquivo, migracoes, uso, env = process.env) {
   let db = null
   if (conexoesPorProcesso !== null) {
     carregarSqlite(env) // o desligamento por ambiente vale também para a conexão guardada
-    db = conexoesPorProcesso.get(arquivo) ?? null
+    const guardada = conexoesPorProcesso.get(arquivo) ?? null
     conexoesPorProcesso.delete(arquivo)
-    if (db !== null && !conexaoLimpa(db)) {
+    db = guardada?.db ?? null
+    if (db !== null && (guardada.contrato !== contratoDasMigracoes(migracoes) || !conexaoLimpa(db))) {
       fecharSemLancar(db)
       db = null
     }
@@ -552,7 +564,7 @@ export function comBanco(arquivo, migracoes, uso, env = process.env) {
     devolver = conexoesPorProcesso !== null && !conexoesPorProcesso.has(arquivo) && conexaoLimpa(db)
     return resultado
   } finally {
-    if (devolver) conexoesPorProcesso.set(arquivo, db)
+    if (devolver) conexoesPorProcesso.set(arquivo, { db, contrato: contratoDasMigracoes(migracoes) })
     else db.close()
   }
 }
