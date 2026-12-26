@@ -224,6 +224,64 @@ process.stdout.write(String(n))`
   }
 })
 
+// G5 (#57, CI Windows): a abertura lia "o que falta migrar" e "o banco esta vazio" em duas consultas
+// soltas. Outro processo que concluisse a migracao entre elas deixava pendente com banco nao vazio, e a
+// abertura tomava o banco por atrasado: abria somente leitura e a primeira escrita estourava readonly.
+// Aqui a migracao alheia entra deterministicamente entre as duas leituras, por outra conexao real.
+test('abertura concorrente: migracao alheia entre as leituras do esquema nao deixa a conexao somente leitura', () => {
+  const casa = casaTemporaria()
+  const arquivo = join(casa, 'corrida.db')
+  const migracoes = [{ versao: 1, nome: 'fila', sql: 'CREATE TABLE fila (quem TEXT NOT NULL, n INTEGER NOT NULL)' }]
+  const { DatabaseSync } = carregarSqlite()
+  const prepareOriginal = DatabaseSync.prototype.prepare
+  let vitima = null
+  let intrusao = 'nao-tentou'
+  // a outra conexao migra por inteiro, como faria outro processo; com espera curta, para a fotografia
+  // consistente (que segura a leitura) responder ocupado em vez de travar o teste
+  function migrarPorOutraConexao() {
+    const outra = new DatabaseSync(arquivo)
+    try {
+      outra.exec('PRAGMA busy_timeout = 50')
+      outra.exec('BEGIN IMMEDIATE')
+      outra.exec('CREATE TABLE IF NOT EXISTS _migracoes (versao INTEGER PRIMARY KEY, nome TEXT NOT NULL, sha256 TEXT NOT NULL, aplicada_em TEXT NOT NULL)')
+      outra.exec(migracoes[0].sql)
+      prepareOriginal.call(outra, 'INSERT INTO _migracoes (versao, nome, sha256, aplicada_em) VALUES (?, ?, ?, ?)')
+        .run(1, 'fila', sha256(migracoes[0].sql), new Date().toISOString())
+      outra.exec('COMMIT')
+      intrusao = 'migrou-entre-as-leituras'
+    } catch (erro) {
+      try { outra.exec('ROLLBACK') } catch { /* ja desfeita */ }
+      intrusao = (erro?.errcode & 0xff) === 5 ? 'barrada-pela-fotografia' : `erro:${erro?.message}`
+    } finally {
+      outra.close()
+    }
+  }
+  DatabaseSync.prototype.prepare = function prepareComIntrusao(sql) {
+    if (vitima === null && this !== null && sql === 'SELECT 1 FROM sqlite_master LIMIT 1') {
+      vitima = this
+      migrarPorOutraConexao()
+    }
+    return prepareOriginal.call(this, sql)
+  }
+  try {
+    const db = abrirBanco(arquivo, migracoes)
+    try {
+      DatabaseSync.prototype.prepare = prepareOriginal
+      // verde so vale se a fotografia barrou a intrusao (ocupado), nao por erro alheio nem por nao ter rodado
+      assert.equal(intrusao, 'barrada-pela-fotografia', 'a migracao alheia precisa ser barrada pela fotografia do esquema')
+      transacao(db, () => {
+        db.prepare('INSERT INTO fila (quem, n) VALUES (?, ?)').run('vitima', 1)
+      })
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM fila').get().n, 1)
+    } finally {
+      db.close()
+    }
+  } finally {
+    DatabaseSync.prototype.prepare = prepareOriginal
+    apagar(casa)
+  }
+})
+
 test('gravadores concorrentes em processos separados esperam a vez e nao perdem linha', async () => {
   const casa = casaTemporaria()
   const arquivo = join(casa, 'fila.db')
