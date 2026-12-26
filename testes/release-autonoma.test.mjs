@@ -24,6 +24,8 @@ import * as avaliadorFundacao from '../runtime/fundacao/avaliador.mjs'
 const { decidirPublicacao, lerContratoPublicacao } = publicacaoModulo
 import { calcularFingerprintPayload } from '../runtime/integridade-release.mjs'
 import { tratarHookReleaseLoaded } from '../runtime/hook-release-loaded.mjs'
+import { proporMelhoriaOperacional } from '../runtime/ciclo-operacional.mjs'
+import { registrarEfeitoVetadoDaEntidade } from '../runtime/registro-entidades.mjs'
 import { compatibilidadeNaPropriaRaiz, criarConferente } from '../runtime/compatibilidade-raiz.mjs'
 import { comConferenciaNaTrava } from '../runtime/conferencia-raiz.mjs'
 import { manifestoDaRaiz } from '../runtime/fundacao/compatibilidade.mjs'
@@ -769,6 +771,43 @@ test('classe C autorizada pelo dono publica, instala e fecha somente depois do r
     assert.equal(git.calls.commit, 1)
     assert.equal(git.calls.push, 1)
     assert.equal(installCalls.count, 1)
+  } finally {
+    await cleanup(root, casa)
+  }
+})
+
+test('G5 recuperacao pendente: na release da personalidade, pendencia que nasce no preparo e recusada sob a trava, antes do commit', async () => {
+  const { root, casa, evaluatedPayloadFingerprint } = await fixture()
+  const git = repositoryFixture()
+  const gateCalls = { count: 0 }
+  const ESPERA = 'contratos/operacao/fixture-g5-espera-personalidade.json'
+  try {
+    const { candidate: outra } = await proporMelhoriaOperacional(casa, {
+      category: 'owner-correction', destination: 'operational-rule',
+      statement: 'Regra ficticia cuja recuperacao fica pendente no meio da release da personalidade (fixture G5 a699).'
+    }, { at: '2026-08-29T12:00:00.000Z' })
+    const gates = gatesFixture(gateCalls)
+    let pendenciaCriada = false
+    const result = await prepararReleaseAutonomaPersonalidade({
+      casa,
+      sourceRepository: root,
+      run: passedRun(evaluatedPayloadFingerprint),
+      repository: git.adapter,
+      runGates: async (...args) => {
+        await mkdir(dirname(join(root, ...ESPERA.split('/'))), { recursive: true })
+        await writeFile(join(root, ...ESPERA.split('/')), `${JSON.stringify({ rules: [{ id: outra.id }] }, null, 2)}\n`, 'utf8')
+        await registrarEfeitoVetadoDaEntidade(casa, outra, { kind: 'working-tree-file', path: ESPERA, undo: 'recovery-pending', entryId: outra.id, root })
+        pendenciaCriada = true
+        return gates(...args)
+      },
+      installAndReadback: async () => { throw new Error('nao instala com a recuperacao pendente') },
+      publicacao: await classeC(casa, evaluatedPayloadFingerprint),
+      at: '2026-08-29T12:05:00.000Z'
+    })
+    assert.equal(pendenciaCriada, true, 'a pendencia nasceu depois da conferencia do despacho')
+    assert.equal(result.result, 'owner-veto-recovery-pending', 'a pendencia que nasceu no preparo segura o commit da personalidade sob a trava')
+    assert.equal(result.workingTree, 'restored')
+    assert.equal(git.calls.commit + git.calls.push, 0, 'nada e commitado nem publicado')
   } finally {
     await cleanup(root, casa)
   }

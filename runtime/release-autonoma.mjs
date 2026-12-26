@@ -1629,6 +1629,14 @@ export async function prepararReleaseAutonomaPersonalidade({
             before = null
             return resultadoRecusadoNaTrava(recusaDoCommit, transaction, 'restored')
           }
+          // G5 (revisão Trama a699): a pendência pode nascer depois da conferência do despacho, enquanto esta
+          // release prepara; reconfere sob a trava, no ponto do efeito, e devolve a árvore antes de qualquer commit.
+          const recuperacaoNoCommit = await recusaPorRecuperacaoPendente(casa, { root, at })
+          if (recuperacaoNoCommit) {
+            await restaurar(before)
+            before = null
+            return { ...recuperacaoNoCommit, stage: transaction?.stage ?? null, workingTree: 'restored', roundFingerprint: run?.id ? sha256(run.id) : null }
+          }
           const commit = await repository.commit(root, {
             paths: changedPaths,
             message: `release(omni): v${prepared.version} [${runFingerprint.slice(0, 12)}]`
@@ -2407,6 +2415,14 @@ export async function prepararReleaseAutonomaOperacional({
           await restaurar(before)
           before = null
           return resultadoRecusadoNaTrava(recusaDoCommit, transaction, 'restored')
+        }
+        // G5 (revisão Trama a699): a pendência pode nascer depois da conferência do despacho, enquanto esta
+        // release prepara; reconfere sob a trava, no ponto do efeito, e devolve a árvore antes de qualquer commit.
+        const recuperacaoNoCommit = await recusaPorRecuperacaoPendente(casa, { root, at })
+        if (recuperacaoNoCommit) {
+          await restaurar(before)
+          before = null
+          return { ...recuperacaoNoCommit, stage: transaction?.stage ?? null, workingTree: 'restored', candidateFingerprint: candidate.fingerprint }
         }
         const commit = await repository.commit(root, {
           paths: changedPaths,

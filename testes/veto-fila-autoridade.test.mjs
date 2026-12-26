@@ -27,6 +27,7 @@ import { lerFalhas } from '../runtime/falhas.mjs'
 import { lerDegradacoes } from '../runtime/casa/degradacoes.mjs'
 import * as aprendizado from '../runtime/aprendizado-resultados.mjs'
 import { montarContexto } from '../runtime/contexto.mjs'
+import { tratarHook } from '../runtime/hook-contexto.mjs'
 import { lembrarExplicitamente, lerMemoria } from '../runtime/memoria.mjs'
 import * as observador from '../runtime/observador.mjs'
 import {
@@ -1359,6 +1360,34 @@ for (const [origem, vetar] of Object.entries({
     }
   })
 }
+
+test('G5 gate de recuperacao pelo hook integrado: o UserPromptSubmit logo depois do veto nao injeta a licao', async () => {
+  const casa = await casaTemp('g5-hook')
+  const env = { ...process.env, OMNI_HOME: casa, CLAUDE_PLUGIN_DATA: join(casa, 'plugin-data') }
+  delete env.OMNI_CASA_BANCO
+  delete env.OMNI_CASA_SEM_SQLITE
+  const anteriores = { OMNI_HOME: process.env.OMNI_HOME, CLAUDE_PLUGIN_DATA: process.env.CLAUDE_PLUGIN_DATA, OMNI_CASA_BANCO: process.env.OMNI_CASA_BANCO }
+  Object.assign(process.env, { OMNI_HOME: env.OMNI_HOME, CLAUDE_PLUGIN_DATA: env.CLAUDE_PLUGIN_DATA })
+  delete process.env.OMNI_CASA_BANCO
+  const injetado = async () => (await tratarHook(
+    { hook_event_name: 'UserPromptSubmit', session_id: 'sessao-g5-hook', prompt: INTENCAO_G5, cwd: casa }, env, { contextOnly: true }
+  ))?.hookSpecificOutput?.additionalContext ?? ''
+  try {
+    await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id: 'sessao-g5-hook', prompt: '/omni:omni', cwd: casa }, env)
+    const candidate = await candidataPronta(casa, LICAO_VETADA)
+    assert.equal((await ativarAprendizadosOperacionais(casa, { at: AT_LICAO })).memoryIds.length, 1)
+    assert.match(await injetado(), MARCADOR_VETADA, 'antes do veto o hook injeta a lição (a fixture alcança o texto do hook)')
+    await vetarSoNoRegistro(casa, candidate)
+    assert.doesNotMatch(await injetado(), MARCADOR_VETADA, 'logo depois do veto, o hook integrado não injeta a lição da entidade vetada')
+    assert.ok(licaoAtiva(await lerMemoria(casa), LICAO_VETADA.statement), 'a lição ainda está na memória: quem segura é o gate do turno')
+  } finally {
+    for (const [chave, valor] of Object.entries(anteriores)) {
+      if (valor === undefined) delete process.env[chave]
+      else process.env[chave] = valor
+    }
+    await rm(casa, { recursive: true, force: true })
+  }
+})
 
 test('G5 gate de recuperacao: candidata vetada ja despejada do ciclo tambem nao serve a licao (pelo ID no motivo)', async () => {
   const casa = await casaTemp('g5-contexto-despejada')

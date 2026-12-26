@@ -675,6 +675,49 @@ test('G5 recuperacao pendente: conferida a partir de outro repositorio, a ausenc
   }
 })
 
+test('G5 recuperacao pendente: pendencia que nasce com a release em preparo (depois do despacho) e recusada sob a trava, antes do commit', async () => {
+  const { root, casa, candidateId } = await fixture()
+  const git = repositoryFixture()
+  const ESPERA = 'contratos/operacao/fixture-g5-espera.json'
+  try {
+    const captured = await capturarBaselineReleaseOperacional({ casa, repository: git.adapter })
+    const candidate = await prepararCandidata(casa, candidateId)
+    const metadataBefore = await Promise.all(METADATA.map((path) => readFile(join(root, ...path.split('/')), 'utf8')))
+    const { candidate: outra } = await proporMelhoriaOperacional(casa, {
+      category: 'owner-correction', destination: 'operational-rule',
+      statement: 'Regra ficticia cuja recuperacao fica pendente no meio da release (fixture G5 a699).'
+    }, { at: '2026-08-29T10:05:00.000Z' })
+    let pendenciaCriada = false
+    const runGates = async (...args) => {
+      // Outro processo: veto com o efeito em voo deixa a entrada dele no checkout enquanto esta release prepara.
+      await writeFile(join(root, ...ESPERA.split('/')), `${JSON.stringify({ rules: [{ id: outra.id, text: 'entrada do Omni pendente' }] }, null, 2)}\n`, 'utf8')
+      await entidades.registrarEfeitoVetadoDaEntidade(casa, outra, { kind: 'working-tree-file', path: ESPERA, undo: 'recovery-pending', entryId: outra.id, root })
+      pendenciaCriada = true
+      return gates()(...args)
+    }
+    const result = await prepararReleaseAutonomaOperacional({
+      casa,
+      candidateId,
+      baseline: captured.baseline,
+      sourceRepository: root,
+      allowedArtifacts: [candidate.artifactRef],
+      repository: git.adapter,
+      runGates,
+      installAndReadback: async () => { throw new Error('nao instala com a recuperacao pendente') },
+      publicacao: await classeC(casa, candidateId, captured.baseline),
+      at: '2026-08-29T10:10:00.000Z'
+    })
+    assert.equal(pendenciaCriada, true, 'a pendencia nasceu depois da conferencia do despacho')
+    assert.equal(result.result, 'owner-veto-recovery-pending', 'a pendencia que nasceu no preparo segura o commit sob a trava')
+    assert.deepEqual(result.recovery?.pending?.map((item) => [item.path, item.entryId]), [[ESPERA, outra.id]])
+    assert.equal(result.workingTree, 'restored')
+    assert.equal(git.calls.commit + git.calls.push, 0, 'nada e commitado nem publicado')
+    assert.deepEqual(await Promise.all(METADATA.map((path) => readFile(join(root, ...path.split('/')), 'utf8'))), metadataBefore, 'os metadados de versao voltam ao que eram')
+  } finally {
+    await cleanup(root, casa)
+  }
+})
+
 test('G5 recuperacao pendente: sem conseguir ler o registro de entidades, a release recusa (falha fechada)', async () => {
   const { root, casa } = await fixture()
   try {
