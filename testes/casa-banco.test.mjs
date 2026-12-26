@@ -267,7 +267,8 @@ test('abertura concorrente: migracao alheia entre as leituras do esquema nao dei
     const db = abrirBanco(arquivo, migracoes)
     try {
       DatabaseSync.prototype.prepare = prepareOriginal
-      assert.notEqual(intrusao, 'nao-tentou', 'a intrusao precisa ter rodado entre as leituras do esquema')
+      // verde so vale se a fotografia barrou a intrusao (ocupado), nao por erro alheio nem por nao ter rodado
+      assert.equal(intrusao, 'barrada-pela-fotografia', 'a migracao alheia precisa ser barrada pela fotografia do esquema')
       transacao(db, () => {
         db.prepare('INSERT INTO fila (quem, n) VALUES (?, ?)').run('vitima', 1)
       })
