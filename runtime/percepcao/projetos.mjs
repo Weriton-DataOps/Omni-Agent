@@ -17,6 +17,80 @@ export const MAXIMO_PENDENTES = 200
 const ID_PROJETO = /^projeto-[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$/
 const MAQUINA = /^[a-z0-9][a-z0-9._-]{0,252}$/
 
+// EN5.5b (comparação explícita entre projetos): o pedido cita o ID EXATO do registro (`projeto-...`, token
+// inteiro, no formato do contrato). Nome, apelido ou palavra parecida nunca contam; quem confere se o ID
+// existe no registro carregado é o montador do turno (projetosSolicitadosValidos, contexto.mjs).
+const RE_CITACAO_DE_PROJETO = /(?<![A-Za-z0-9_-])projeto-[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?(?![A-Za-z0-9_-])/gu
+const LIMITE_CITACOES_DE_PROJETO = 3
+
+// EN5.5c (revisão da Trama, b): citar o ID não basta. Só entra o projeto pedido com intenção explícita de
+// consulta ou comparação na mesma oração: verbo de consultar/comparar/trazer (imperativo ou infinitivo) ou
+// marca de comparação (versus, contra, em relação a) antes do ID, ou a oração é uma pergunta sobre ele. A
+// negação perto do pedido ("não consulte projeto-beta", "compare com Alfa e não com projeto-beta") anula, e a
+// mera citação ("projeto-beta é o do faturamento") não traz nada.
+const INTENCAO_DE_CONSULTA = /(?<![\p{L}\d-])(?:compar(?:e|em|ar|a|ando)|consult(?:e|em|ar|a|ando)|ve(?:ja|jam|r)|olh(?:e|em|ar|a)|confir(?:a|am|ir)|cruz(?:e|em|ar)|tra(?:ga|gam|zer|z)|pux(?:e|em|ar)|inclu(?:a|am|ir)|use|usar|versus|vs\.?|contra|em\s+rela[cç][aã]o\s+(?:a|ao|à))(?![\p{L}\d-])/giu
+const NEGACAO = /(?<![\p{L}\d-])(?:n[aã]o|nunca|nem|sem|jamais|evite|evitar)(?![\p{L}\d-])/iu
+const palavrasAntes = (trecho, quantas) => trecho.trim().split(/\s+/u).slice(-quantas).join(' ')
+
+function pedidoNaOracao(oracao, posicaoDoId) {
+  const antes = oracao.slice(0, posicaoDoId)
+  const verbos = [...antes.matchAll(INTENCAO_DE_CONSULTA)]
+  if (verbos.length) {
+    const ultimo = verbos.at(-1)
+    // negação nas 3 palavras antes do verbo ou entre o verbo e o ID
+    const janela = `${palavrasAntes(antes.slice(0, ultimo.index), 3)} ${antes.slice(ultimo.index)}`
+    return !NEGACAO.test(janela)
+  }
+  // pergunta sobre o projeto ("onde paramos em projeto-beta?"), sem negação nas 4 palavras antes do ID
+  return /\?\s*$/u.test(oracao) && !NEGACAO.test(palavrasAntes(antes, 4))
+}
+
+// EN5.5d (revisão da Trama sobre o PR 70): o pedido é só a fala PRÓPRIA do dono. Pela estrutura, não por mais
+// listas de verbos:
+// - trecho citado é dado, não pedido: entre aspas (retas, curvas, angulares, simples pareadas, crase), bloco de
+//   código e linha de bloco citado (`>`) saem antes da leitura; aspas abertas e não fechadas levam o resto;
+// - fala atribuída a terceiro também é dado: depois de um rótulo de quem fala no início da oração ("Rick: ...")
+//   ou de uma marca de relato (verbo de dizer em terceira pessoa, "segundo", "conforme");
+// - negação que se refere ao pedido anula: logo depois do ID ("veja projeto-beta, não"), ou na oração seguinte
+//   que começa negando ou retratando ("Não.", "Esqueça.") ou nega retomando o pedido ("não faça isso");
+//   a oração que nega e cita outro ID é outro pedido, e não anula o anterior.
+// Na dúvida, não traz: o custo de não trazer é uma pergunta; o de trazer é contexto alheio no turno.
+const RE_TRECHO_CITADO = /"[^"\n]*"|“[^”]*”|«[^»]*»|(?<![\p{L}\d])'[^'\n]*'(?![\p{L}\d])|‘[^’]*’|`[^`\n]*`/gu
+const ABRE_CITACAO = /["“«‘`]/u
+const ROTULO_DE_QUEM_FALA = /^\s*[\p{Lu}][\p{L}\d-]*(?:\s+[\p{Lu}][\p{L}\d-]*)?\s*:/u
+const MARCA_DE_RELATO = /(?<![\p{L}\d-])(?:disse|diz|dizia|falou|escreveu|pediu|mandou|comentou|respondeu|perguntou|sugeriu|avisou|segundo|conforme)(?![\p{L}\d-])/iu
+const RETRATACAO = /^\s*(?:n[aã]o|nunca|nem|esque[cç]a|esquece|desconsidere|ignore|cancele|deixa\s+pra\s+l[aá])(?![\p{L}\d-])/iu
+const RETOMA_O_PEDIDO = /(?<![\p{L}\d-])(?:isso|isto|aquilo|disso|nisso)(?![\p{L}\d-])/iu
+const NEGACAO_LOGO_DEPOIS = /^[\s,;:—–-]*(?:n[aã]o|nunca)(?![\p{L}\d-])/iu
+
+function semTrechosCitados(texto) {
+  const semBlocos = texto.replace(/```[\s\S]*?(?:```|$)/gu, ' ').split(/\r?\n/u).filter((linha) => !/^\s*>/u.test(linha)).join('\n')
+  const semPares = semBlocos.replace(RE_TRECHO_CITADO, ' ')
+  const aberta = semPares.search(ABRE_CITACAO)
+  return aberta === -1 ? semPares : semPares.slice(0, aberta)
+}
+
+function retrataOAnterior(oracao) {
+  if ([...oracao.matchAll(RE_CITACAO_DE_PROJETO)].length > 0) return false
+  return RETRATACAO.test(oracao) || (NEGACAO.test(oracao) && RETOMA_O_PEDIDO.test(oracao))
+}
+
+export function citacoesDeProjeto(texto) {
+  if (typeof texto !== 'string' || !texto) return []
+  let pedidos = []
+  for (const oracao of semTrechosCitados(texto).split(/(?<=[.;!?])\s+|\r?\n+/u)) {
+    if (retrataOAnterior(oracao)) { pedidos = []; continue }
+    if (ROTULO_DE_QUEM_FALA.test(oracao)) continue
+    for (const achado of oracao.matchAll(RE_CITACAO_DE_PROJETO)) {
+      const antes = oracao.slice(0, achado.index)
+      const depois = oracao.slice(achado.index + achado[0].length)
+      if (MARCA_DE_RELATO.test(antes) || NEGACAO_LOGO_DEPOIS.test(depois)) continue
+      if (ID_PROJETO.test(achado[0]) && pedidoNaOracao(oracao, achado.index)) pedidos.push(achado[0])
+    }
+  }
+  return [...new Set(pedidos)].slice(0, LIMITE_CITACOES_DE_PROJETO)
+}
+
 function erroComCodigo(mensagem, code) {
   return Object.assign(new Error(mensagem), { code })
 }
