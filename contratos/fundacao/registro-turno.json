@@ -14,7 +14,8 @@
     "recordacao-da-resposta": "o que so o historico do host lembra; nunca registrado como uma das duas"
   },
   "migracaoNoG0": "nenhuma: so contrato e validador",
+  "migracaoNoG5": "omni.db v6 (registro_turnos), so pela porta de ativacao (EN4.4)",
   "aplicacao": {
-    "compositor-grava-registro": { "en": "EN5.1", "saida": "registroDoTurno", "modulo": null, "exportacao": null }
+    "compositor-grava-registro": { "en": "EN5.1", "saida": "registroDoTurno", "modulo": "runtime/casa/loja-registro-turno.mjs", "exportacao": "gravarRegistroTurno", "produtor": "dist/application/build-turn-context/build-hook-context.js#buildHookTurnContext" }
   }
 }

@@ -9,6 +9,7 @@ export const CLAUDE_HOOK_EVENTS = [
   'PreToolUse',
   'PostToolUse',
   'PostToolUseFailure',
+  'PermissionDenied',
   'SubagentStart',
   'SubagentStop',
   'Stop',

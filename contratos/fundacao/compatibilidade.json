@@ -451,6 +451,19 @@
       "efeito": "observa a ferramenta usada"
     },
     {
+      "id": "contexto.observador-recusa",
+      "classe": "segura",
+      "origem": {
+        "tipo": "hook",
+        "arquivo": "runtime/hook-contexto.mjs",
+        "gatilhos": [
+          "PermissionDenied"
+        ],
+        "marca": "observarRecusaDePermissao("
+      },
+      "efeito": "anota a recusa de permissao na fila, sem nova tentativa"
+    },
+    {
       "id": "contexto.auditoria-acao",
       "classe": "segura",
       "origem": {
