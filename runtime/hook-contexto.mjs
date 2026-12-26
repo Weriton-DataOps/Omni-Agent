@@ -34,7 +34,7 @@ import { casaDoOmni } from './memoria.mjs'
 import { registrarDegradacao } from './casa/banco.mjs'
 import { maquinaDoContrato } from './percepcao/normalizar.mjs'
 import { citacoesDeProjeto, leitorDoRegistroProjetos, resolverProjeto } from './percepcao/projetos.mjs'
-import { processarExperiencia } from './pipeline-memoria.mjs'
+import { ocorrenciaDoPrompt, processarExperiencia } from './pipeline-memoria.mjs'
 import { lerPersonalidadeAtiva } from './personalidade.mjs'
 import { resumirFeedbackPersonalidade } from './feedback-personalidade.mjs'
 import { recibosAtivos, resumoParaRadar } from './recibos-evolucao.mjs'
@@ -533,7 +533,16 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
 
   const falhas = [...estadoSessao.falhas]
   const [experiencia, observacaoPrompt, auditoria] = contextOnly ? [] : await Promise.all([
-    tentarComponente(casa, 'memoria-experiencia', () => processarExperiencia(casa, intencao), falhas),
+    tentarComponente(casa, 'memoria-experiencia', () => processarExperiencia(casa, intencao, {
+      // EN5.4 (04·M1, r3): a identidade do evento é o prompt_id do host, quando ele vem.
+      ocorrencia: ocorrenciaDoPrompt(input.session_id, intencao, input.prompt_id),
+      // EN5.4 (04·M5, M6): o escopo de projeto na escrita sai do mesmo registro (leitor em cache) do turno;
+      // a sessão dá o escopo do que vale só para ela, no projeto do turno (cwd desta máquina).
+      sessionId: typeof input.session_id === 'string' ? input.session_id : undefined,
+      cwd: typeof input.cwd === 'string' ? input.cwd : undefined,
+      maquina: maquinaDoContrato(),
+      lerRegistroProjetos: leitorDoRegistroProjetos(casa)
+    }), falhas),
     tentarComponente(casa, 'observador-prompt', () => observarPrompt(casa, input), falhas),
     tentarComponente(casa, 'auditoria-turno', () => abrirTurnoAuditoria(casa, input), falhas)
   ])

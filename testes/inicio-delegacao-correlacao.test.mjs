@@ -29,6 +29,7 @@ import {
 import {
   atualizarDelegacao,
   lerCicloOperacional,
+  observarEvento,
   proporMelhoriaOperacional
 } from '../runtime/ciclo-operacional.mjs'
 import { configurarRepositorioCanonico, materializarMelhoriaConfigurada } from '../runtime/evolucao.mjs'
@@ -746,7 +747,11 @@ test('códigos estáveis das travas do ciclo e das melhorias e do executor dupli
   try {
     await mkdir(join(casa, 'runs'), { recursive: true })
     await writeFile(join(casa, 'runs', 'operational-cycle.lock'), 'sintetico\n', { flag: 'wx' })
-    await assert.rejects(lerCicloOperacional(casa), { code: 'OMNI_CICLO_TRAVA_OCUPADA' })
+    // EN5.4 r5: ler o ciclo em dia não toma mais a trava; quem prova o código estável é o gravador.
+    await assert.rejects(
+      observarEvento(casa, { eventType: 'tool-success', sessionId: 'sessao-codigos-travas', evidenceId: 'evento-com-a-trava' }),
+      { code: 'OMNI_CICLO_TRAVA_OCUPADA' }
+    )
     await unlink(join(casa, 'runs', 'operational-cycle.lock'))
 
     await writeFile(join(casa, 'runs', 'operational-improvement-automation.lock'), 'sintetico\n', { flag: 'wx' })

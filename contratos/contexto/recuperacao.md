@@ -21,13 +21,20 @@ ranking único
 
 ## Regras
 
-- somente memórias confirmadas participam;
-- memória expirada ou de projeto/tarefa/ambiente diferente é excluída antes do ranking;
+- filtros antes do ranking, nesta ordem (EN5.4, 04·M9 a M12): acesso (só confirmada participa),
+  vigência (expirada, substituída ou em conflito com a versão vigente fica fora; a conflitante sai em
+  `conflicts`, com a versão vigente, e nunca como fato), escopo (projeto pelo ID do registro de
+  projetos; tarefa e ambiente pelo id) e evidência (não verificada fica fora);
 - metadados fortes não tornam uma memória irrelevante elegível: primeiro ela precisa atingir o
   `minimumIntentMatch`;
+- a faixa fixa de direções escolhe, por tema estreito, a última decisão vigente (a criação da versão),
+  não a última repetição da frase;
 - fast e deep são recortes do mesmo ranking, nunca buscas independentes;
 - empates são resolvidos por identificador para produzir resultado repetível;
-- cada seleção incrementa `usageCount` de forma atômica, sem alterar a data semântica da memória;
+- `frequency` conta só ocorrências independentes da memória; a contagem de injeção não pesa no ranking
+  (04, notas E V-20; 09 A8): só uso comprovado poderia pesar;
+- cada seleção incrementa `usageCount`, que mede injeção no prompt e não uso, de forma atômica, sem
+  alterar a data semântica da memória;
 - o diagnóstico registra identificadores e componentes da pontuação, nunca o texto integral da
   memória;
 - o léxico em `recuperacao.json` é versionado e pode crescer por evidência, sem misturar dados

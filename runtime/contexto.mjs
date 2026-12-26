@@ -8,6 +8,7 @@ import { filtrarLicoesVetadasDoTurno } from './aprendizado-resultados.mjs'
 import { lerAtalhos, registrarUsoAtalhos, selecionarAtalhosRelevantes } from './atalhos.mjs'
 import { lerCicloOperacionalSemGravar } from './ciclo-operacional.mjs'
 import { lerMemoria, registrarUsoMemorias } from './memoria.mjs'
+import { chaveDaSessao, lerMemoriaDaSessao } from './memoria-sessao.mjs'
 import { lerPersistenciaContexto } from './persistencia-contexto.mjs'
 import { lerPersonalidadeAtiva } from './personalidade.mjs'
 import { ranquearMemorias } from './recuperacao.mjs'
@@ -249,8 +250,12 @@ function projetosSolicitadosValidos(lista, registroProjetos) {
   return [...new Set(lista.filter((id) => typeof id === 'string' && id && ids.has(id)))]
 }
 
+// EN5.4 (04·M6): a memória só da sessão entra só no turno da própria sessão, como escopo de tarefa com a
+// chave da sessão (o ranking a filtra como qualquer outra; outra sessão não tem a chave e não a vê).
+// Ela nunca está no omni.db: o registro de uso ignora os IDs dela.
 export async function montarContexto(casa, options = {}) {
   const registroProjetos = options.registroProjetos ?? null
+  const sessao = chaveDaSessao(options.sessionId)
   const projetosSolicitados = projetosSolicitadosValidos(options.projetosSolicitados, registroProjetos)
   // EN5.5 (K1): o relógio da dormência. options.agora (ms, Date ou ISO) só existe para quem monta o turno
   // com relógio próprio; o hook não passa e vale a hora da montagem.
@@ -259,9 +264,14 @@ export async function montarContexto(casa, options = {}) {
   const missoesCitadas = citacoesDeMissao(Array.isArray(options.missoesCitadas) ? options.missoesCitadas.filter((id) => typeof id === 'string').join(' ') : '')
   const construirContexto = createBuildTurnContext({
     ...fontesFixas,
+    loadMemory: async (home) => {
+      const memoria = await memoriaDoTurno(home)
+      const daSessao = sessao ? lerMemoriaDaSessao(home, options.sessionId, { projetoAtual: projetoAtualDoTurno(options.projectId, registroProjetos) }) : []
+      return daSessao.length ? { ...memoria, confirmed: [...memoria.confirmed, ...daSessao] } : memoria
+    },
     loadStructuredContext: (home, opcoes) => carregarContextoEstruturadoDoTurno(home, opcoes, registroProjetos, projetosSolicitados),
     loadOperationalCycle: (home, opcoes) => carregarCicloDoTurno(home, opcoes, registroProjetos, projetosSolicitados, agora, missoesCitadas),
-    rankMemories: (confirmed, query) => ranquearMemorias(confirmed, { ...query, registroProjetos })
+    rankMemories: (confirmed, query) => ranquearMemorias(confirmed, { ...query, taskId: query.taskId ?? sessao ?? undefined, registroProjetos })
   })
   return construirContexto(casa, options)
 }

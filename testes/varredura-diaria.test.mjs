@@ -151,7 +151,14 @@ test('varredura recupera lacunas do Omni, aprende rotina repetida e nao duplica 
       lerAtalhos(home, { now: relogio }),
       lerCicloOperacional(home)
     ])
-    assert.equal(memory.confirmed.filter(item => item.source !== 'runtime-attributed-learning-v1').length, 1)
+    // EN5.4 (04·M10): fixador invertido neste commit. Antes afirmava a memória da varredura confirmada sem
+    // referência (1 confirmada); a varredura é fonte não verificada: a memória fica candidata "pending"
+    // (external-source-unverified) até uma fonte do dono, e nada dela vai para o turno.
+    assert.equal(memory.confirmed.filter(item => item.source !== 'runtime-attributed-learning-v1').length, 0)
+    const daVarredura = memory.candidates.filter(item => item.source === 'daily-activity-scan-v1')
+    assert.equal(daVarredura.length, 1)
+    assert.equal(daVarredura[0].validation.status, 'pending')
+    assert.ok(daVarredura[0].validation.reasons.includes('external-source-unverified'))
     assert.equal(memory.confirmed.filter(item => item.source === 'runtime-attributed-learning-v1').length, 1, 'procedimento repetido fica utilizável sem aguardar release')
     // EN5.10 (V28): a falha "permission denied" da transcrição não vira padrão de falha a repetir;
     // vira um item da fila, com o motivo (antes esperava-se >= 2 padrões, contando a recusa).
@@ -163,7 +170,8 @@ test('varredura recupera lacunas do Omni, aprende rotina repetida e nao duplica 
     assert.ok(cycle.improvementCandidates.length >= 2)
 
     const counts = {
-      memory: memory.confirmed.length + memory.candidates.length,
+      confirmed: memory.confirmed.length,
+      candidates: memory.candidates.length,
       failures: failures.patterns.length,
       shortcuts: shortcuts.shortcuts.length,
       improvements: cycle.improvementCandidates.length
@@ -175,7 +183,7 @@ test('varredura recupera lacunas do Omni, aprende rotina repetida e nao duplica 
     })
     assert.equal(second.scan.activitiesProcessed, 0)
     assert.deepEqual(second.scan.after, {
-      memory: { confirmed: counts.memory, candidates: 0 },
+      memory: { confirmed: counts.confirmed, candidates: counts.candidates },
       failures: counts.failures,
       shortcuts: counts.shortcuts,
       operationalImprovements: counts.improvements

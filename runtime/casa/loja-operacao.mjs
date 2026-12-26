@@ -1069,6 +1069,8 @@ export function verificarImportacao(db, dump) {
   }
   const memoria = db.prepare('SELECT 1 FROM memorias WHERE id = ?')
   const memoriasSoNoPostgres = lista(dump.memorias).filter((id) => !memoria.get(id)).length
-  const ok = Object.values(tabelas).every((t) => t.faltando === 0 && t.atrasadas === 0)
+  // EN5.4 (04·M20): memória do dump que falta aqui reprova a verificação. Antes o ok olhava só missões e
+  // achados e dava verde com memória faltando. A verificação só lê: nada é reimportado.
+  const ok = Object.values(tabelas).every((t) => t.faltando === 0 && t.atrasadas === 0) && memoriasSoNoPostgres === 0
   return { ok, tabelas, memoriasSoNoPostgres }
 }

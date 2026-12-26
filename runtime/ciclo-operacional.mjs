@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdir, open, readFile, stat, unlink } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 
 import { pareceConterSegredo } from './memoria.mjs'
@@ -894,39 +895,67 @@ async function travar(casa) {
   })
 }
 
-async function carregar(casa) {
+// EN5.4 r5 (trava do ciclo): o ciclo é lido de uma vez só e de forma síncrona. Assim nenhum leitor
+// deste processo deixa o arquivo aberto entre voltas do laço de eventos (no Windows, o rename do
+// gravador falha com EPERM enquanto houver leitor com o arquivo aberto), e quem segura a trava não
+// espera idas e voltas pelo threadpool. `bruto` é o texto lido, para saber se a migração mudou algo.
+function carregar(casa) {
   const path = caminhoDoCiclo(casa)
+  let bruto
   try {
-    const store = migrarMelhoriasLegadas(
-      migrarDelegacoesLegadas(JSON.parse(await readFile(path, 'utf8')))
-    )
-    if (store.schemaVersion > OPERATIONAL_CYCLE_SCHEMA_VERSION) {
-      throw Object.assign(new Error(`Ciclo operacional v${store.schemaVersion} e mais novo que este plugin.`), {
-        code: 'OMNI_CICLO_CONTRATO_FUTURO'
-      })
-    }
-    valido(store, path)
-    return { store, initialized: false }
+    bruto = readFileSync(path, 'utf8')
   } catch (error) {
-    if (error?.code === 'ENOENT') return { store: vazio(), initialized: true }
+    if (error?.code === 'ENOENT') return { store: vazio(), initialized: true, bruto: null }
     throw error
   }
+  const store = migrarMelhoriasLegadas(migrarDelegacoesLegadas(JSON.parse(bruto)))
+  if (store.schemaVersion > OPERATIONAL_CYCLE_SCHEMA_VERSION) {
+    throw Object.assign(new Error(`Ciclo operacional v${store.schemaVersion} e mais novo que este plugin.`), {
+      code: 'OMNI_CICLO_CONTRATO_FUTURO'
+    })
+  }
+  valido(store, path)
+  return { store, initialized: false, bruto }
 }
 
+// A migração de legado, feita em memória, mudou o conteúdo lido: só aí a leitura precisa regravar.
+function migracaoMudouOCiclo({ store, bruto }) {
+  return bruto !== null && JSON.stringify(store) !== JSON.stringify(JSON.parse(bruto))
+}
+
+const CONTENCAO_NO_RENAME = new Set(['EPERM', 'EBUSY', 'EACCES'])
+// O mesmo teto de escreverAtomico (casa/projecao.mjs) e do LocalJsonStore.
+const ESPERA_MAXIMA_DO_RENAME_MS = 2_000
+
+// Escrita atômica: temporário e rename. Quem lê o ciclo sem a trava (contexto do turno, árbitro,
+// registro de entidades) pode estar com o arquivo aberto, e no Windows o rename falha com EPERM até
+// ele fechar. O gravador espera o leitor soltar por pouco tempo, sem bloquear o laço de eventos,
+// porque o leitor pode estar neste mesmo processo.
 async function salvar(casa, store) {
   const path = caminhoDoCiclo(casa)
   const temporary = `${path}.${process.pid}.novo`
   store.store.updatedAt = agora()
   valido(store, path)
-  await writeFile(temporary, `${JSON.stringify(store, null, 2)}\n`, 'utf8')
-  await rename(temporary, path)
+  writeFileSync(temporary, `${JSON.stringify(store, null, 2)}\n`, 'utf8')
+  const limite = Date.now() + ESPERA_MAXIMA_DO_RENAME_MS
+  for (;;) {
+    try {
+      renameSync(temporary, path)
+      return
+    } catch (error) {
+      if (!CONTENCAO_NO_RENAME.has(error?.code) || Date.now() >= limite) throw error
+      await new Promise((resolveWait) => setTimeout(resolveWait, 15))
+    }
+  }
 }
 
 async function alterar(casa, mutate) {
+  // O contrato é arquivo do plugin, não estado da casa: é lido antes de tomar a trava.
+  const policy = await contrato()
   const release = await travar(casa)
   try {
-    const loaded = await carregar(casa)
-    const result = await mutate(loaded.store, await contrato())
+    const loaded = carregar(casa)
+    const result = await mutate(loaded.store, policy)
     await salvar(casa, loaded.store)
     return result
   } finally {
@@ -938,22 +967,25 @@ async function alterar(casa, mutate) {
 // Leitura que nunca grava (EN3.2; G3 "ler não grava"): migra só em memória e valida, sem travar,
 // sem regravar e sem criar o arquivo. lerCicloOperacional, abaixo, regrava quando a migração muda.
 export async function lerCicloOperacionalSemGravar(casa) {
-  const { store } = await carregar(casa)
+  const { store } = carregar(casa)
   return { fonte: caminhoDoCiclo(casa), store }
 }
 
+// Ler não toma a trava de escrita (EN5.4 r5). O gravador troca o arquivo inteiro por rename, então a
+// leitura sem trava vê o ciclo anterior ou o novo, como lerCicloOperacionalSemGravar. Tomar a trava só
+// para ler punha o árbitro de automações (3 a 4 leituras por evento do hook, uma delas segurando a
+// trava das falhas) na fila dos gravadores: com a CPU disputada, a fila passava dos 2 s da trava e o
+// turno saía DEGRADADO com OMNI_CICLO_TRAVA_OCUPADA. Só a leitura cuja migração de legado muda o
+// conteúdo toma a trava, e relê o ciclo dentro dela: o gravador pode ter trocado o arquivo enquanto
+// ela esperava, e regravar o que foi lido fora apagaria essa escrita.
 export async function lerCicloOperacional(casa) {
+  const lido = carregar(casa)
+  if (!migracaoMudouOCiclo(lido)) return lido.store
   const release = await travar(casa)
   try {
-    const bruto = await readFile(caminhoDoCiclo(casa), 'utf8').catch((error) => {
-      if (error?.code === 'ENOENT') return null
-      throw error
-    })
-    const loaded = await carregar(casa)
-    if (bruto !== null && JSON.stringify(loaded.store) !== JSON.stringify(JSON.parse(bruto))) {
-      await salvar(casa, loaded.store)
-    }
-    return loaded.store
+    const atual = carregar(casa)
+    if (migracaoMudouOCiclo(atual)) await salvar(casa, atual.store)
+    return atual.store
   } finally {
     await release()
   }

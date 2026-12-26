@@ -379,6 +379,10 @@ function validateStore(store, path) {
   })
 }
 
+// EN5.4 r5: no Windows um lock recem-liberado ainda segurado por outro handle (antivirus, exclusao
+// pendente) devolve EPERM ou EACCES ao abrir com wx. E contencao, como EEXIST (falhas.mjs, r4).
+const CONTENCAO_DA_TRAVA = new Set(['EEXIST', 'EPERM', 'EACCES'])
+
 async function lock(casa) {
   const directory = join(casa, 'learning')
   await mkdir(directory, { recursive: true })
@@ -391,7 +395,7 @@ async function lock(casa) {
         await unlink(path).catch(() => undefined)
       }
     } catch (error) {
-      if (error?.code !== 'EEXIST') throw error
+      if (!CONTENCAO_DA_TRAVA.has(error?.code)) throw error
       const age = Date.now() - (await stat(path).catch(() => ({ mtimeMs: Date.now() }))).mtimeMs
       if (age > 120_000) await unlink(path).catch(() => undefined)
       await new Promise((resolveWait) => setTimeout(resolveWait, 50))
