@@ -682,7 +682,8 @@
         "EN5.10b: portao unico de decisao do dono (registro e ledger, inclusive recibo sem entidade) antes do primeiro efeito em toda materializacao, com rechecagem sob a trava; a fila de decisoes nunca perde pendencia no teto (arquiva com trilha e contador); o motivo do host e sanitizado e segredo vira marcacao.",
         "EN5.12b: o trecho herdado do v2 deixa de contar como coberto e e recuperado por replay idempotente e limitado; a lacuna de arquivo que some ou fica sem acesso permanece com estado ate resolver ou ser arquivada com motivo; estado e varreduras separam cobertura comprovada, nova e recuperacao historica.",
         "EN5.12c: arquivar fonte extinta ou reler arquivo com linha ilegivel encerra a pendencia com ressalva explicita e nunca vira cobertura comprovada; mtime deixa de servir de prova; a fronteira antiga do v3 legado aparece so como alegada ate o historico ser comprovado; estados finais nao reprocessam.",
-        "Banco: a abertura le o que falta migrar e se o banco esta vazio na mesma fotografia; antes, outro processo que concluisse a migracao entre as duas leituras fazia a conexao abrir somente leitura e a primeira escrita falhar com readonly."
+        "Banco: a abertura le o que falta migrar e se o banco esta vazio na mesma fotografia; antes, outro processo que concluisse a migracao entre as duas leituras fazia a conexao abrir somente leitura e a primeira escrita falhar com readonly.",
+        "Hook mais leve: o processo do hook passa a manter uma conexão por banco em vez de abrir, conferir o esquema e fechar o omni.db a cada chamada (um pedido do dono abria o banco 15 vezes; agora abre uma). Só volta para reuso a conexão limpa: com o esquema em dia, aberta e fora de transação; a de migração pendente, a que sobrou em transação e a do uso que falhou fecham como antes, chamada aninhada usa conexão própria, e todas fecham na saída do processo. Processos longos e testes seguem abrindo e fechando."
       ]
     }
   ]
