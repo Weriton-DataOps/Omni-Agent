@@ -205,7 +205,8 @@ test('V2: candidata nascida de falha nasce com patternId pelo caminho real do ob
         tool_name: 'Bash',
         tool_input: { command: 'git status' },
         cwd: 'C:\\projeto-ficticio',
-        error: 'Exit code 1'
+        // EN5.15 r3: só a causa demonstrada na saída vira lição (tool-error genérico é diagnóstico).
+        error: 'Exit code 1\nAssertionError [ERR_ASSERTION]: resultado ficticio divergente'
       })
     }
     await observarPrompt(casa, {

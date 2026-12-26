@@ -156,8 +156,47 @@ A missão é um registro com ID estável, projeto, geração e lease. A retomada
 projeto e da sessão em curso, nunca as primeiras globais; missão parada há muito vira candidata a
 encerramento com motivo (proposta, não encerramento); estado terminal não regride. A identidade com
 geração está no envelope (`contratos/fundacao/envelope.schema.json`, tipo `missao`) e o terminal
-invariante em `contratos/fundacao/estados.json`. **[aplica: EN5.5]** projeto, lease e retomada por
-projeto e sessão.
+invariante em `contratos/fundacao/estados.json`. Projeto, lease e retomada por projeto e sessão
+(EN5.5, `runtime/missao-projeto.mjs`): a sessão que troca de projeto estaciona a missão do anterior
+(mesmo ID, sem lease, estado ativo preservado) e o projeto novo ganha missão própria; voltar a um
+projeto estacionado retoma o mesmo ID com a geração seguinte e lease da sessão. Trocar de cwd nunca
+conclui nem cancela missão, e missão concluída ou cancelada no banco não volta a ativa por gravação
+mais nova. Com duas missões ou checkpoints do mesmo projeto, a retomada põe à frente os da própria
+sessão (foco), sem tornar elegível o que o escopo do turno deixa de fora.
+No ciclo vivo, só a missão em foco e com movimento nos últimos 30 dias entra sozinha no turno (K1;
+a de outra sessão ou dormente só pelo canal explícito), escolhida no banco por ID e projeto antes do
+teto. Fechar a sessão mantém a missão no estado de antes, sem lease e sem fechamento (K5). A
+sincronização não encerra nada: a missão fora do ciclo local ou parada há mais de 30 dias vai para a
+lista de candidatas com motivo em `runs/mission-closure-candidates.json` (K9). O estacionamento guarda a
+identidade de todo projeto visitado e recupera os campos do banco na volta; a sessão nova adota a missão
+que o dono pede pelo ID exato, e a anterior perde o lease (geração não regride na loja). Citar o ID é
+consulta; transferir é só o comando que abre o pedido (`retome mission-...`), com o lease adquirido
+no omni.db por compare-and-set e só se estiver livre (null ou missão dormente). Missão terminal no
+banco não volta pela cópia local, e banco fora na volta deixa a recuperação pendente, sem gravar por
+cima. Identidade e escrita (EN5.5b): a volta a um projeto e a recuperação pendente também adquirem o
+lease no omni.db pelo mesmo compare-and-set antes de a sessão assumir geração e lease (banco fora: a
+sessão conserva os campos, mas fica pendente, sem subir a geração nem gravar); a loja aceita geração
+maior só do dono gravado na linha (ou da linha sem dono, legado), e a escrita recusada por posse com
+mudança nunca aceita vira conflito explícito no corpo da linha (campos divergentes, escritor e gerações),
+sem mexer nos campos vivos, no lease nem no relógio (K8). A sessão que perdeu o lease confere a posse
+no pedido do dono, registra a perda, entrega o que não tinha sincronizado como conflito e abre missão
+própria; a adoção recusada por lease vivo vira vínculo, sem escrita (K4). Sessões vinculadas,
+conflitos e versões do objetivo sobrevivem à gravação inteira do dono; objetivo trocado vira versão com
+motivo (K22). Consulta, observação do host e conversa de outro agente não criam missão; o pedido de
+trabalho em forma de pergunta cria (a forma da frase decide, não o ponto de interrogação); o reenvio não
+duplica e pedidos parecidos de sessões diferentes seguem separados (K18, K21). O ID exato citado decide
+o foco do turno (K3), e o ID exato de outro projeto do registro, na fala do dono e com pedido explícito
+de consulta ou comparação (a negação e a mera citação não valem), entra no turno pelo hook como
+consulta, sem posse. Ciclo de vida (EN5.5c): pausa só com motivo e retomada só pelo comando do dono,
+com quem e quando (K7); espera explícita com dependência ou decisão e data de reavaliação, resolvida
+não é pedida de novo, prazo vencido não cria job, e a pulsação de progresso não entra no histórico
+(K15); fonte das missões fora vira estado incerto com a lista do que falta (K16); a retomada depois de
+reinício traz missão, checkpoint e decisão vigente por ID e reconsulta a autoridade antes do primeiro
+efeito (K6); a reconciliação manual lê candidatas, conflitos, vínculos e perdidas só lendo, e transita
+com responsável, motivo e versão-base gravada, versão velha é conflito explícito (K24). O conflito de
+escrita guarda a versão-base real da linha. Segue aberto o resto da EN5.5: K10 a K14, K17, K20, K23 e
+K25 (K19 vale em toda entrega); o K22 não tem escrita de um campo só por API, só a gravação inteira do
+dono preservando o que a loja guarda.
 
 ## 6. Personalidade
 

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdir, open, readFile, stat, unlink } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 
 import { pareceConterSegredo } from './memoria.mjs'
@@ -11,6 +12,9 @@ import {
   resolverVerificacaoTrabalhoDelegadoAuditoria
 } from './auditoria-autocorrecao.mjs'
 import { decisaoDoDonoDaCandidata } from './registro-entidades.mjs'
+import { adotarMissaoPedida, comandoDeRetomada, conferirPosse, recuperarPendente, trocarProjetoDaSessao } from './missao-projeto.mjs'
+import { comBancoDaCasa, registrarDegradacao } from './casa/banco.mjs'
+import { adquirirLeaseDaMissao, gravarMissoes, lerMissao, registrarConflitoDaMissao, vincularSessaoAMissao } from './casa/loja-operacao.mjs'
 
 export const OPERATIONAL_CYCLE_SCHEMA_VERSION = 1
 const CONTRACT_PATH = new URL('../contratos/operacao/ciclo.json', import.meta.url)
@@ -891,39 +895,67 @@ async function travar(casa) {
   })
 }
 
-async function carregar(casa) {
+// EN5.4 r5 (trava do ciclo): o ciclo é lido de uma vez só e de forma síncrona. Assim nenhum leitor
+// deste processo deixa o arquivo aberto entre voltas do laço de eventos (no Windows, o rename do
+// gravador falha com EPERM enquanto houver leitor com o arquivo aberto), e quem segura a trava não
+// espera idas e voltas pelo threadpool. `bruto` é o texto lido, para saber se a migração mudou algo.
+function carregar(casa) {
   const path = caminhoDoCiclo(casa)
+  let bruto
   try {
-    const store = migrarMelhoriasLegadas(
-      migrarDelegacoesLegadas(JSON.parse(await readFile(path, 'utf8')))
-    )
-    if (store.schemaVersion > OPERATIONAL_CYCLE_SCHEMA_VERSION) {
-      throw Object.assign(new Error(`Ciclo operacional v${store.schemaVersion} e mais novo que este plugin.`), {
-        code: 'OMNI_CICLO_CONTRATO_FUTURO'
-      })
-    }
-    valido(store, path)
-    return { store, initialized: false }
+    bruto = readFileSync(path, 'utf8')
   } catch (error) {
-    if (error?.code === 'ENOENT') return { store: vazio(), initialized: true }
+    if (error?.code === 'ENOENT') return { store: vazio(), initialized: true, bruto: null }
     throw error
   }
+  const store = migrarMelhoriasLegadas(migrarDelegacoesLegadas(JSON.parse(bruto)))
+  if (store.schemaVersion > OPERATIONAL_CYCLE_SCHEMA_VERSION) {
+    throw Object.assign(new Error(`Ciclo operacional v${store.schemaVersion} e mais novo que este plugin.`), {
+      code: 'OMNI_CICLO_CONTRATO_FUTURO'
+    })
+  }
+  valido(store, path)
+  return { store, initialized: false, bruto }
 }
 
+// A migração de legado, feita em memória, mudou o conteúdo lido: só aí a leitura precisa regravar.
+function migracaoMudouOCiclo({ store, bruto }) {
+  return bruto !== null && JSON.stringify(store) !== JSON.stringify(JSON.parse(bruto))
+}
+
+const CONTENCAO_NO_RENAME = new Set(['EPERM', 'EBUSY', 'EACCES'])
+// O mesmo teto de escreverAtomico (casa/projecao.mjs) e do LocalJsonStore.
+const ESPERA_MAXIMA_DO_RENAME_MS = 2_000
+
+// Escrita atômica: temporário e rename. Quem lê o ciclo sem a trava (contexto do turno, árbitro,
+// registro de entidades) pode estar com o arquivo aberto, e no Windows o rename falha com EPERM até
+// ele fechar. O gravador espera o leitor soltar por pouco tempo, sem bloquear o laço de eventos,
+// porque o leitor pode estar neste mesmo processo.
 async function salvar(casa, store) {
   const path = caminhoDoCiclo(casa)
   const temporary = `${path}.${process.pid}.novo`
   store.store.updatedAt = agora()
   valido(store, path)
-  await writeFile(temporary, `${JSON.stringify(store, null, 2)}\n`, 'utf8')
-  await rename(temporary, path)
+  writeFileSync(temporary, `${JSON.stringify(store, null, 2)}\n`, 'utf8')
+  const limite = Date.now() + ESPERA_MAXIMA_DO_RENAME_MS
+  for (;;) {
+    try {
+      renameSync(temporary, path)
+      return
+    } catch (error) {
+      if (!CONTENCAO_NO_RENAME.has(error?.code) || Date.now() >= limite) throw error
+      await new Promise((resolveWait) => setTimeout(resolveWait, 15))
+    }
+  }
 }
 
 async function alterar(casa, mutate) {
+  // O contrato é arquivo do plugin, não estado da casa: é lido antes de tomar a trava.
+  const policy = await contrato()
   const release = await travar(casa)
   try {
-    const loaded = await carregar(casa)
-    const result = await mutate(loaded.store, await contrato())
+    const loaded = carregar(casa)
+    const result = await mutate(loaded.store, policy)
     await salvar(casa, loaded.store)
     return result
   } finally {
@@ -935,22 +967,25 @@ async function alterar(casa, mutate) {
 // Leitura que nunca grava (EN3.2; G3 "ler não grava"): migra só em memória e valida, sem travar,
 // sem regravar e sem criar o arquivo. lerCicloOperacional, abaixo, regrava quando a migração muda.
 export async function lerCicloOperacionalSemGravar(casa) {
-  const { store } = await carregar(casa)
+  const { store } = carregar(casa)
   return { fonte: caminhoDoCiclo(casa), store }
 }
 
+// Ler não toma a trava de escrita (EN5.4 r5). O gravador troca o arquivo inteiro por rename, então a
+// leitura sem trava vê o ciclo anterior ou o novo, como lerCicloOperacionalSemGravar. Tomar a trava só
+// para ler punha o árbitro de automações (3 a 4 leituras por evento do hook, uma delas segurando a
+// trava das falhas) na fila dos gravadores: com a CPU disputada, a fila passava dos 2 s da trava e o
+// turno saía DEGRADADO com OMNI_CICLO_TRAVA_OCUPADA. Só a leitura cuja migração de legado muda o
+// conteúdo toma a trava, e relê o ciclo dentro dela: o gravador pode ter trocado o arquivo enquanto
+// ela esperava, e regravar o que foi lido fora apagaria essa escrita.
 export async function lerCicloOperacional(casa) {
+  const lido = carregar(casa)
+  if (!migracaoMudouOCiclo(lido)) return lido.store
   const release = await travar(casa)
   try {
-    const bruto = await readFile(caminhoDoCiclo(casa), 'utf8').catch((error) => {
-      if (error?.code === 'ENOENT') return null
-      throw error
-    })
-    const loaded = await carregar(casa)
-    if (bruto !== null && JSON.stringify(loaded.store) !== JSON.stringify(JSON.parse(bruto))) {
-      await salvar(casa, loaded.store)
-    }
-    return loaded.store
+    const atual = carregar(casa)
+    if (migracaoMudouOCiclo(atual)) await salvar(casa, atual.store)
+    return atual.store
   } finally {
     await release()
   }
@@ -1008,6 +1043,62 @@ function percepcaoCompacta(envelope) {
   }
 }
 
+// EN5.5 (B, C): o banco das missões, para a regra pura de missao-projeto.mjs. Só é aberto quando a sessão
+// volta a um projeto que não está inteiro no estacionamento, quando um estacionado passa do limite ou
+// quando o dono pede para retomar uma missão pelo ID (e, com a recuperação pendente, a cada evento da
+// sessão até o banco responder): nunca em todo evento. Lido dentro da trava do ciclo, para a
+// decisão e a gravação do ciclo verem o mesmo estado; ninguém segura o banco esperando a trava do ciclo
+// (a sincronização lê o ciclo e solta a trava antes de abrir o banco), então a ordem é sempre ciclo →
+// banco. Banco fora do ar: anota e responde { ok: false } (rodada 3, b: a regra conserva o que tem).
+function missoesDoBanco(casa) {
+  return {
+    recuperar: (pedido) => {
+      try {
+        return { ok: true, linha: comBancoDaCasa(casa, 'omni', (db) => lerMissao(db, pedido)) }
+      } catch (erro) {
+        registrarDegradacao(casa, 'missoes.recuperar', erro)
+        return { ok: false }
+      }
+    },
+    // EN5.5 (rodada 3, a): o lease da adoção é adquirido no omni.db (transação com compare-and-set).
+    adquirir: (pedido) => {
+      try {
+        return comBancoDaCasa(casa, 'omni', (db) => adquirirLeaseDaMissao(db, pedido))
+      } catch (erro) {
+        registrarDegradacao(casa, 'missoes.adquirir-lease', erro)
+        return { ok: false, motivo: 'banco-fora' }
+      }
+    },
+    guardar: (missao) => {
+      try {
+        const gravacao = comBancoDaCasa(casa, 'omni', (db) => gravarMissoes(db, [missao]))
+        return gravacao.aplicadas + gravacao.duplicadas === 1
+      } catch (erro) {
+        registrarDegradacao(casa, 'missoes.guardar-estacionada', erro)
+        return false
+      }
+    },
+    // EN5.5b (K8, perda do lease): campos locais divergentes viram conflito explícito na linha alheia.
+    conflito: (pedido) => {
+      try {
+        return comBancoDaCasa(casa, 'omni', (db) => registrarConflitoDaMissao(db, pedido))
+      } catch (erro) {
+        registrarDegradacao(casa, 'missoes.registrar-conflito', erro)
+        return { ok: false }
+      }
+    },
+    // EN5.5b (K4): vínculo da sessão à missão, sem lease.
+    vincular: (pedido) => {
+      try {
+        return comBancoDaCasa(casa, 'omni', (db) => vincularSessaoAMissao(db, pedido))
+      } catch (erro) {
+        registrarDegradacao(casa, 'missoes.vincular-sessao', erro)
+        return { ok: false }
+      }
+    }
+  }
+}
+
 export async function observarEvento(casa, input, { at } = {}) {
   const eventType = textoSeguro(input?.eventType, 60)
   if (!eventType) return { result: 'ignored', reason: 'event-type' }
@@ -1040,9 +1131,17 @@ export async function observarEvento(casa, input, { at } = {}) {
     }
     store.events = [...store.events, event].slice(-policy.eventRetention)
     const existing = store.sessions.find((item) => item.sessionFingerprint === sessionFingerprint)
-    // EN5.3 (C4): a sessão guarda o projeto resolvido pelo registro (nunca o caminho como identidade);
-    // a sessão antiga sem projeto ganha o primeiro que for resolvido.
-    if (existing && !existing.projectId && projectId) existing.projectId = projectId
+    // EN5.3 (C4): a sessão guarda o projeto resolvido pelo registro (nunca o caminho como identidade) e
+    // segue o ÚLTIMO resolvido. Sem projeto, ganha o resolvido. Ao trocar de projeto (cwd de Alfa para
+    // Beta), o estado vivo do anterior sai do registro vivo para Alfa não vazar em Beta. Envelope ambíguo
+    // ou desconhecido não traz projectId, então não mexe em nada.
+    // EN5.5 (NM06): sair do registro vivo é ESTACIONAR, não apagar. O estado de Alfa vai para
+    // parkedProjects com a missão (ID e geração) e sem lease; voltar a Alfa retoma o mesmo ID com a geração
+    // seguinte; projeto novo ganha missão própria (runtime/missao-projeto.mjs).
+    // EN5.5 (B): projeto que saiu do estacionamento inteiro volta pelo banco (missoesDoBanco).
+    // EN5.5b: a volta a projeto adquire o lease no omni.db antes de a sessão assumir geração e lease.
+    const banco = missoesDoBanco(casa)
+    const troca = existing ? trocarProjetoDaSessao(existing, projectId, recordedAt, banco) : null
     const session = existing ?? {
       id: `session-${randomUUID()}`,
       sessionFingerprint,
@@ -1058,16 +1157,42 @@ export async function observarEvento(casa, input, { at } = {}) {
       startedAt: recordedAt,
       updatedAt: recordedAt
     }
+    // EN5.5: sessão nova nasce com a missão viva (id de hoje, geração 1, lease desde o início).
+    if (!existing) trocarProjetoDaSessao(session, projectId, recordedAt, banco)
     session.updatedAt = recordedAt
     session.lastMovementAt = recordedAt
+    // EN5.5 (rodada 3, b): volta a projeto leve com o banco fora deixou a recuperação pendente; cada evento
+    // da sessão tenta de novo, antes do objetivo do pedido.
+    if (existing && session.recoveryPending) recuperarPendente(session, recordedAt, banco)
+    // EN5.5b (item 7): no pedido do dono, a sessão que segue no mesmo projeto confere a posse da missão viva
+    // no omni.db; se outra sessão a adotou, ela para de gravar e executar sobre ela e abre missão própria.
+    if (eventType === 'user-prompt' && existing && (troca?.acao === 'mantida' || troca?.acao === 'ganhou-projeto')) conferirPosse(session, recordedAt, banco)
+    // EN5.5 (C): o dono pediu, pelo comando de retomada, uma missão ativa do projeto do turno; a sessão sem
+    // missão própria a adota se o banco lhe der o lease. Antes do objetivo do pedido, que manda.
+    if (eventType === 'user-prompt') {
+      // EN5.5 (rodada 3, c): só o comando estruturado transfere; o ID é conferido de novo aqui.
+      const pedida = typeof input?.missionResumeRequest === 'string' ? comandoDeRetomada(`retomar ${input.missionResumeRequest}`) : null
+      if (pedida) adotarMissaoPedida(session, pedida, projectId, recordedAt, banco)
+    }
+    // EN5.5b: a aquisição no banco pode ter gravado um instante posterior ao do evento (relógio do banco à
+    // frente); a sessão não grava com instante anterior ao da própria posse, senão a varredura seria
+    // descartada como velha.
+    if (typeof session.lease?.acquiredAt === 'string' && session.lease.acquiredAt > session.updatedAt) {
+      session.updatedAt = session.lease.acquiredAt
+      session.lastMovementAt = session.lease.acquiredAt
+    }
     if (eventType === 'user-prompt' && summary) {
       session.currentStep = summary
       // Objetivo explicito ("meu objetivo e...") sempre manda. Sem ele, o
       // primeiro pedido real da sessao vira o objetivo e nao e sobrescrito
       // pelos pedidos seguintes; assim toda sessao com trabalho ganha alvo.
+      // EN5.5b (K22): objetivo declarado que troca o anterior vai com motivo; a loja guarda a versão anterior.
       const objective = textoSeguro(input?.objective, 240)
+      if (objective && session.objective && session.objective !== objective) session.objectiveReason = 'objetivo-declarado-pelo-dono'
       if (objective) session.objective = objective
-      else if (!session.objective) {
+      // EN5.5 (rodada 3, b): com a recuperação pendente, o primeiro pedido não vira objetivo: o objetivo é o
+      // da missão que vai voltar do banco.
+      else if (!session.objective && !session.recoveryPending) {
         const fallback = textoSeguro(input?.objectiveFallback, 240)
         if (fallback) session.objective = fallback
       }
@@ -1080,7 +1205,13 @@ export async function observarEvento(casa, input, { at } = {}) {
       if (nextAction) session.nextAction = nextAction
     }
     if (eventType === 'stop') session.state = 'waiting-user'
-    if (eventType === 'session-end') session.state = 'closed'
+    // EN5.5 (K5): fechar a sessão não conclui a missão. O estado de antes do fechamento fica na sessão
+    // (só na transição para fechada; um segundo session-end não o apaga) e a sincronização grava a missão
+    // nesse estado, sem lease e sem closedAt (sincronizacao-missoes-duraveis.mjs).
+    if (eventType === 'session-end') {
+      if (session.state !== 'closed') session.stateBeforeClose = session.state
+      session.state = 'closed'
+    }
     if (!existing) store.sessions = [...store.sessions, session].slice(-policy.sessionRetention)
     return { result: 'recorded', event, session, envelope: envelope.envelope }
   })

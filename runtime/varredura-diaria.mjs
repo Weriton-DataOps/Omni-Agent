@@ -9,10 +9,9 @@ import { lerCicloOperacional, proporMelhoriaOperacional } from './ciclo-operacio
 import { lerFalhas } from './falhas.mjs'
 import { lerMemoria, pareceConterSegredo, registrarMemoriaAnalisada } from './memoria.mjs'
 import { assinaturaDiagnosticaFalha, observarFerramenta, observarPrompt, textoEhNaoDono } from './observador.mjs'
-import { analisarExperiencias } from './pipeline-memoria.mjs'
+import { analisarExperiencias, ocorrenciaDoPrompt } from './pipeline-memoria.mjs'
 import { materializarMelhoriaComBaselineConfigurada } from './automacao-melhorias.mjs'
 import { fingerprintObjetivo } from './passe.mjs'
-import { auditarDesktop } from './auditoria-desktop.mjs'
 import { motivoDaMigracaoRecusada, registrarDegradacao } from './casa/banco.mjs'
 import { reconciliarDocumentosMd } from './documentos-md.mjs'
 import { reconciliarEstados } from './estados.mjs'
@@ -804,6 +803,8 @@ function novaAtividade(record, content, file, lineNumber, startOffset = 0) {
     origin,
     startOffset,
     sessionId: String(sessionId ?? hash(file)),
+    // EN5.4 (04·M1, r3): identidade do evento na transcrição, a mesma do prompt_id do hook quando existe.
+    promptId: textoSeguro(record.promptId ?? record.prompt_id, 300),
     cwd: textoSeguro(record.cwd, 500),
     prompt,
     projectId: textoSeguro(record.cwd, 500),
@@ -1136,11 +1137,15 @@ async function processarAtividade(casa, activity, cobertura) {
       const scope = useProject ? { type: 'project', id: activity.projectId } : { type: 'user' }
       const memory = await lerMemoria(casa)
       if (memoriaJaCapturadaNoDia(memory, analysis, scope, dataLocal(activity.startedAt))) continue
+      // EN5.4 (M1, M10): a varredura relê a transcrição; é fonte não verificada e nunca confirma. O ID de
+      // ocorrência é o mesmo do hook para o mesmo prompt, então o evento que o hook já gravou não soma.
       const stored = await registrarMemoriaAnalisada(casa, {
         ...analysis,
         scope,
         source: 'daily-activity-scan-v1',
-        evidenceKind: 'daily-scan-evidence'
+        evidenceKind: 'daily-scan-evidence',
+        unverifiedSource: true,
+        occurrence: ocorrenciaDoPrompt(activity.sessionId, activity.prompt, activity.promptId)
       })
       if (stored.memory) results.memories += 1
     }
@@ -1571,7 +1576,9 @@ export async function varrerAtividadesDoDia(casa, {
     if (store.coverage.floor === null) store.coverage.floor = inicioDoDiaLocal(targetDate).toISOString()
     const floorMs = Date.parse(store.coverage.floor)
     const before = await contadores(casa, now)
-    const desktopAudit = await auditarDesktop(casa)
+    // EN5.15 (Q24): o auditor do Desktop saiu do caminho ativo. O Desktop foi aposentado na 0.36.0 e a
+    // fonte está parada; runtime/auditoria-desktop.mjs fica como legado e os candidatos já gravados
+    // (sourceRef desktop-audit) continuam legíveis no ciclo, sem regravação.
     const cycle = await lerCicloOperacional(casa)
     const activated = new Set([
       ...store.activatedSessionFingerprints,
@@ -1696,7 +1703,6 @@ export async function varrerAtividadesDoDia(casa, {
       activitiesProcessed: pending.length,
       activitiesAlreadyKnown: activitiesFound - pending.length,
       observations,
-      desktopAudit,
       before,
       after,
       changes: mudancas(before, after),

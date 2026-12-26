@@ -671,8 +671,13 @@
     },
     "missao-geracao-e-lease": {
       "en": "EN5.5",
-      "modulo": null,
-      "exportacao": null
+      "modulo": "runtime/missao-projeto.mjs",
+      "exportacao": "trocarProjetoDaSessao"
+    },
+    "missao-terminal-anota-e-reabre": {
+      "en": "EN5.5d",
+      "modulo": "runtime/casa/loja-operacao.mjs",
+      "exportacao": "reabrirMissao"
     }
   }
 }

@@ -165,8 +165,32 @@ function recenciaScore(memory, now, halfLifeDays) {
   return Math.exp((-Math.log(2) * days) / halfLifeDays)
 }
 
+// EN5.4 (04, notas E V-20; 09 A8): a frequência é a de ocorrências independentes da memória (o reenvio do
+// mesmo evento já não conta, 04·M1). usageCount mede injeção no prompt, não uso comprovado: somá-lo aqui
+// fazia a memória que mais entrava entrar mais. Ele segue contado, mas não pesa no ranking.
 function frequenciaScore(memory, saturation) {
-  return 1 - Math.exp(-(memory.occurrences + memory.usageCount) / saturation)
+  return 1 - Math.exp(-memory.occurrences / saturation)
+}
+
+// EN5.4 (04·M9 a M12) · Filtros ANTES do ranking, nesta ordem: acesso (só confirmada participa), vigência
+// (vencida, substituída ou em conflito com a versão vigente fica fora), escopo e evidência (não verificada
+// fica fora). O que passa é ordenado depois, por relevância e qualidade. A conflitante sai como conflito,
+// com a versão vigente que ela contradiz, e nunca como fato.
+function filtroAntesDoRanking(memory, now, current) {
+  if (memory.status !== undefined && memory.status !== 'confirmed') return 'not-confirmed'
+  if (memory.expiresAt !== null && memory.expiresAt !== undefined && Date.parse(memory.expiresAt) <= now) return 'expired'
+  if (typeof memory.supersededBy === 'string' && memory.supersededBy) return 'superseded'
+  if (memory.conflict && typeof memory.conflict === 'object') return 'conflict'
+  if (!escopoScore(memory, current).eligible) return 'scope-mismatch'
+  if (memory.validation?.status === 'pending') return 'unverified'
+  return null
+}
+
+// Quando a direção foi decidida: a criação da versão. Repetir a frase mexe em updatedAt, não na decisão
+// (04·M8; antes a faixa fixa ia pela última repetição e a frase velha ressuscitada vencia a correção).
+function decididaEm(memory) {
+  const criada = Date.parse(memory.createdAt)
+  return Number.isFinite(criada) ? criada : Date.parse(memory.updatedAt)
 }
 
 function validarContrato(contract) {
@@ -228,6 +252,18 @@ export async function ranquearMemorias(memories, {
   const intentTypes = tiposDaIntencao(intent)
   const ranked = []
   const excluded = []
+  const conflicts = []
+  const current = { projectId, taskId, environmentId, registroProjetos }
+  const elegiveis = []
+  for (const memory of memories) {
+    const motivo = filtroAntesDoRanking(memory, now, current)
+    if (motivo === null) {
+      elegiveis.push(memory)
+      continue
+    }
+    excluded.push({ id: memory.id, reason: motivo })
+    if (motivo === 'conflict') conflicts.push({ id: memory.id, currentId: memory.conflict.currentId ?? null })
+  }
   // Stable owner directions are a separate lane from topic similarity. A new
   // style/coordination preference must not lose to an old, frequently injected
   // memory. Keep only the latest explicit direction for each narrow topic.
@@ -236,8 +272,8 @@ export async function ranquearMemorias(memories, {
   // (28/09) se expulsavam em fila, e só a última sobrava em todo turno.
   const turnoDeVoz = CANAL_DE_VOZ.test(normalizar(intent))
   const directions = new Map()
-  for (const memory of memories) {
-    if (memory.scope?.type !== 'user' || memory.type !== 'preference' || memory.confidence < 0.9 || !/^(?:explicit-plugin-command|user-prompt-pipeline)/.test(memory.source || '') || (memory.expiresAt && Date.parse(memory.expiresAt) <= now)) continue
+  for (const memory of elegiveis) {
+    if (memory.scope?.type !== 'user' || memory.type !== 'preference' || memory.confidence < 0.9 || !/^(?:explicit-plugin-command|explicit-memory-update|user-prompt-pipeline)/.test(memory.source || '')) continue
     const text = normalizar(memory.text)
     // Preferência de um canal (voz, áudio, WhatsApp) só tem vaga fixa num turno desse canal.
     const topic = CANAL_DE_VOZ.test(text) ? (turnoDeVoz ? 'channel:voice' : null)
@@ -246,21 +282,12 @@ export async function ranquearMemorias(memories, {
       : /\b(mapas?|diagramas?)\b/.test(text) ? 'communication:visual'
       : /\b(textos?|respostas?|resumos?|concisao|detalh\w*)\b/.test(text) ? 'communication:length'
       : /\bomni\b/.test(text) && /\b(conduz\w*|deleg\w*|autonomia|evidencias|decisoes)\b/.test(text) ? 'coordination' : null
-    if (topic && (!directions.has(topic) || Date.parse(memory.updatedAt) > Date.parse(directions.get(topic).updatedAt))) directions.set(topic, memory)
+    if (topic && (!directions.has(topic) || decididaEm(memory) > decididaEm(directions.get(topic)))) directions.set(topic, memory)
   }
   const directionIds = new Set([...directions.values()].map(memory => memory.id))
 
-  for (const memory of memories) {
-    if (memory.expiresAt !== null && Date.parse(memory.expiresAt) <= now) {
-      excluded.push({ id: memory.id, reason: 'expired' })
-      continue
-    }
-    const scope = escopoScore(memory, { projectId, taskId, environmentId, registroProjetos })
-    if (!scope.eligible) {
-      excluded.push({ id: memory.id, reason: 'scope-mismatch' })
-      continue
-    }
-
+  for (const memory of elegiveis) {
+    const scope = escopoScore(memory, current)
     const memoryTokens = tokens(memory.text)
     const lexical = similaridadeConjuntos(queryTokens, memoryTokens)
     const conceptSimilarity = similaridadeConjuntos(queryConcepts, conceitos(memory.text, config))
@@ -304,6 +331,7 @@ export async function ranquearMemorias(memories, {
     considered: memories.length,
     eligible: ranked.length,
     ranked,
-    excluded
+    excluded,
+    conflicts
   }
 }

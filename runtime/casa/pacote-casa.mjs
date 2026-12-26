@@ -24,6 +24,7 @@ import {
   ESPERA_OCUPADO_MS, QUIESCENCIA_NAO_PROVADA, agoraIso, carregarSqlite, comBancoDaCasa, exigirQuiescencia, fotografarBanco, maquinaAtual, migrarBancosDaCasa, pastaDoBanco, sha256, transacao
 } from './banco.mjs'
 import { escreverEstado, recomporEstado, shaDoEstado } from './loja-estados.mjs'
+import { unirMissoesRecebidas } from './loja-operacao.mjs'
 import { PARAMETROS_PADRAO, PacoteCofreError, abrirPacote, conferirFrase, selarPacote } from './pacote-cofre.mjs'
 import { escreverAtomico, lerSeExistir } from './projecao.mjs'
 
@@ -549,6 +550,72 @@ export async function importarPacoteCifrado(casa, arquivo, {
     }
     if (erro?.name === 'LocalJsonLockTimeoutError') {
       throw new PacoteCasaError('casa-ocupada', 'O registro de autoridade está sendo gravado por outro processo; feche o Omni e tente de novo.')
+    }
+    throw erro
+  } finally {
+    rmSync(temporaria, { recursive: true, force: true })
+  }
+}
+
+// As linhas cruas das missões e dos eventos do omni.db de um pacote já conferido (só leitura). Pacote de antes
+// das missões no SQLite (sem a tabela) não traz nenhuma.
+function missoesDoArquivo(arquivo, env) {
+  const { DatabaseSync } = carregarSqlite(env)
+  const db = new DatabaseSync(arquivo, { readOnly: true })
+  try {
+    db.exec(`PRAGMA busy_timeout = ${ESPERA_OCUPADO_MS}`)
+    const tem = (tabela) => Boolean(db.prepare(`SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?`).get(tabela))
+    return {
+      missoes: tem('missoes') ? db.prepare('SELECT * FROM missoes ORDER BY id').all().map((linha) => ({ ...linha })) : [],
+      eventos: tem('missao_eventos') ? db.prepare('SELECT * FROM missao_eventos ORDER BY id').all().map((linha) => ({ ...linha })) : []
+    }
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * EN5.5d (K20; AC27, AC32) · Duas casas. Recebe de outra máquina, pelo MESMO pacote cifrado da EN4.5, só o
+ * estado das missões e a autoridade que viaja, SEM substituir o banco desta casa (a casa que trabalhou offline
+ * não perde o que fez). O pacote é aberto e conferido como na importação (cifra, manifesto, sha256 e retrato
+ * por tabela); a autoridade se une primeiro, no lock do registro (revogação e restrição só crescem: a revogação
+ * dada na outra casa vale aqui a partir desta chegada); depois as missões se unem pela história
+ * (unirMissoesRecebidas), numa transação, com o recibo em _importacoes. Devolve o recibo: sha256 do arquivo e do
+ * omni.db do pacote, a máquina de origem, contagens por resultado, o resultado de cada missão e a autoridade.
+ */
+export async function receberMissoesDoPacoteCifrado(casa, arquivo, { frase, env = process.env, agora = agoraIso(), maquina = maquinaAtual() } = {}) {
+  const caminho = resolve(arquivo)
+  const conteudo = abrirPacoteDaCasa(caminho, frase)
+  const temporaria = join(pastaDoBanco(casa, env), `.recebendo-missoes-${randomUUID()}`)
+  try {
+    mkdirSync(temporaria, { recursive: true })
+    for (const nome of bancosDoManifesto(conteudo.manifesto)) {
+      const nomeDoArquivo = BANCOS[nome].arquivo
+      writeFileSync(join(temporaria, nomeDoArquivo), Buffer.from(conteudo.arquivos[nomeDoArquivo], 'base64'), { flag: 'wx' })
+    }
+    writeFileSync(join(temporaria, MANIFESTO), JSON.stringify(conteudo.manifesto), { flag: 'wx' })
+    const manifesto = conferirPacote(temporaria, { env })
+    const { missoes, eventos } = missoesDoArquivo(join(temporaria, BANCOS.omni.arquivo), env)
+    const pacote = { sha256: sha256(readFileSync(caminho)), omniSha256: manifesto.bancos.omni.sha256, maquina: manifesto.maquina ?? null }
+    return await comRegistroDeAutoridadeTravado(casa, (atual, gravar) => {
+      let unido
+      try {
+        unido = unirAutoridadeRecebida(atual, conteudo.autoridade)
+      } catch (erro) {
+        if (erro?.code === 'OMNI_AUTORIDADE_UNIAO_PERDERIA') throw new PacoteCasaError('pacote-perderia-dado', 'A autoridade do pacote não se une ao registro desta casa sem perder revogação ou concessão; nada mudou.')
+        if (erro?.code === 'OMNI_AUTORIDADE_RECEBIDA_FORA_DO_CONTRATO') throw pacoteInvalido('A autoridade do pacote está fora do contrato; nada mudou.')
+        throw erro
+      }
+      gravar(unido)
+      const uniao = comBancoDaCasa(casa, 'omni', (db) => unirMissoesRecebidas(db, {
+        missoes, eventos, origem: { maquina: pacote.maquina, sha256: pacote.sha256 }, recibo: { fonte: basename(caminho), fonteSha256: pacote.sha256 }, maquina, agora
+      }), env)
+      const ficou = autoridadeQueViaja(unido)
+      return { recebido: true, pacote, ...uniao, autoridade: { concessoes: ficou.concessoes.length, revogacoes: ficou.revogacoes.length } }
+    })
+  } catch (erro) {
+    if (typeof erro?.code === 'string' && erro.code.startsWith('OMNI_AUTORIDADE_')) {
+      throw new PacoteCasaError('registro-ilegivel', 'O registro de autoridade desta casa não se lê; a recepção não une o que não lê e nada mudou.')
     }
     throw erro
   } finally {

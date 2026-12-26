@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { proporMelhoriaOperacional } from './ciclo-operacional.mjs'
 
+// Legado (EN5.15, Q24): fora do caminho ativo desde que a varredura diária deixou de chamá-lo; o Desktop
+// foi aposentado na 0.36.0. Fica para leitura do histórico e uso manual, sem gatilho automático.
 const hash = value => createHash('sha256').update(String(value)).digest('hex')
 const catalog = {
   'technical-owner-turn': ['routing', 'Separar notificacoes tecnicas de pedidos do proprietario ao correlacionar retornos do Desktop.'],
