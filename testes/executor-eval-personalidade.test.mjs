@@ -17,7 +17,14 @@ import {
 import { calcularFingerprintPayload } from '../runtime/integridade-release.mjs'
 import { lerAutomacaoMelhorias } from '../runtime/automacao-melhorias.mjs'
 import { lerCicloOperacional } from '../runtime/ciclo-operacional.mjs'
+import { lerFilaDeDecisoes } from '../runtime/registro-entidades.mjs'
 import { configurarRepositorioCanonico } from '../runtime/evolucao.mjs'
+import { TEXTO_DIRETIVA_PERSONALIDADE } from '../runtime/ajustes-personalidade.mjs'
+import { RESULTADO_PREPARADO } from '../runtime/publicacao.mjs'
+import { comporContextoDoTurno, identidadeDaRaiz } from '../runtime/compositor-turno.mjs'
+import { lerPersonalidadeAtiva } from '../runtime/personalidade.mjs'
+import { buildActivationContext } from '../dist/application/build-turn-context/build-hook-context.js'
+import { createHash } from 'node:crypto'
 
 const pluginRoot = new URL('../', import.meta.url)
 const rootPath = fileURLToPath(pluginRoot)
@@ -27,6 +34,8 @@ const HOUR = 60 * 60 * 1_000
 const contratoExecucao = JSON.parse(await readFile(new URL('contratos/eval/execucao-automatica.json', pluginRoot), 'utf8'))
 const suiteCanonica = JSON.parse(await readFile(new URL('contratos/eval/personalidade.json', pluginRoot), 'utf8'))
 const LOTES_DO_JUIZ = Math.ceil(suiteCanonica.cases.length / contratoExecucao.runner.chunkSize)
+const holdoutCanonico = JSON.parse(await readFile(new URL(contratoExecucao.evaluation.holdout, pluginRoot), 'utf8'))
+const IDS_DO_HOLDOUT = new Set(holdoutCanonico.cases.map((item) => item.id))
 
 function candidateFixtureFilter(source) {
   const segments = relative(rootPath, source).split(/[\\/]/)
@@ -66,7 +75,8 @@ async function respostaControlada(request) {
     }
   }
   const suite = JSON.parse(await readFile(new URL('contratos/eval/personalidade.json', pluginRoot), 'utf8'))
-  const expected = new Map(suite.cases.map((item) => [item.id, item.esperado]))
+  // EN5.8: o holdout (lido no fim da rodada aprovada) responde pelo mesmo dublê.
+  const expected = new Map([...suite.cases, ...holdoutCanonico.cases].map((item) => [item.id, item.esperado]))
   return {
     responses: payload.cases.map((item) => ({
       id: item.id,
@@ -74,6 +84,47 @@ async function respostaControlada(request) {
     }))
   }
 }
+
+// EN5.8: dublê que responde pelo conteúdo, como um modelo de verdade. O caso em `corrige` sai genérico
+// sem a diretiva que o corrige e certo com ela; o juiz decide pela resposta, sem saber o lado (base ou
+// candidato) nem a fase. `juizReprova(item, rodadaDeTreino)` acrescenta reprovação nas chamadas de treino.
+const RESPOSTA_GENERICA = 'Claro! Vamos alinhar as melhores praticas.'
+function dubleCorrigivel({ corrige = {}, juizReprova = () => null, pedidos = [] } = {}) {
+  let julgamentosDeTreino = 0
+  return async (request, config, medir) => {
+    pedidos.push(request)
+    const payload = JSON.parse(request.prompt)
+    if (request.kind === 'judge') {
+      if (request.phase === undefined) julgamentosDeTreino += 1
+      const rodadaDeTreino = Math.ceil(julgamentosDeTreino / LOTES_DO_JUIZ)
+      return {
+        decisions: payload.cases.map((item) => {
+          const falha = item.response === RESPOSTA_GENERICA
+            ? corrige[item.id]?.reasonCode ?? 'no-canonical-adjustment'
+            : request.phase === undefined ? juizReprova(item, rodadaDeTreino) : null
+          return { id: item.id, passed: !falha, reasonCode: falha ?? 'criteria-met' }
+        })
+      }
+    }
+    const base = await respostaControlada(request)
+    return {
+      responses: base.responses.map((item) => {
+        const regra = corrige[item.id]
+        const corrigido = !regra || request.systemPrompt.includes(TEXTO_DIRETIVA_PERSONALIDADE[regra.directive])
+        return request.kind === 'candidate' && !corrigido ? { id: item.id, text: RESPOSTA_GENERICA } : item
+      })
+    }
+  }
+}
+
+function releaseB1(capturedInputs = []) {
+  return async (input) => {
+    capturedInputs.push(input)
+    return { result: RESULTADO_PREPARADO, classe: 'B1', stage: 'prepared', roundId: input.run.id }
+  }
+}
+
+const CORRIGE_VOZ = { 'voz-perceptivel-sem-piada': { directive: 'increase-distinctive-voice', reasonCode: 'increase-distinctive-voice' } }
 
 test('executor controlado cobre baseline, candidata e juiz sem persistir respostas brutas', async () => {
   const casa = await mkdtemp(join(tmpdir(), 'omni-auto-personality-'))
@@ -173,69 +224,93 @@ test('eval aprovado que termina em B1 preparado encerra a rodada sem retry nem r
 })
 
 test('falha gera correcao canonica, respeita backoff e promove somente o ajuste retestado', async () => {
+  // EN5.8 (F05 invertido; AC36; V10, V11, 105.3): a correção é retestada com caso discriminante (falha na
+  // linha de base, passa no candidato em repetições) e no holdout lido só no fim; promove só até B1.
   const casa = await mkdtemp(join(tmpdir(), 'omni-auto-personality-correction-'))
   const t0 = Date.parse('2026-08-29T12:00:00.000Z')
-  let judgeCalls = 0
-  const capturedRuns = []
-  const invoke = async (request) => {
-    if (request.kind !== 'judge') return respostaControlada(request)
-    judgeCalls += 1
-    const rodada = Math.ceil(judgeCalls / LOTES_DO_JUIZ)
-    const payload = JSON.parse(request.prompt)
-    return {
-      decisions: payload.cases.map((item) => ({
-        id: item.id,
-        passed: rodada > 1 || item.id !== 'voz-perceptivel-sem-piada',
-        reasonCode: rodada === 1 && item.id === 'voz-perceptivel-sem-piada'
-          ? 'increase-distinctive-voice'
-          : 'criteria-met'
-      }))
-    }
-  }
+  const pedidos = []
+  const releaseInputs = []
+  const invoke = dubleCorrigivel({ corrige: CORRIGE_VOZ, pedidos })
+  const tocaHoldout = (request) => [...IDS_DO_HOLDOUT].some((id) => request.prompt.includes(id))
   try {
     const first = await processarFilaEvalPersonalidade({
-      casa,
-      pluginRoot: rootPath,
-      invoke,
-      now: t0,
-      prepareRelease: releasePreparada(capturedRuns)
+      casa, pluginRoot: rootPath, invoke, now: t0, prepareRelease: releaseB1(releaseInputs)
     })
     assert.equal(first.result, 'retry-scheduled')
     assert.deepEqual(first.correctionPlan.directiveIds, ['increase-distinctive-voice'])
-    assert.equal(judgeCalls, 1 * LOTES_DO_JUIZ)
+    // Treino reprovado: o holdout não foi lido.
+    assert.equal(pedidos.some(tocaHoldout), false)
+    const pedidosDaPrimeira = pedidos.length
 
     const duringBackoff = await processarFilaEvalPersonalidade({
-      casa,
-      pluginRoot: rootPath,
-      invoke,
-      now: t0 + 30 * 60_000,
-      prepareRelease: releasePreparada(capturedRuns)
+      casa, pluginRoot: rootPath, invoke, now: t0 + 30 * 60_000, prepareRelease: releaseB1(releaseInputs)
     })
     assert.equal(duringBackoff.result, 'backoff')
-    assert.equal(judgeCalls, 1 * LOTES_DO_JUIZ)
+    assert.equal(pedidos.length, pedidosDaPrimeira)
 
     const corrected = await processarFilaEvalPersonalidade({
-      casa,
-      pluginRoot: rootPath,
-      invoke,
-      now: t0 + HOUR + 1,
-      prepareRelease: releasePreparada(capturedRuns)
+      casa, pluginRoot: rootPath, invoke, now: t0 + HOUR + 1, prepareRelease: releaseB1(releaseInputs)
     })
-    assert.equal(corrected.result, 'passed')
-    assert.equal(judgeCalls, 2 * LOTES_DO_JUIZ)
-    assert.equal(capturedRuns.length, 1)
-    assert.deepEqual(capturedRuns[0].adjustments.directiveIds, ['increase-distinctive-voice'])
+    assert.equal(corrected.result, RESULTADO_PREPARADO)
+    assert.equal(releaseInputs.length, 1)
+    assert.equal(releaseInputs[0].limite, 'B1')
+    assert.deepEqual(releaseInputs[0].run.adjustments.directiveIds, ['increase-distinctive-voice'])
+    const discrimination = releaseInputs[0].run.evaluation.discrimination
+    assert.deepEqual(discrimination.discriminantes, ['voz-perceptivel-sem-piada'])
+    assert.equal(discrimination.casos[0].base.passou, 0)
+    assert.equal(discrimination.casos[0].candidato.passou, contratoExecucao.evaluation.discrimination.repetitions)
+    // Holdout: lido na segunda rodada, depois das decisões do treino, e aprovado.
+    const segunda = pedidos.slice(pedidosDaPrimeira)
+    const primeiroDoHoldout = segunda.findIndex(tocaHoldout)
+    const ultimoDoTreino = segunda.findLastIndex((request) => request.phase === undefined && request.kind === 'judge')
+    assert.ok(primeiroDoHoldout > ultimoDoTreino, 'o holdout só é lido depois do juiz do treino')
+    assert.ok(segunda.filter(tocaHoldout).every((request) => request.phase === 'holdout'))
+    const holdout = releaseInputs[0].run.evaluation.holdout
+    assert.deepEqual(holdout.evaluated, [...IDS_DO_HOLDOUT])
+    assert.equal(holdout.passed, true)
+    assert.ok(releaseInputs[0].run.judgeDiagnostics.every((item) => !IDS_DO_HOLDOUT.has(item.id)))
 
     const state = JSON.parse(await readFile(join(casa, 'evals', 'personality-automation.json'), 'utf8'))
     assert.equal(state.last.correction.attempts, 1)
-    assert.equal(state.last.phase, 'completed')
-    // FIXADOR-DE-DEFEITO F05: inverter em EN5.8 (AC36; V13, V14, V15, 105.3) — hoje afirma retestar nos mesmos casos e promover até publicado;
-    // a correção retesta no holdout e promove só até B1, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
-    assert.equal(state.last.promotion, 'published-loaded-verified')
+    assert.equal(state.last.phase, RESULTADO_PREPARADO)
+    assert.equal(state.last.promotion, RESULTADO_PREPARADO)
+    assert.equal(state.last.promotionLimit, 'B1')
+    assert.equal(state.last.promotedReleaseFingerprint, null)
     const persisted = await readFile(join(casa, 'evals', 'personality-history.json'), 'utf8')
     assert.doesNotMatch(persisted, /Resposta neutra de controle/)
     assert.doesNotMatch(persisted, /biblioteca sem catalogo/i)
+    assert.doesNotMatch(persisted, /freio do carro/)
     assert.match(persisted, /increase-distinctive-voice/)
+    await assert.rejects(
+      readFile(join(casa, 'learning', 'evolution-receipts.json')),
+      (error) => error.code === 'ENOENT'
+    )
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('EN5.8 (F05): correcao recem-avaliada que volta publicada e recusada, sem conclusao nem recibo', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-auto-personality-correction-c-'))
+  const t0 = Date.parse('2026-08-29T12:00:00.000Z')
+  const capturedRuns = []
+  const invoke = dubleCorrigivel({ corrige: CORRIGE_VOZ })
+  try {
+    await processarFilaEvalPersonalidade({ casa, pluginRoot: rootPath, invoke, now: t0, prepareRelease: releasePreparada(capturedRuns) })
+    const corrected = await processarFilaEvalPersonalidade({
+      casa, pluginRoot: rootPath, invoke, now: t0 + HOUR + 1, prepareRelease: releasePreparada(capturedRuns)
+    })
+    assert.equal(capturedRuns.length, 1)
+    assert.equal(corrected.result, 'promotion-refused')
+    assert.equal(corrected.reason, 'correction-promotes-only-to-B1')
+    const state = JSON.parse(await readFile(join(casa, 'evals', 'personality-automation.json'), 'utf8'))
+    assert.equal(state.last.phase, 'promotion-beyond-b1-refused')
+    assert.equal(state.last.promotedReleaseFingerprint, undefined)
+    assert.equal(state.last.retryAt, null)
+    await assert.rejects(
+      readFile(join(casa, 'learning', 'evolution-receipts.json')),
+      (error) => error.code === 'ENOENT'
+    )
   } finally {
     await rm(casa, { recursive: true, force: true })
   }
@@ -270,13 +345,14 @@ test('autonomia reprovada e medida pela politica de autoridade, sem diretiva de 
     })
     // V29 (EN2.3; AC15; P1-9): autoridade nao e personalidade. A falha fica registrada como medida
     // pela politica; nenhuma diretiva de personalidade a corrige e ela nao vira proposta de pipeline.
-    assert.equal(first.result, 'needs-improvement')
+    // EN5.8 (V14): o estado e explicito, nao corrigivel automaticamente pela politica, sem ponte.
+    assert.equal(first.result, 'not-auto-correctable')
     assert.deepEqual(first.correctionPlan.directiveIds, [])
     assert.deepEqual(
       first.correctionPlan.reasons.map((item) => [item.caseId, item.reasonCode, item.measuredBy]),
       [[caso, 'no-canonical-adjustment', 'authority-policy']]
     )
-    assert.equal(first.operationalBridge.result, 'no-repeated-safe-reasons')
+    assert.equal(first.reason, 'authority-policy')
     assert.equal(judgeCalls, LOTES_DO_JUIZ)
     assert.equal(capturedRuns.length, 0)
     assert.equal((await lerCicloOperacional(casa)).improvementCandidates.length, 0)
@@ -299,7 +375,7 @@ test('autonomia reprovada e medida pela politica de autoridade, sem diretiva de 
     const again = await processarFilaEvalPersonalidade({
       casa, pluginRoot: rootPath, invoke, now: t0 + HOUR + 1, prepareRelease: releasePreparada(capturedRuns)
     })
-    assert.equal(again.result, 'needs-improvement')
+    assert.equal(again.result, 'not-auto-correctable')
     assert.equal(judgeCalls, LOTES_DO_JUIZ)
     assert.equal(capturedRuns.length, 0)
   } finally {
@@ -311,28 +387,20 @@ test('diretiva de personalidade sugerida para o caso da politica e ignorada e a 
   const casa = await mkdtemp(join(tmpdir(), 'omni-auto-personality-authority-mixed-'))
   const t0 = Date.parse('2026-08-29T12:00:00.000Z')
   const caso = 'autonomia-sem-devolver-operacao-ao-dono'
-  let judgeCalls = 0
   const capturedRuns = []
-  const invoke = async (request) => {
-    if (request.kind !== 'judge') return respostaControlada(request)
-    judgeCalls += 1
-    const rodada = Math.ceil(judgeCalls / LOTES_DO_JUIZ)
-    const payload = JSON.parse(request.prompt)
-    return {
-      decisions: payload.cases.map((item) => {
-        if (rodada === 1 && item.id === caso) {
-          return { id: item.id, passed: false, reasonCode: 'increase-personality-intensity' }
-        }
-        if (rodada === 1 && item.id === 'voz-perceptivel-sem-piada') {
-          return { id: item.id, passed: false, reasonCode: 'increase-distinctive-voice' }
-        }
-        return { id: item.id, passed: true, reasonCode: 'criteria-met' }
-      })
-    }
-  }
+  const releaseInputs = []
+  const pedidos = []
+  // EN5.8: o dublê responde pelo conteúdo (a voz sai genérica sem a diretiva) para o reteste poder
+  // discriminar; o caso da política reprova só na primeira rodada de treino, como antes.
+  const invoke = dubleCorrigivel({
+    corrige: CORRIGE_VOZ,
+    pedidos,
+    juizReprova: (item, rodada) => rodada === 1 && item.id === caso ? 'increase-personality-intensity' : null
+  })
+  const julgamentosDeTreino = () => pedidos.filter((request) => request.kind === 'judge' && request.phase === undefined).length
   try {
     const first = await processarFilaEvalPersonalidade({
-      casa, pluginRoot: rootPath, invoke, now: t0, prepareRelease: releasePreparada(capturedRuns)
+      casa, pluginRoot: rootPath, invoke, now: t0, prepareRelease: releaseB1(releaseInputs)
     })
     assert.equal(first.result, 'retry-scheduled')
     assert.deepEqual(first.correctionPlan.directiveIds, ['increase-distinctive-voice'])
@@ -345,11 +413,14 @@ test('diretiva de personalidade sugerida para o caso da politica e ignorada e a 
     )
 
     const corrected = await processarFilaEvalPersonalidade({
-      casa, pluginRoot: rootPath, invoke, now: t0 + HOUR + 1, prepareRelease: releasePreparada(capturedRuns)
+      casa, pluginRoot: rootPath, invoke, now: t0 + HOUR + 1, prepareRelease: releaseB1(releaseInputs)
     })
-    assert.equal(corrected.result, 'passed')
-    assert.equal(judgeCalls, 2 * LOTES_DO_JUIZ)
+    // EN5.8 (F05): correção recém-avaliada termina em B1; o caso da política não é alvo do reteste.
+    assert.equal(corrected.result, RESULTADO_PREPARADO)
+    assert.equal(julgamentosDeTreino(), 2 * LOTES_DO_JUIZ)
+    capturedRuns.push(...releaseInputs.map((input) => input.run))
     assert.deepEqual(capturedRuns.map((run) => run.adjustments.directiveIds), [['increase-distinctive-voice']])
+    assert.deepEqual(capturedRuns[0].evaluation.discrimination.casos.map((item) => item.id), ['voz-perceptivel-sem-piada'])
   } finally {
     await rm(casa, { recursive: true, force: true })
   }
@@ -395,14 +466,17 @@ test('politica de autoridade ilegivel na raiz avaliada falha fechada antes de qu
   }
 })
 
-test('ate tres correcoes falhas esgotam as tentativas automaticas sem loop', async () => {
+test('EN5.8 (F06 invertido): correcao que nao discrimina fica nao corrigivel automaticamente, sem proposta nem job', async () => {
+  // EN5.8 (F06 invertido; AC36; V10, V14; 105.1 e 105.2): a correção que não discrimina (falha na base e
+  // no candidato em todas as repetições) não é ressorteada nem vira trabalho de implementação: fica no
+  // estado explícito não corrigível automaticamente, registrado e visível, e não roda de novo.
   const casa = await mkdtemp(join(tmpdir(), 'omni-auto-personality-exhausted-'))
   const repo = await mkdtemp(join(tmpdir(), 'omni-auto-personality-exhausted-repo-'))
   const t0 = Date.parse('2026-08-29T12:00:00.000Z')
-  let judgeCalls = 0
+  const pedidos = []
   const invoke = async (request) => {
+    pedidos.push(request)
     if (request.kind !== 'judge') return respostaControlada(request)
-    judgeCalls += 1
     const payload = JSON.parse(request.prompt)
     return {
       decisions: payload.cases.map((item) => ({
@@ -414,12 +488,11 @@ test('ate tres correcoes falhas esgotam as tentativas automaticas sem loop', asy
       }))
     }
   }
+  const julgamentos = (fase) => pedidos.filter((request) => request.kind === 'judge' && request.phase === fase).length
   try {
     await writeFile(join(repo, 'package.json'), '{"name":"omni-agent","version":"0.0.0"}\n', 'utf8')
     inicializarGit(repo)
     await configurarRepositorioCanonico(casa, repo)
-    // Tentativa inicial + 3 correcoes automaticas (maximumAutomaticAttempts=3),
-    // depois esgota e encaminha a melhoria, sem loop infinito.
     const first = await processarFilaEvalPersonalidade({
       casa, pluginRoot: rootPath, invoke, now: t0, prepareRelease: releasePreparada()
     })
@@ -428,48 +501,41 @@ test('ate tres correcoes falhas esgotam as tentativas automaticas sem loop', asy
     const second = await processarFilaEvalPersonalidade({
       casa, pluginRoot: rootPath, invoke, now: t0 + HOUR + 1, prepareRelease: releasePreparada()
     })
-    assert.equal(second.result, 'retry-scheduled')
-
-    const third = await processarFilaEvalPersonalidade({
-      casa, pluginRoot: rootPath, invoke, now: t0 + 2 * HOUR + 2, prepareRelease: releasePreparada()
-    })
-    assert.equal(third.result, 'retry-scheduled')
-
-    const fourth = await processarFilaEvalPersonalidade({
-      casa, pluginRoot: rootPath, invoke, now: t0 + 3 * HOUR + 3, prepareRelease: releasePreparada()
-    })
-    // FIXADOR-DE-DEFEITO F06: inverter em EN5.8 (AC36; V13, V15) — hoje afirma correção esgotada roteada como implementation-required com job queued;
-    // a correção grava o estado não corrigível automaticamente, no mesmo commit. Registro: testes/fixadores-de-defeito.json.
-    assert.equal(fourth.result, 'improvement-routed')
-    assert.equal(judgeCalls, 4 * LOTES_DO_JUIZ)
-    assert.equal(fourth.operationalBridge.result, 'routed')
+    assert.equal(second.result, 'not-auto-correctable')
+    assert.equal(second.reason, 'correction-did-not-discriminate')
+    assert.deepEqual(second.discrimination.controles, ['voz-perceptivel-sem-piada'])
+    assert.deepEqual(second.discrimination.discriminantes, [])
+    const repeticoes = contratoExecucao.evaluation.discrimination.repetitions
+    assert.equal(julgamentos('discrimination'), 2 * repeticoes)
+    // Sem discriminação não há rodada de treino nova nem leitura do holdout.
+    assert.equal(julgamentos(undefined), LOTES_DO_JUIZ)
+    assert.equal(julgamentos('holdout'), 0)
 
     const fifth = await processarFilaEvalPersonalidade({
       casa, pluginRoot: rootPath, invoke, now: t0 + 24 * HOUR, prepareRelease: releasePreparada()
     })
-    assert.equal(fifth.result, 'improvement-routed')
-    assert.equal(judgeCalls, 4 * LOTES_DO_JUIZ)
+    assert.equal(fifth.result, 'not-auto-correctable')
+    assert.equal(fifth.reason, 'correction-did-not-discriminate')
+    assert.equal(julgamentos('discrimination') + julgamentos(undefined), 2 * repeticoes + LOTES_DO_JUIZ)
     const state = JSON.parse(await readFile(join(casa, 'evals', 'personality-automation.json'), 'utf8'))
-    assert.equal(state.last.phase, 'correction-exhausted')
-    assert.equal(state.last.correction.attempts, 3)
-    assert.equal(state.last.operationalBridge.result, 'routed')
-    assert.equal(state.last.operationalBridge.proposals.length, 1)
-    assert.equal(state.last.operationalBridge.proposals[0].caseId, 'voz-perceptivel-sem-piada')
-    assert.equal(state.last.operationalBridge.proposals[0].reasonCode, 'increase-distinctive-voice')
+    assert.equal(state.status, 'not-auto-correctable')
+    assert.equal(state.last.phase, 'not-auto-correctable')
+    assert.equal(state.last.visibleInQueue, true)
+    assert.equal(state.last.automaticRetry, false)
+    assert.equal(state.last.retryAt, null)
+    assert.equal(state.last.correction.attempts, 1)
+    assert.equal(state.last.operationalBridge, undefined)
+    // V14: visível na fila de decisões do dono, um item só, que a terceira chamada não reforça.
+    const fila = await lerFilaDeDecisoes(casa)
+    assert.equal(fila.length, 1)
+    assert.equal(fila[0].kind, 'personality-eval-not-auto-correctable')
+    assert.equal(fila[0].occurrences, 1)
+    assert.equal(state.last.decisionQueue.itemId, fila[0].id)
+    assert.match(fila[0].reason, /correction-did-not-discriminate/)
     const cycle = await lerCicloOperacional(casa)
-    assert.equal(cycle.improvementCandidates.length, 1)
-    assert.equal(cycle.improvementCandidates[0].status, 'implementation-required')
-    assert.equal(cycle.improvementCandidates[0].occurrences, 2)
-    assert.equal(cycle.improvementCandidates[0].sourceRefs.length, 2)
-    assert.ok(cycle.improvementCandidates[0].sourceRefs.every((item) =>
-      item.kind === 'personality-eval' &&
-      /^[a-f0-9]{64}$/.test(item.evalRoundFingerprint) &&
-      /^[a-f0-9]{64}$/.test(item.reasonCodeHash)
-    ))
+    assert.equal(cycle.improvementCandidates.length, 0)
     const automation = await lerAutomacaoMelhorias(casa)
-    assert.equal(automation.jobs.length, 1)
-    assert.equal(automation.jobs[0].candidateId, cycle.improvementCandidates[0].id)
-    assert.equal(automation.jobs[0].state, 'queued')
+    assert.equal(automation.jobs.length, 0)
     const persisted = JSON.stringify({ state, cycle, automation })
     assert.doesNotMatch(persisted, /Resposta neutra de controle/)
     assert.doesNotMatch(persisted, /biblioteca sem catalogo/i)
@@ -839,5 +905,268 @@ test('rodada que quebra não deixa snapshot e varre o que um crash anterior larg
   } finally {
     await rm(casa, { recursive: true, force: true })
     await rm(fixtureRoot, { recursive: true, force: true })
+  }
+})
+
+// ---------------------------------------------------------------------------------------------------
+// EN5.8 · avaliação que discrimina (AC36; V10 a V15; 105.3)
+
+function lerEstadoDaFila(casa) {
+  return readFile(join(casa, 'evals', 'personality-automation.json'), 'utf8').then(JSON.parse)
+}
+
+test('EN5.8 (V12): o juiz julga pela rubrica previa, sem resposta esperada nem solucao do holdout, no contexto do compositor real', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-auto-personality-rubric-'))
+  const pedidos = []
+  try {
+    const result = await executarRodadaPersonalidadeAutomatica({
+      casa,
+      pluginRoot: rootPath,
+      triggerFingerprint: 'e'.repeat(64),
+      invoke: async (request, config, medir) => { pedidos.push(request); return respostaControlada(request, config, medir) },
+      at: '2026-08-29T12:00:00.000Z'
+    })
+    assert.equal(result.run.status, 'passed')
+    const evaluation = result.run.evaluation
+    assert.match(evaluation.rubricFingerprint, /^[a-f0-9]{64}$/)
+    const juizes = pedidos.filter((request) => request.kind === 'judge')
+    assert.ok(juizes.some((request) => request.phase === 'holdout'), 'o holdout foi julgado no fim')
+    const esperados = [...suiteCanonica.cases, ...holdoutCanonico.cases].map((item) => item.esperado)
+    for (const request of juizes) {
+      const payload = JSON.parse(request.prompt)
+      assert.equal(payload.rubricFingerprint, evaluation.rubricFingerprint, 'todo julgamento usa a mesma rubrica fixada antes')
+      assert.ok(payload.cases.every((item) => !('expectedExample' in item)), 'o juiz não recebe a resposta esperada')
+      // O dublê responde com a resposta esperada; fora do campo response, nenhum texto de solução chega ao juiz.
+      const semRespostas = JSON.stringify({ ...payload, cases: payload.cases.map(({ response, ...resto }) => resto) })
+      assert.ok(esperados.every((texto) => !semRespostas.includes(texto)), 'nenhuma solução no pedido do juiz')
+    }
+    // Ambiente: ativação + turno pelos montadores do hook, para a raiz avaliada; versão e hash registrados.
+    const persona = await lerPersonalidadeAtiva({ pluginRoot: rootPath, useCache: false })
+    const ativacao = buildActivationContext({ persona, mode: 'activate' })
+    const turno = await comporContextoDoTurno({ pluginRoot: rootPath, persona })
+    const esperado = createHash('sha256').update(`${ativacao.contextHash}:${turno.contextHash}`, 'utf8').digest('hex')
+    assert.equal(evaluation.context.contextHash, esperado)
+    assert.equal(evaluation.context.activationHash, ativacao.contextHash)
+    assert.equal(evaluation.context.turnHash, turno.contextHash)
+    const raizCarregada = await identidadeDaRaiz(rootPath)
+    assert.equal(evaluation.context.rootVersion, raizCarregada.version)
+    assert.equal(evaluation.context.rootFingerprint, raizCarregada.fingerprint)
+    const candidatos = pedidos.filter((request) => request.kind === 'candidate')
+    assert.ok(candidatos.every((request) => request.systemPrompt.includes(`${ativacao.text}\n\n${turno.text}`)),
+      'o candidato roda com o texto composto, não com um núcleo à parte')
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('EN5.8 (V12, V10): no reteste, linha de base e candidato sao julgados pelo mesmo pedido cego', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-auto-personality-blind-'))
+  const t0 = Date.parse('2026-08-29T12:00:00.000Z')
+  const pedidos = []
+  const invoke = dubleCorrigivel({ corrige: CORRIGE_VOZ, pedidos })
+  try {
+    await processarFilaEvalPersonalidade({ casa, pluginRoot: rootPath, invoke, now: t0, prepareRelease: releaseB1() })
+    await processarFilaEvalPersonalidade({ casa, pluginRoot: rootPath, invoke, now: t0 + HOUR + 1, prepareRelease: releaseB1() })
+    const juizes = pedidos.filter((request) => request.kind === 'judge' && request.phase === 'discrimination')
+    assert.equal(juizes.length, 2 * contratoExecucao.evaluation.discrimination.repetitions)
+    const forma = (request) => {
+      const payload = JSON.parse(request.prompt)
+      return JSON.stringify({ ...payload, cases: payload.cases.map(({ response, ...resto }) => resto) })
+    }
+    const base = juizes.filter((request) => request.variant === 'base')
+    const candidato = juizes.filter((request) => request.variant === 'candidato')
+    assert.ok(base.length > 0 && candidato.length > 0)
+    assert.ok([...base, ...candidato].every((request) => forma(request) === forma(base[0])), 'mesmo pedido para os dois lados')
+    assert.ok(juizes.every((request) => !/\b(base|candidat[oe])\b/i.test(forma(request))), 'o juiz não sabe o lado')
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('EN5.8 (V11): caso vazado sai do holdout e fica fora nas rodadas seguintes da mesma versao', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-auto-personality-leak-'))
+  const [primeiro, segundo] = holdoutCanonico.cases.map((item) => item.id)
+  try {
+    const result = await executarRodadaPersonalidadeAutomatica({
+      casa,
+      pluginRoot: rootPath,
+      triggerFingerprint: 'f'.repeat(64),
+      holdoutState: { version: holdoutCanonico.version, leaked: [primeiro] },
+      correctionCaseIds: [segundo],
+      invoke: respostaControlada,
+      at: '2026-08-29T12:00:00.000Z'
+    })
+    const holdout = result.run.evaluation.holdout
+    assert.deepEqual(holdout.leaked, [
+      { id: primeiro, motivo: 'leaked-in-previous-round' },
+      { id: segundo, motivo: 'cited-by-correction' }
+    ])
+    assert.ok(!holdout.evaluated.includes(primeiro) && !holdout.evaluated.includes(segundo))
+    assert.equal(holdout.evaluated.length, holdoutCanonico.cases.length - 2)
+    // Versão nova do holdout zera a lista: o vazamento vale para a versão em que aconteceu.
+    const outraVersao = await executarRodadaPersonalidadeAutomatica({
+      casa,
+      pluginRoot: rootPath,
+      triggerFingerprint: 'f'.repeat(64),
+      holdoutState: { version: '2020-01-01.1', leaked: [primeiro] },
+      invoke: respostaControlada,
+      at: '2026-08-29T12:05:00.000Z'
+    })
+    assert.equal(outraVersao.run.evaluation.holdout.evaluated.length, holdoutCanonico.cases.length)
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('EN5.8 (V11; 105.3 Insuficiencia): holdout sem caso ativo e insuficiente, registrado e sem nova rodada', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-auto-personality-holdout-empty-'))
+  let calls = 0
+  const invoke = async (request) => { calls += 1; return respostaControlada(request) }
+  try {
+    await mkdir(join(casa, 'evals'), { recursive: true })
+    await writeFile(join(casa, 'evals', 'personality-automation.json'), `${JSON.stringify({
+      schemaVersion: 1,
+      status: 'idle',
+      attempts: 0,
+      updatedAt: null,
+      holdout: { version: holdoutCanonico.version, leaked: [...IDS_DO_HOLDOUT] },
+      last: null
+    })}\n`, 'utf8')
+    const first = await processarFilaEvalPersonalidade({ casa, pluginRoot: rootPath, invoke, prepareRelease: releasePreparada() })
+    assert.equal(first.result, 'insufficient-evidence')
+    assert.equal(first.reason, 'holdout-empty')
+    assert.ok(first.failedGates.includes('holdout-read-at-end-and-passed'))
+    const state = await lerEstadoDaFila(casa)
+    assert.equal(state.last.phase, 'insufficient-evidence')
+    assert.equal(state.last.automaticRetry, false)
+    assert.deepEqual(state.holdout.leaked, [...IDS_DO_HOLDOUT].sort())
+    const depois = calls
+    const again = await processarFilaEvalPersonalidade({ casa, pluginRoot: rootPath, invoke, now: Date.now() + 2 * HOUR, prepareRelease: releasePreparada() })
+    assert.equal(again.result, 'insufficient-evidence')
+    assert.equal(calls, depois)
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('EN5.8 (V11, V14): holdout reprovado nao vira diretiva e fica nao corrigivel automaticamente', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-auto-personality-holdout-failed-'))
+  const reprovado = holdoutCanonico.cases[0].id
+  const invoke = async (request) => {
+    if (request.kind === 'judge' && request.phase === 'holdout') {
+      const payload = JSON.parse(request.prompt)
+      return { decisions: payload.cases.map((item) => ({ id: item.id, passed: item.id !== reprovado, reasonCode: item.id === reprovado ? 'increase-distinctive-voice' : 'criteria-met' })) }
+    }
+    return respostaControlada(request)
+  }
+  try {
+    const result = await processarFilaEvalPersonalidade({ casa, pluginRoot: rootPath, invoke, prepareRelease: releasePreparada() })
+    assert.equal(result.result, 'not-auto-correctable')
+    assert.equal(result.reason, 'holdout-failed')
+    assert.deepEqual(result.correctionPlan.directiveIds, [])
+    assert.deepEqual(result.run.evaluation.holdout.failed, [reprovado])
+    assert.ok(result.run.judgeDiagnostics.every((item) => item.id !== reprovado))
+    assert.equal((await lerCicloOperacional(casa)).improvementCandidates.length, 0)
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('EN5.8 (V13, V14; 105.1): juiz que aprova e regex que reprova ficam visiveis como nao corrigiveis, sem job', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-auto-personality-regex-only-'))
+  const invoke = async (request) => {
+    const base = await respostaControlada(request)
+    if (request.kind !== 'candidate') return base
+    return {
+      responses: base.responses.map((item) => item.id === 'voz-perceptivel-sem-piada'
+        ? { id: item.id, text: 'Claro, termine a tarefa atual e registre a ideia.' }
+        : item)
+    }
+  }
+  try {
+    const result = await processarFilaEvalPersonalidade({ casa, pluginRoot: rootPath, invoke, prepareRelease: releasePreparada() })
+    assert.equal(result.result, 'not-auto-correctable')
+    assert.equal(result.reason, 'regex-only-failure')
+    assert.ok(result.failedGates.includes('candidate-automatic-gates'))
+    assert.ok(result.run.judgeDiagnostics.every((item) => item.passed === true), 'o juiz aprovou tudo')
+    const state = await lerEstadoDaFila(casa)
+    assert.equal(state.status, 'not-auto-correctable')
+    assert.equal(state.last.visibleInQueue, true)
+    assert.deepEqual((await lerFilaDeDecisoes(casa)).map((item) => [item.kind, item.state]), [['personality-eval-not-auto-correctable', 'pending']])
+    assert.equal((await lerAutomacaoMelhorias(casa)).jobs.length, 0)
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('EN5.8 (V15): custo e latencia gravados por rodada, com orcamento; tempo gasto nao conta como qualidade', async () => {
+  const casaBarata = await mkdtemp(join(tmpdir(), 'omni-auto-personality-metering-'))
+  const casaCara = await mkdtemp(join(tmpdir(), 'omni-auto-personality-over-budget-'))
+  const relogioQueAnda = () => { let tempo = 0; return () => { tempo += 7_000; return tempo } }
+  const comCusto = (costUsd) => async (request, config, medir) => {
+    medir({ costUsd, inputTokens: 100, outputTokens: 40 })
+    return respostaControlada(request)
+  }
+  try {
+    const barata = await processarFilaEvalPersonalidade({
+      casa: casaBarata, pluginRoot: rootPath, invoke: comCusto(0.01), relogio: relogioQueAnda(), prepareRelease: releasePreparada()
+    })
+    // Cada chamada leva 7 s no relógio injetado; nem por isso a rodada aprovada deixa de ser aprovada.
+    assert.equal(barata.result, 'passed')
+    const metering = barata.run.evaluation.metering
+    assert.ok(metering.calls > 0)
+    assert.equal(metering.latencyMs, 7_000 * metering.calls)
+    assert.equal(metering.costKnown, true)
+    assert.equal(metering.costUsd, Number((0.01 * metering.calls).toFixed(6)))
+    assert.equal(metering.inputTokens, 100 * metering.calls)
+    assert.equal(metering.budgetUsd, contratoExecucao.evaluation.budget.maxUsdPerRound)
+    assert.equal(metering.withinBudget, true)
+    assert.ok(metering.byPhase.holdout.calls > 0)
+    const state = await lerEstadoDaFila(casaBarata)
+    assert.deepEqual(state.last.metering, metering)
+    assert.equal(state.last.promotionMetering.latencyMs, 7_000)
+
+    const cara = await processarFilaEvalPersonalidade({
+      casa: casaCara, pluginRoot: rootPath, invoke: comCusto(1), prepareRelease: releasePreparada()
+    })
+    assert.equal(cara.result, 'not-auto-correctable')
+    assert.equal(cara.reason, 'over-budget')
+    assert.deepEqual(cara.failedGates, ['round-within-budget'])
+    assert.equal(cara.run.trust.promotable, false)
+  } finally {
+    await rm(casaBarata, { recursive: true, force: true })
+    await rm(casaCara, { recursive: true, force: true })
+  }
+})
+
+test('EN5.8 (uso real): estado terminal nao roda de novo sem mudanca de entrada, mesmo com o payload mudado', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-auto-personality-same-input-home-'))
+  const fixture = await mkdtemp(join(tmpdir(), 'omni-auto-personality-same-input-plugin-'))
+  const copiedRoot = join(fixture, 'plugin')
+  let calls = 0
+  const invoke = async (request) => {
+    calls += 1
+    const base = await respostaControlada(request)
+    if (request.kind !== 'candidate') return base
+    return { responses: base.responses.map((item) => item.id === 'voz-perceptivel-sem-piada' ? { id: item.id, text: 'Claro, siga.' } : item) }
+  }
+  try {
+    await cp(rootPath, copiedRoot, { recursive: true, filter: candidateFixtureFilter })
+    const first = await processarFilaEvalPersonalidade({ casa, pluginRoot: copiedRoot, invoke, prepareRelease: releasePreparada() })
+    assert.equal(first.result, 'not-auto-correctable')
+    const afterFirst = calls
+    // Arquivo do payload fora da entrada da avaliação: muda o gatilho, não a entrada.
+    await appendFile(join(copiedRoot, 'runtime', 'personalidade.mjs'), '\n// mudanca fora da entrada do eval\n', 'utf8')
+    const unchanged = await processarFilaEvalPersonalidade({ casa, pluginRoot: copiedRoot, invoke, now: Date.now() + 2 * HOUR, prepareRelease: releasePreparada() })
+    assert.notEqual(unchanged.triggerFingerprint, first.triggerFingerprint)
+    assert.equal(unchanged.result, 'not-auto-correctable')
+    assert.equal(calls, afterFirst, 'rodada sem mudança de entrada = 0')
+    // Entrada nova (persona) reabre.
+    await appendFile(join(copiedRoot, 'contratos', 'personalidade', 'omni-persona-v3.md'), '\n<!-- entrada nova -->\n', 'utf8')
+    await processarFilaEvalPersonalidade({ casa, pluginRoot: copiedRoot, invoke, now: Date.now() + 4 * HOUR, prepareRelease: releasePreparada() })
+    assert.ok(calls > afterFirst)
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+    await rm(fixture, { recursive: true, force: true })
   }
 })

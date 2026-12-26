@@ -111,6 +111,10 @@ async function resolverArtefato(root, portablePath) {
   return target
 }
 
+// EN5.4 r5c: no Windows um lock recem-liberado ainda segurado por outro handle (antivirus, exclusao
+// pendente) devolve EPERM ou EACCES ao abrir com wx. E contencao, como EEXIST (falhas.mjs, r4).
+const CONTENCAO_DA_TRAVA = new Set(['EEXIST', 'EPERM', 'EACCES'])
+
 async function adquirirTravaRepositorio(root) {
   const path = join(root, '.git', 'omni-evolution.lock')
   for (let attempt = 0; attempt < 80; attempt += 1) {
@@ -121,7 +125,7 @@ async function adquirirTravaRepositorio(root) {
         await unlink(path).catch(() => undefined)
       }
     } catch (error) {
-      if (error?.code !== 'EEXIST') throw error
+      if (!CONTENCAO_DA_TRAVA.has(error?.code)) throw error
       const info = await stat(path).catch(() => null)
       if (info && Date.now() - info.mtimeMs > 120_000) await unlink(path).catch(() => undefined)
       await new Promise((resolveWait) => setTimeout(resolveWait, 25))

@@ -23,8 +23,46 @@
     "staleLeaseMinutes": 30
   },
   "correction": {
-    "maximumAutomaticAttempts": 3,
-    "strategy": "canonical-directives-only"
+    "maximumAutomaticAttempts": 1,
+    "strategy": "canonical-directives-only",
+    "retestPolicy": "one-retest-per-plan-never-resampled"
+  },
+  "evaluation": {
+    "design": "105.3",
+    "holdout": "contratos/eval/holdout-personalidade.json",
+    "holdoutSource": "policy-root",
+    "discrimination": {
+      "interval": "wilson",
+      "z": 1.645,
+      "repetitions": 3
+    },
+    "judge": {
+      "rubric": "human-criteria-and-forbidden-only",
+      "seesExpectedExample": false,
+      "seesHoldoutSolution": false,
+      "sameRubricForBaseAndCandidate": true
+    },
+    "regex": {
+      "accentNormalized": true
+    },
+    "context": "real-turn-compositor",
+    "budget": {
+      "maxUsdPerRound": 6,
+      "latencyCountsAsQuality": false
+    },
+    "continuousImprovement": {
+      "paired": true,
+      "minimumRepetitions": 3,
+      "thresholdFixedBefore": true,
+      "changedProtocolVoidsRound": true
+    },
+    "terminalWithoutNewInput": [
+      "completed",
+      "prepared-awaiting-owner",
+      "not-auto-correctable",
+      "insufficient-evidence",
+      "correction-exhausted"
+    ]
   },
   "privacy": {
     "persistRawPrompts": false,

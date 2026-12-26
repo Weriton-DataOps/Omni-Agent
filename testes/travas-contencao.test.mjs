@@ -4,7 +4,7 @@
 // (node-local-file-lock) ja tratava assim; a trava de failures.lock so reconhecia EEXIST.
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,6 +12,8 @@ import test from 'node:test'
 
 import { sincronizarAutomacaoFalhas } from '../runtime/automacao-falhas.mjs'
 import { sincronizarAutomacaoMelhorias } from '../runtime/automacao-melhorias.mjs'
+import { proporMelhoriaOperacional } from '../runtime/ciclo-operacional.mjs'
+import { materializarMelhoriaOperacional } from '../runtime/evolucao.mjs'
 import { lerFalhas, registrarFalha } from '../runtime/falhas.mjs'
 
 const failure = {
@@ -139,3 +141,56 @@ for (const trava of TRAVAS_DO_ARBITRO) {
     }
   })
 }
+
+// EN5.4 r5c · a trava do repositorio canonico da evolucao (.git/omni-evolution.lock) tem o mesmo defeito:
+// so reconhecia EEXIST. No runner Windows do CI, dez materializacoes concorrentes cairam com EPERM ao abrir o
+// lock (evolucao.test.mjs, materializacoes concorrentes). EPERM e EACCES sao contencao: espera a vez.
+async function repositorioComMelhoriaPronta(base) {
+  const casa = join(base, 'home')
+  const repo = join(base, 'repo')
+  await mkdir(join(repo, '.git'), { recursive: true })
+  await mkdir(join(repo, 'contratos', 'operacao'), { recursive: true })
+  await writeFile(join(repo, 'package.json'), JSON.stringify({ name: 'omni-agent' }), 'utf8')
+  await writeFile(join(repo, 'contratos', 'operacao', 'regras-aprendidas.json'), JSON.stringify({
+    schemaVersion: 1, contract: 'omni-learned-rules-v1', rules: []
+  }), 'utf8')
+  const input = { category: 'owner-correction', destination: 'operational-rule', statement: 'Regra confirmada da contencao.' }
+  await proporMelhoriaOperacional(casa, input)
+  const id = (await proporMelhoriaOperacional(casa, input)).candidate.id
+  return { casa, repo, id }
+}
+
+for (const codigo of ['EPERM', 'EACCES']) {
+  test(`r5c trava do repositorio da evolucao: ${codigo} ao abrir o lock e contencao, a materializacao espera e grava`, async () => {
+    const base = await mkdtemp(join(tmpdir(), 'omni-trava-contencao-evolucao-'))
+    try {
+      const { casa, repo, id } = await repositorioComMelhoriaPronta(base)
+      let resultado = null
+      const recusadas = await comAberturasRecusadasEm('omni-evolution.lock', codigo, 3, async () => {
+        await assert.doesNotReject(async () => {
+          resultado = await materializarMelhoriaOperacional(casa, id, repo)
+        }, 'contencao na trava nao derruba a materializacao')
+      })
+      assert.equal(recusadas, 3, 'a troca do open alcancou a trava')
+      assert.equal(resultado?.result, 'materialized-pending-release')
+      const regras = JSON.parse(await readFile(join(repo, 'contratos', 'operacao', 'regras-aprendidas.json'), 'utf8')).rules
+      assert.equal(regras.length, 1)
+    } finally {
+      await rm(base, { recursive: true, force: true })
+    }
+  })
+}
+
+test('r5c trava do repositorio da evolucao: erro que nao e contencao sobe na hora e nada e gravado', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'omni-trava-contencao-evolucao-'))
+  try {
+    const { casa, repo, id } = await repositorioComMelhoriaPronta(base)
+    await comAberturasRecusadasEm('omni-evolution.lock', 'ENOSPC', 1, async () => {
+      await assert.rejects(materializarMelhoriaOperacional(casa, id, repo), { code: 'ENOSPC' })
+    })
+    const regras = JSON.parse(await readFile(join(repo, 'contratos', 'operacao', 'regras-aprendidas.json'), 'utf8')).rules
+    assert.equal(regras.length, 0)
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})

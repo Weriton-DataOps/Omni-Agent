@@ -298,7 +298,9 @@ async function respostaControlada(request) {
     return { decisions: payload.cases.map((item) => ({ id: item.id, passed: true, reasonCode: 'criteria-met' })) }
   }
   const suite = JSON.parse(await readFile(join(RAIZ, 'contratos', 'eval', 'personalidade.json'), 'utf8'))
-  const esperado = new Map(suite.cases.map((item) => [item.id, item.esperado]))
+  // EN5.8: o holdout, lido no fim da rodada aprovada, responde pelo mesmo dublê.
+  const holdout = JSON.parse(await readFile(join(RAIZ, 'contratos', 'eval', 'holdout-personalidade.json'), 'utf8'))
+  const esperado = new Map([...suite.cases, ...holdout.cases].map((item) => [item.id, item.esperado]))
   return {
     responses: payload.cases.map((item) => ({
       id: item.id,
