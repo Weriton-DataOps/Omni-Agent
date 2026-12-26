@@ -11,9 +11,9 @@ import {
   resolverVerificacaoTrabalhoDelegadoAuditoria
 } from './auditoria-autocorrecao.mjs'
 import { decisaoDoDonoDaCandidata } from './registro-entidades.mjs'
-import { adotarMissaoPedida, comandoDeRetomada, recuperarPendente, trocarProjetoDaSessao } from './missao-projeto.mjs'
+import { adotarMissaoPedida, comandoDeRetomada, conferirPosse, recuperarPendente, trocarProjetoDaSessao } from './missao-projeto.mjs'
 import { comBancoDaCasa, registrarDegradacao } from './casa/banco.mjs'
-import { adquirirLeaseDaMissao, gravarMissoes, lerMissao } from './casa/loja-operacao.mjs'
+import { adquirirLeaseDaMissao, gravarMissoes, lerMissao, registrarConflitoDaMissao, vincularSessaoAMissao } from './casa/loja-operacao.mjs'
 
 export const OPERATIONAL_CYCLE_SCHEMA_VERSION = 1
 const CONTRACT_PATH = new URL('../contratos/operacao/ciclo.json', import.meta.url)
@@ -1045,6 +1045,24 @@ function missoesDoBanco(casa) {
         registrarDegradacao(casa, 'missoes.guardar-estacionada', erro)
         return false
       }
+    },
+    // EN5.5b (K8, perda do lease): campos locais divergentes viram conflito explícito na linha alheia.
+    conflito: (pedido) => {
+      try {
+        return comBancoDaCasa(casa, 'omni', (db) => registrarConflitoDaMissao(db, pedido))
+      } catch (erro) {
+        registrarDegradacao(casa, 'missoes.registrar-conflito', erro)
+        return { ok: false }
+      }
+    },
+    // EN5.5b (K4): vínculo da sessão à missão, sem lease.
+    vincular: (pedido) => {
+      try {
+        return comBancoDaCasa(casa, 'omni', (db) => vincularSessaoAMissao(db, pedido))
+      } catch (erro) {
+        registrarDegradacao(casa, 'missoes.vincular-sessao', erro)
+        return { ok: false }
+      }
     }
   }
 }
@@ -1089,8 +1107,9 @@ export async function observarEvento(casa, input, { at } = {}) {
     // parkedProjects com a missão (ID e geração) e sem lease; voltar a Alfa retoma o mesmo ID com a geração
     // seguinte; projeto novo ganha missão própria (runtime/missao-projeto.mjs).
     // EN5.5 (B): projeto que saiu do estacionamento inteiro volta pelo banco (missoesDoBanco).
+    // EN5.5b: a volta a projeto adquire o lease no omni.db antes de a sessão assumir geração e lease.
     const banco = missoesDoBanco(casa)
-    if (existing) trocarProjetoDaSessao(existing, projectId, recordedAt, banco)
+    const troca = existing ? trocarProjetoDaSessao(existing, projectId, recordedAt, banco) : null
     const session = existing ?? {
       id: `session-${randomUUID()}`,
       sessionFingerprint,
@@ -1113,6 +1132,9 @@ export async function observarEvento(casa, input, { at } = {}) {
     // EN5.5 (rodada 3, b): volta a projeto leve com o banco fora deixou a recuperação pendente; cada evento
     // da sessão tenta de novo, antes do objetivo do pedido.
     if (existing && session.recoveryPending) recuperarPendente(session, recordedAt, banco)
+    // EN5.5b (item 7): no pedido do dono, a sessão que segue no mesmo projeto confere a posse da missão viva
+    // no omni.db; se outra sessão a adotou, ela para de gravar e executar sobre ela e abre missão própria.
+    if (eventType === 'user-prompt' && existing && (troca?.acao === 'mantida' || troca?.acao === 'ganhou-projeto')) conferirPosse(session, recordedAt, banco)
     // EN5.5 (C): o dono pediu, pelo comando de retomada, uma missão ativa do projeto do turno; a sessão sem
     // missão própria a adota se o banco lhe der o lease. Antes do objetivo do pedido, que manda.
     if (eventType === 'user-prompt') {
@@ -1120,12 +1142,21 @@ export async function observarEvento(casa, input, { at } = {}) {
       const pedida = typeof input?.missionResumeRequest === 'string' ? comandoDeRetomada(`retomar ${input.missionResumeRequest}`) : null
       if (pedida) adotarMissaoPedida(session, pedida, projectId, recordedAt, banco)
     }
+    // EN5.5b: a aquisição no banco pode ter gravado um instante posterior ao do evento (relógio do banco à
+    // frente); a sessão não grava com instante anterior ao da própria posse, senão a varredura seria
+    // descartada como velha.
+    if (typeof session.lease?.acquiredAt === 'string' && session.lease.acquiredAt > session.updatedAt) {
+      session.updatedAt = session.lease.acquiredAt
+      session.lastMovementAt = session.lease.acquiredAt
+    }
     if (eventType === 'user-prompt' && summary) {
       session.currentStep = summary
       // Objetivo explicito ("meu objetivo e...") sempre manda. Sem ele, o
       // primeiro pedido real da sessao vira o objetivo e nao e sobrescrito
       // pelos pedidos seguintes; assim toda sessao com trabalho ganha alvo.
+      // EN5.5b (K22): objetivo declarado que troca o anterior vai com motivo; a loja guarda a versão anterior.
       const objective = textoSeguro(input?.objective, 240)
+      if (objective && session.objective && session.objective !== objective) session.objectiveReason = 'objetivo-declarado-pelo-dono'
       if (objective) session.objective = objective
       // EN5.5 (rodada 3, b): com a recuperação pendente, o primeiro pedido não vira objetivo: o objetivo é o
       // da missão que vai voltar do banco.

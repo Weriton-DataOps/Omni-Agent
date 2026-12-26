@@ -61,7 +61,11 @@ export function normalizarMissao(m) {
 
 function preparadasDeMissao(db) {
   return {
-    atual: db.prepare('SELECT atualizado_em, versao, estado, corpo FROM missoes WHERE id = ?'),
+    atual: db.prepare('SELECT atualizado_em, versao, estado, corpo, objetivo FROM missoes WHERE id = ?'),
+    // EN5.5b (K8): a última gravação aceita deste escritor (a versão-base dele), pelos eventos da missão.
+    baseDoEscritor: db.prepare(`SELECT max(em) AS em FROM missao_eventos WHERE missao_id = ?
+      AND CASE WHEN json_valid(corpo) THEN json_extract(corpo, '$.sessionId') END = ?`),
+    soCorpo: db.prepare('UPDATE missoes SET corpo = ?, versao = versao + 1 WHERE id = ? AND versao = ?'),
     inserir: db.prepare(`INSERT INTO missoes (id, objetivo, estado, prioridade, corpo, fechada_em, origem_maquina, criado_em, atualizado_em, versao)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     atualizar: db.prepare(`UPDATE missoes SET objetivo = ?, estado = ?, prioridade = ?, corpo = ?, fechada_em = ?, atualizado_em = ?,
@@ -87,6 +91,10 @@ const geracaoDe = (corpo) => (Number.isSafeInteger(corpo?.generation) && corpo.g
 const textoOuNull = (valor) => (typeof valor === 'string' && valor ? valor : null)
 const donoDe = (corpo) => textoOuNull(corpo?.lease?.sessionId) ?? textoOuNull(corpo?.sessionId)
 
+// EN5.5b (escopo adicional da Trama sobre 8ccb99a): geração SUPERIOR também só do dono gravado na linha (o
+// lease ou, sem lease, quem gravou por último). Antes, qualquer escritor com geração maior passava, e a volta
+// a um projeto subia a geração só no ciclo local: o escritor antigo gravava por cima da missão adotada. A
+// posse nova nasce só pela aquisição na fonte canônica (adquirirLeaseDaMissao), nunca por uma gravação.
 function recusaPorGeracao(atual, n) {
   const gravado = corpoDe(atual.corpo)
   const novo = corpoDe(n.corpo)
@@ -95,31 +103,164 @@ function recusaPorGeracao(atual, n) {
   if (gravada === null) return false
   if (nova === null || nova < gravada) return true
   const dono = donoDe(gravado)
-  return nova === gravada && dono !== null && textoOuNull(novo.sessionId) !== dono
+  return dono !== null && textoOuNull(novo.sessionId) !== dono
+}
+
+// EN5.5b (K4, K8, K22): chaves que a loja mantém no corpo e que o escritor do ciclo não conhece. A gravação
+// inteira do ciclo não as apaga (atualização por campo): sessões vinculadas, conflitos registrados e as
+// versões anteriores do objetivo.
+export const LIMITE_HISTORICO_DA_MISSAO = 20
+const CAMPOS_DE_CONFLITO = ['objective', 'currentStep', 'nextAction', 'dueAt', 'scheduledAt', 'openTasks']
+
+const listaDe = (valor) => (Array.isArray(valor) ? valor.filter(objeto) : [])
+const ultimos = (itens) => itens.slice(-LIMITE_HISTORICO_DA_MISSAO)
+
+function vincular(lista, sessionId, em) {
+  const vinculadas = listaDe(lista)
+  if (!textoOuNull(sessionId) || vinculadas.some((item) => item.sessionId === sessionId)) return vinculadas
+  return ultimos([...vinculadas, { sessionId, linkedAt: em }])
+}
+
+// EN5.5b (K22): o objetivo trocado numa gravação aceita vira versão nova; o anterior fica no histórico com o
+// motivo que o escritor declarou (objectiveReason) e quem trocou. Nada é sobrescrito calado.
+function corpoMesclado(atual, n) {
+  const gravado = corpoDe(atual.corpo)
+  const novo = corpoDe(n.corpo)
+  const corpo = { ...novo }
+  corpo.linkedSessions = vincular(gravado.linkedSessions, novo.sessionId, n.atualizadoEm)
+  for (const item of listaDe(novo.linkedSessions)) corpo.linkedSessions = vincular(corpo.linkedSessions, item.sessionId, item.linkedAt ?? n.atualizadoEm)
+  if (listaDe(gravado.conflicts).length > 0) corpo.conflicts = listaDe(gravado.conflicts)
+  else delete corpo.conflicts
+  const versoes = listaDe(gravado.objectiveVersions)
+  const versaoAtual = Number.isSafeInteger(gravado.objectiveVersion) && gravado.objectiveVersion >= 1 ? gravado.objectiveVersion : 1
+  if (typeof atual.objetivo === 'string' && atual.objetivo !== n.objetivo) {
+    corpo.objectiveVersions = ultimos([...versoes, {
+      version: versaoAtual,
+      objective: atual.objetivo,
+      replacedAt: n.atualizadoEm,
+      reason: textoOuNull(novo.objectiveReason) ?? 'sem-motivo-declarado',
+      by: textoOuNull(novo.sessionId)
+    }])
+    corpo.objectiveVersion = versaoAtual + 1
+  } else if (versoes.length > 0) {
+    corpo.objectiveVersions = versoes
+    corpo.objectiveVersion = versaoAtual
+  } else {
+    // Objetivo nunca trocado: versão 1 implícita, sem chave no corpo.
+    delete corpo.objectiveVersions
+    delete corpo.objectiveVersion
+  }
+  return JSON.stringify(corpo)
+}
+
+function camposDoCorpo(objetivo, corpo) {
+  return {
+    objective: objetivo,
+    currentStep: corpo.currentStep ?? null,
+    nextAction: corpo.nextAction ?? null,
+    dueAt: corpo.dueAt ?? null,
+    scheduledAt: corpo.scheduledAt ?? null,
+    openTasks: Array.isArray(corpo.openTasks) ? corpo.openTasks : []
+  }
+}
+
+const mesmoValor = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+
+/**
+ * EN5.5b (K8): a escrita recusada por posse (geração ou dono) que traz mudança que a loja nunca aceitou vira
+ * CONFLITO EXPLÍCITO no corpo da linha, com os campos divergentes, o escritor, a geração dele e a gravada.
+ * Não muda o estado, os campos vivos, o lease nem o atualizado_em (o relógio do trabalho); só a versão sobe.
+ * "Mudança nunca aceita": a escrita é mais nova que a última gravação aceita do mesmo escritor (a versão-base
+ * dele, pelos eventos). A cópia estacionada antiga, igual ao que já foi aceito, não é conflito. Escritor sem
+ * sessionId não é atribuível e segue só recusado. Idempotente pelo id (missão, escritor, geração e campos).
+ */
+function registrarConflito(p, atual, n) {
+  const novo = corpoDe(n.corpo)
+  const sessionId = textoOuNull(novo.sessionId)
+  if (!sessionId) return false
+  const base = p.baseDoEscritor.get(n.id, sessionId)?.em ?? null
+  if (base !== null && n.atualizadoEm <= base) return false
+  return anexarConflito(p, n.id, atual, { sessionId, generation: geracaoDe(novo), campos: camposDoCorpo(n.objetivo, novo), em: n.atualizadoEm })
+}
+
+function anexarConflito(p, missionId, atual, { sessionId, generation, campos, em }) {
+  const gravado = corpoDe(atual.corpo)
+  const vigentes = camposDoCorpo(atual.objetivo, gravado)
+  const divergentes = Object.fromEntries(CAMPOS_DE_CONFLITO
+    .filter((campo) => campos[campo] !== undefined && !mesmoValor(campos[campo], vigentes[campo]) && !(campo === 'openTasks' && campos[campo].length === 0))
+    .map((campo) => [campo, campos[campo]]))
+  if (Object.keys(divergentes).length === 0) return false
+  // Identidade pelo conteúdo: a varredura e a conferência de posse que veem a mesma perda geram um só conflito.
+  const id = md5(`${missionId}|${sessionId}|${generation ?? ''}|${JSON.stringify(divergentes)}`).slice(0, 24)
+  const conflitos = listaDe(gravado.conflicts)
+  if (conflitos.some((item) => item.id === id)) return false
+  const conflito = { id, sessionId, generation: generation ?? null, storedGeneration: geracaoDe(gravado), storedLease: textoOuNull(gravado.lease?.sessionId), at: em, fields: divergentes }
+  const corpo = JSON.stringify({ ...gravado, conflicts: ultimos([...conflitos, conflito]) })
+  return Number(p.soCorpo.run(corpo, missionId, atual.versao).changes) === 1
 }
 
 function gravarUmaMissao(p, n, maquina, { versaoInicial = 1, comEvento = true } = {}) {
   const atual = p.atual.get(n.id)
-  if (atual && atual.atualizado_em >= n.atualizadoEm) return 'duplicada'
   if (atual && regrideTerminal(atual.estado, n.estado)) return 'duplicada'
-  if (atual && recusaPorGeracao(atual, n)) return 'duplicada'
-  if (atual) p.atualizar.run(n.objetivo, n.estado, n.prioridade, n.corpo, n.fechadaEm, n.atualizadoEm, n.id)
-  else p.inserir.run(n.id, n.objetivo, n.estado, n.prioridade, n.corpo, n.fechadaEm, maquina, n.criadoEm, n.atualizadoEm, versaoInicial)
-  if (comEvento) p.evento.run(`mission-event-${md5(n.id + n.atualizadoEm)}`, n.id, tipoDoEvento(n.estado), n.corpo, n.atualizadoEm, maquina)
+  // EN5.5b (K8): a posse vem antes do relógio. A escrita de quem perdeu a missão, feita antes da adoção e
+  // enviada depois, tem instante anterior ao da linha; pela regra do relógio ela sumia calada.
+  if (atual && recusaPorGeracao(atual, n)) return registrarConflito(p, atual, n) ? 'conflito' : 'duplicada'
+  if (atual && atual.atualizado_em >= n.atualizadoEm) return 'duplicada'
+  // A importação do PG (comEvento=false) preserva o corpo do dump como sempre.
+  const corpo = comEvento ? corpoMesclado(atual ?? { corpo: '{}', objetivo: null }, n) : n.corpo
+  if (atual) p.atualizar.run(n.objetivo, n.estado, n.prioridade, corpo, n.fechadaEm, n.atualizadoEm, n.id)
+  else p.inserir.run(n.id, n.objetivo, n.estado, n.prioridade, corpo, n.fechadaEm, maquina, n.criadoEm, n.atualizadoEm, versaoInicial)
+  if (comEvento) p.evento.run(`mission-event-${md5(n.id + n.atualizadoEm)}`, n.id, tipoDoEvento(n.estado), corpo, n.atualizadoEm, maquina)
   return 'aplicada'
 }
 
+// EN5.5b (K8): `conflitos` conta as escritas recusadas por posse que viraram conflito explícito na linha
+// (também contadas em duplicadas, porque não foram aplicadas).
 export function gravarMissoes(db, missoes, { maquina = maquinaAtual() } = {}) {
-  const contagem = { aplicadas: 0, duplicadas: 0, invalidas: 0 }
+  const contagem = { aplicadas: 0, duplicadas: 0, invalidas: 0, conflitos: 0 }
   transacao(db, () => {
     const p = preparadasDeMissao(db)
     for (const m of missoes) {
       const n = normalizarMissao(m)
       if (!n) { contagem.invalidas += 1; continue }
-      contagem[gravarUmaMissao(p, n, maquina) === 'aplicada' ? 'aplicadas' : 'duplicadas'] += 1
+      const resultado = gravarUmaMissao(p, n, maquina)
+      contagem[resultado === 'aplicada' ? 'aplicadas' : 'duplicadas'] += 1
+      if (resultado === 'conflito') contagem.conflitos += 1
     }
   })
   return contagem
+}
+
+/**
+ * EN5.5b (K8, perda do lease): a sessão que perdeu a missão para outra (ou cuja retomada foi recusada) entrega
+ * aqui os campos locais que divergem da linha; viram conflito explícito, sem tocar nos campos vivos, no lease
+ * nem no relógio. Devolve { ok, registrado }.
+ */
+export function registrarConflitoDaMissao(db, { missionId, sessionId, generation = null, campos = {}, at = agoraIso() }) {
+  return transacao(db, () => {
+    const p = preparadasDeMissao(db)
+    const atual = p.atual.get(missionId)
+    if (!atual || !textoOuNull(sessionId)) return { ok: false, registrado: false }
+    return { ok: true, registrado: anexarConflito(p, missionId, atual, { sessionId, generation, campos, em: iso(at) ?? agoraIso() }) }
+  })
+}
+
+/**
+ * EN5.5b (K4): vincula a sessão à missão (mesmo projeto, ativa), SEM lease e sem escrita nos campos: o vínculo
+ * registra que a sessão trabalha com a missão por referência explícita; só o dono do lease grava. Não muda o
+ * atualizado_em (o relógio do trabalho), senão a próxima gravação do dono seria descartada como velha.
+ */
+export function vincularSessaoAMissao(db, { missionId, projectId, sessionId, at = agoraIso() }) {
+  return transacao(db, () => {
+    const linha = db.prepare('SELECT estado, corpo, versao FROM missoes WHERE id = ? AND apagado_em IS NULL').get(missionId)
+    if (!linha || !ESTADOS_ATIVOS.includes(linha.estado)) return { ok: false, motivo: 'inexistente-ou-terminal' }
+    const corpo = corpoDe(linha.corpo)
+    if (corpo.projectId !== projectId) return { ok: false, motivo: 'outro-projeto' }
+    const vinculadas = vincular(corpo.linkedSessions, sessionId, iso(at) ?? agoraIso())
+    if (vinculadas.length === listaDe(corpo.linkedSessions).length) return { ok: true, vinculadas }
+    const troca = db.prepare('UPDATE missoes SET corpo = ?, versao = versao + 1 WHERE id = ? AND versao = ?').run(JSON.stringify({ ...corpo, linkedSessions: vinculadas }), missionId, linha.versao)
+    return Number(troca.changes) === 1 ? { ok: true, vinculadas } : { ok: false, motivo: 'mudou-desde-a-leitura' }
+  })
 }
 
 function corpoDe(texto) {
@@ -206,6 +347,8 @@ export function leaseLivre(missao, sessionId, agora) {
 }
 
 /**
+ * EN5.5b: o mesmo caminho serve à adoção pelo comando E à volta da própria sessão a um projeto (retomada do
+ * estacionamento ou da recuperação pendente): nenhuma sessão assume geração e lease só no ciclo local.
  * EN5.5 (rodada 3, a): adquire o lease da missão na fonte canônica, numa transação (BEGIN IMMEDIATE), com
  * compare-and-set na versão, na geração e no dono do lease LIDOS antes (`lido`, da lerMissao). Só depois
  * de gravar aqui a sessão local muda. Recusa (sem escrever nada) quando a linha não existe ou é terminal,
@@ -225,7 +368,8 @@ export function adquirirLeaseDaMissao(db, { missionId, projectId, sessionId, lid
     }
     if (!leaseLivre(missao, sessionId, at)) return { ok: false, motivo: 'lease-vivo' }
     const quando = iso(at) > linha.atualizado_em ? iso(at) : new Date(Date.parse(linha.atualizado_em) + 1).toISOString()
-    const novoCorpo = JSON.stringify({ ...corpo, sessionId, generation: (geracao ?? 1) + 1, lease: { sessionId, acquiredAt: quando }, lastMovementAt: quando })
+    // EN5.5b (K4): quem adquire o lease fica também entre as sessões vinculadas.
+    const novoCorpo = JSON.stringify({ ...corpo, sessionId, generation: (geracao ?? 1) + 1, lease: { sessionId, acquiredAt: quando }, lastMovementAt: quando, linkedSessions: vincular(corpo.linkedSessions, sessionId, quando) })
     const troca = db.prepare('UPDATE missoes SET corpo = ?, atualizado_em = ?, versao = versao + 1 WHERE id = ? AND versao = ?').run(novoCorpo, quando, missionId, linha.versao)
     if (Number(troca.changes) !== 1) return { ok: false, motivo: 'mudou-desde-a-leitura' }
     db.prepare('INSERT OR IGNORE INTO missao_eventos (id, missao_id, tipo, corpo, em, origem_maquina) VALUES (?, ?, ?, ?, ?, ?)')

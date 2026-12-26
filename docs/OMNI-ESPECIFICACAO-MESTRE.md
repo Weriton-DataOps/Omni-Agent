@@ -173,7 +173,21 @@ que o dono pede pelo ID exato, e a anterior perde o lease (geração não regrid
 consulta; transferir é só o comando que abre o pedido (`retome mission-...`), com o lease adquirido
 no omni.db por compare-and-set e só se estiver livre (null ou missão dormente). Missão terminal no
 banco não volta pela cópia local, e banco fora na volta deixa a recuperação pendente, sem gravar por
-cima. O resto da EN5.5 (K2 a K4, K6 a K8, K10 a K25) segue aberto.
+cima. Identidade e escrita (EN5.5b): a volta a um projeto e a recuperação pendente também adquirem o
+lease no omni.db pelo mesmo compare-and-set antes de a sessão assumir geração e lease (banco fora: a
+sessão conserva os campos, mas fica pendente, sem subir a geração nem gravar); a loja aceita geração
+maior só do dono gravado na linha (ou da linha sem dono, legado), e a escrita recusada por posse com
+mudança nunca aceita vira conflito explícito no corpo da linha (campos divergentes, escritor e gerações),
+sem mexer nos campos vivos, no lease nem no relógio (K8). A sessão que perdeu o lease confere a posse
+no pedido do dono, registra a perda, entrega o que não tinha sincronizado como conflito e abre missão
+própria; a adoção recusada por lease vivo vira vínculo, sem escrita (K4). Sessões vinculadas,
+conflitos e versões do objetivo sobrevivem à gravação inteira do dono; objetivo trocado vira versão com
+motivo (K22). Pergunta, observação do host e conversa de outro agente não criam missão; o reenvio não
+duplica e pedidos parecidos de sessões diferentes seguem separados (K18, K21). O ID exato citado decide
+o foco do turno (K3), e o ID exato de outro projeto do registro, na fala do dono, entra no turno pelo
+hook como consulta, sem posse. Segue aberto o resto da EN5.5: K6, K7, K10 a K17, K20 e K23 a K25 (K19
+vale em toda entrega); o K22 não tem escrita de um campo só por API, só a gravação inteira do dono
+preservando o que a loja guarda.
 
 ## 6. Personalidade
 

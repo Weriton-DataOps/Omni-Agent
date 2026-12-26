@@ -30,7 +30,8 @@ export function missaoDaSessao(session) {
     priority: 70,
     // EN5.3 (C4): o projeto vai declarado no corpo; o escopo do turno usa o declarado antes do herdado.
     // EN5.5 (NM60): geração e lease vão no corpo; sessão encerrada solta o lease (K5: e não fecha a missão).
-    payload: { sessionId: session.id, projectId: session.projectId ?? null, currentStep: session.currentStep, openTasks: session.openTasks, nextAction: session.nextAction ?? null, dueAt: session.dueAt ?? null, scheduledAt: session.scheduledAt ?? null, lastMovementAt: session.lastMovementAt ?? session.updatedAt, generation: identidade.generation, lease: session.state === 'closed' ? null : identidade.lease },
+    // EN5.5b (K22): o motivo da última troca de objetivo vai junto; a loja guarda a versão anterior com ele.
+    payload: { sessionId: session.id, projectId: session.projectId ?? null, currentStep: session.currentStep, openTasks: session.openTasks, nextAction: session.nextAction ?? null, dueAt: session.dueAt ?? null, scheduledAt: session.scheduledAt ?? null, lastMovementAt: session.lastMovementAt ?? session.updatedAt, generation: identidade.generation, lease: session.state === 'closed' ? null : identidade.lease, ...(typeof session.objectiveReason === 'string' ? { objectiveReason: session.objectiveReason } : {}) },
     createdAt: identidade.startedAt,
     updatedAt: session.updatedAt,
     closedAt: null
@@ -89,5 +90,6 @@ export async function sincronizarMissoesDuraveis(casa, { agora = new Date().toIS
     candidatas: listarCandidatasAEncerramento(db, { idsVivos, maisAntiga: inicios[0] ?? null, agora })
   }))
   await gravarCandidatas(casa, candidatas, agora)
+  // EN5.5b (K8): gravadas.conflitos conta as escritas recusadas por posse que viraram conflito explícito.
   return { result: 'synced', missions: missoes.length, ...gravadas, candidatas: candidatas.length }
 }

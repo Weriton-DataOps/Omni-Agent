@@ -85,6 +85,8 @@ interface LiveSession {
   readonly currentStep: string | null
   // EN5.5 (foco): missão viva da própria sessão no projeto do turno, marcada por loadOperationalCycle.
   readonly focused: boolean
+  // EN5.5b (comparação explícita): item de outro projeto pedido pelo ID do registro; entra como consulta.
+  readonly requested: boolean
 }
 
 interface Shortcut {
@@ -254,10 +256,14 @@ function parseLiveSessions(value: unknown): readonly LiveSession[] {
       updatedAt: nonEmptyText(item.updatedAt, `sessions[${index}].updatedAt`),
       objective: typeof item.objective === 'string' ? item.objective : null,
       currentStep: typeof item.currentStep === 'string' ? item.currentStep : null,
-      focused: item.focused === true
+      focused: item.focused === true,
+      requested: item.requested === true
     }
   })
 }
+
+// EN5.5b: até duas missões de projeto pedido explicitamente entram por turno, como consulta.
+const REQUESTED_PROJECT_LIMIT = 2
 
 // EN5.5 (foco): o item em foco vem antes; o resto segue a ordem de hoje.
 function focusFirst(left: { readonly focused: boolean }, right: { readonly focused: boolean }): number {
@@ -544,6 +550,22 @@ export function createBuildTurnContext(sources: TurnContextSources) {
       ]
       continuity.fast = [...liveItems.slice(0, 1), ...continuity.fast]
       continuity.deep = [...liveItems, ...continuity.deep]
+    }
+    // EN5.5b (comparação explícita entre projetos): o dono citou o ID de outro projeto do registro; a missão
+    // viva dele entra como consulta, depois da missão em foco, sem tomar o foco nem conceder posse.
+    const requestedItems: ProjectedItem[] = scopedLiveSessions
+      .filter((item) => item.requested && item !== liveSession && item.objective)
+      .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))
+      .slice(0, REQUESTED_PROJECT_LIMIT)
+      .map((item) => ({ id: `requested:${item.id}:objective`, text: `Projeto pedido (consulta, sem posse): ${JSON.stringify(item.objective)}` }))
+    if (requestedItems.length > 0) {
+      const afterLive = (items: readonly ProjectedItem[]): ProjectedItem[] => {
+        const liveCount = items.findIndex((item) => !item.id.startsWith('live:'))
+        const cut = liveCount === -1 ? items.length : liveCount
+        return [...items.slice(0, cut), ...requestedItems, ...items.slice(cut)]
+      }
+      continuity.fast = afterLive(continuity.fast)
+      continuity.deep = afterLive(continuity.deep)
     }
     const routing = decideRoute(intent, continuity.checkpointId)
     const deepCapabilities = selectCapabilities(catalog, intent, policy.paths.deep.capabilityLimit)

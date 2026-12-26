@@ -82,20 +82,20 @@ test('v4 do omni.db: quatro tabelas e o vínculo entre estado fechado e fechada_
 
 test('gravarMissoes: insere com evento, duplicata não mexe, mais nova atualiza, mais velha é ignorada', () => {
   comCasa((db) => {
-    assert.deepEqual(gravarMissoes(db, [missao()], { maquina: MAQ }), { aplicadas: 1, duplicadas: 0, invalidas: 0 })
+    assert.deepEqual(gravarMissoes(db, [missao()], { maquina: MAQ }), { aplicadas: 1, duplicadas: 0, invalidas: 0, conflitos: 0 })
     assert.deepEqual(eventosDe(db, 'mission-a1'), [{ id: `mission-event-${md5('mission-a1' + '2026-11-09T11:00:00.000Z')}`, tipo: 'resumed' }])
     assert.equal(linhaMissao(db, 'mission-a1').versao, 1)
 
-    assert.deepEqual(gravarMissoes(db, [missao()], { maquina: MAQ }), { aplicadas: 0, duplicadas: 1, invalidas: 0 })
+    assert.deepEqual(gravarMissoes(db, [missao()], { maquina: MAQ }), { aplicadas: 0, duplicadas: 1, invalidas: 0, conflitos: 0 })
     assert.equal(linhaMissao(db, 'mission-a1').versao, 1)
     assert.equal(eventosDe(db, 'mission-a1').length, 1)
 
     const fechada = missao({ state: 'completed', updatedAt: '2026-11-09T12:00:00.000Z', closedAt: '2026-11-09T12:00:00.000Z' })
-    assert.deepEqual(gravarMissoes(db, [fechada], { maquina: MAQ }), { aplicadas: 1, duplicadas: 0, invalidas: 0 })
+    assert.deepEqual(gravarMissoes(db, [fechada], { maquina: MAQ }), { aplicadas: 1, duplicadas: 0, invalidas: 0, conflitos: 0 })
     assert.deepEqual(linhaMissao(db, 'mission-a1'), { estado: 'completed', versao: 2, atualizado_em: '2026-11-09T12:00:00.000Z', fechada_em: '2026-11-09T12:00:00.000Z' })
     assert.deepEqual(eventosDe(db, 'mission-a1').map((e) => e.tipo), ['resumed', 'completed'])
 
-    assert.deepEqual(gravarMissoes(db, [missao({ updatedAt: '2026-11-09T10:30:00.000Z' })], { maquina: MAQ }), { aplicadas: 0, duplicadas: 1, invalidas: 0 })
+    assert.deepEqual(gravarMissoes(db, [missao({ updatedAt: '2026-11-09T10:30:00.000Z' })], { maquina: MAQ }), { aplicadas: 0, duplicadas: 1, invalidas: 0, conflitos: 0 })
     assert.equal(linhaMissao(db, 'mission-a1').estado, 'completed')
   })
 })
@@ -104,14 +104,14 @@ test('gravarMissoes: datas em outro formato viram ISO com Z antes de comparar', 
   comCasa((db) => {
     gravarMissoes(db, [missao({ updatedAt: '2026-11-09T08:00:00-03:00' })], { maquina: MAQ })
     assert.equal(linhaMissao(db, 'mission-a1').atualizado_em, '2026-11-09T11:00:00.000Z')
-    assert.deepEqual(gravarMissoes(db, [missao()], { maquina: MAQ }), { aplicadas: 0, duplicadas: 1, invalidas: 0 })
+    assert.deepEqual(gravarMissoes(db, [missao()], { maquina: MAQ }), { aplicadas: 0, duplicadas: 1, invalidas: 0, conflitos: 0 })
   })
 })
 
 test('gravarMissoes: missão inválida conta e não derruba o lote', () => {
   comCasa((db) => {
     const lote = [missao({ id: 'tarefa-1' }), missao({ id: 'mission-b', objective: 'xy' }), missao({ id: 'mission-c', state: 'completed', closedAt: null }), missao({ id: 'mission-d' })]
-    assert.deepEqual(gravarMissoes(db, lote, { maquina: MAQ }), { aplicadas: 1, duplicadas: 0, invalidas: 3 })
+    assert.deepEqual(gravarMissoes(db, lote, { maquina: MAQ }), { aplicadas: 1, duplicadas: 0, invalidas: 3, conflitos: 0 })
   })
 })
 
@@ -132,7 +132,7 @@ test('listarMissoesDoTurno: só ativas do projeto pedido, por prioridade e depoi
     assert.deepEqual(ativas.map((m) => m.id), ['mission-parada', 'mission-nova', 'mission-velha', 'mission-baixa'])
     assert.deepEqual(ativas[1], {
       id: 'mission-nova', objective: 'fechar a F2', state: 'in-progress', priority: 70,
-      payload: doProjeto,
+      payload: { ...doProjeto, linkedSessions: [{ sessionId: 'session-a1', linkedAt: '2026-11-09T11:00:00.000Z' }] },
       createdAt: '2026-11-09T10:00:00.000Z', updatedAt: '2026-11-09T11:00:00.000Z', closedAt: null
     })
     assert.equal(listarMissoesDoTurno(db, { projetos: ['projeto-x'], limite: 2 }).length, 2)
@@ -196,10 +196,10 @@ test('listarCandidatasAEncerramento: ciclo vazio (máquina nova) não toca em na
 
 test('geração não regride na loja: gravação mais nova com geração menor que a gravada é recusada, sem evento', () => {
   comCasa((db) => {
-    assert.deepEqual(gravarMissoes(db, [missao({ payload: { generation: 2 }, updatedAt: '2026-11-09T11:00:00.000Z' })], { maquina: MAQ }), { aplicadas: 1, duplicadas: 0, invalidas: 0 })
-    assert.deepEqual(gravarMissoes(db, [missao({ objective: 'sessão que perdeu o lease', payload: { generation: 1 }, updatedAt: '2026-11-09T12:00:00.000Z' })], { maquina: MAQ }), { aplicadas: 0, duplicadas: 1, invalidas: 0 },
+    assert.deepEqual(gravarMissoes(db, [missao({ payload: { generation: 2 }, updatedAt: '2026-11-09T11:00:00.000Z' })], { maquina: MAQ }), { aplicadas: 1, duplicadas: 0, invalidas: 0, conflitos: 0 })
+    assert.deepEqual(gravarMissoes(db, [missao({ objective: 'sessão que perdeu o lease', payload: { generation: 1 }, updatedAt: '2026-11-09T12:00:00.000Z' })], { maquina: MAQ }), { aplicadas: 0, duplicadas: 1, invalidas: 0, conflitos: 0 },
       'a sessão de geração antiga sobrescreveu a missão adotada')
-    assert.deepEqual(gravarMissoes(db, [missao({ payload: { generation: 2 }, updatedAt: '2026-11-09T12:30:00.000Z' })], { maquina: MAQ }), { aplicadas: 1, duplicadas: 0, invalidas: 0 }, 'controle: a mesma geração mais nova continua aceita')
+    assert.deepEqual(gravarMissoes(db, [missao({ payload: { generation: 2 }, updatedAt: '2026-11-09T12:30:00.000Z' })], { maquina: MAQ }), { aplicadas: 1, duplicadas: 0, invalidas: 0, conflitos: 0 }, 'controle: a mesma geração mais nova continua aceita')
     assert.equal(eventosDe(db, 'mission-a1').length, 2, 'a gravação recusada não pode deixar evento')
   })
 })
@@ -301,13 +301,13 @@ test('loja: geração igual com escritor diferente do dono é recusada; corpo se
     const dono = { sessionId: 'session-dono', generation: 2, lease: { sessionId: 'session-dono', acquiredAt: '2026-11-09T11:00:00.000Z' } }
     assert.equal(gravarMissoes(db, [missao({ payload: dono, updatedAt: '2026-11-09T11:00:00.000Z' })], { maquina: MAQ }).aplicadas, 1)
     assert.deepEqual(gravarMissoes(db, [missao({ objective: 'empate de outra sessão', payload: { sessionId: 'session-outra', generation: 2, lease: { sessionId: 'session-outra', acquiredAt: '2026-11-09T12:00:00.000Z' } }, updatedAt: '2026-11-09T12:00:00.000Z' })], { maquina: MAQ }),
-      { aplicadas: 0, duplicadas: 1, invalidas: 0 }, 'a loja aceitou geração igual de outro dono')
+      { aplicadas: 0, duplicadas: 1, invalidas: 0, conflitos: 1 }, 'a loja aceitou geração igual de outro dono (ou não registrou o conflito)')
     assert.deepEqual(gravarMissoes(db, [missao({ objective: 'escritor legado sem geração', payload: { sessionId: 'session-dono' }, updatedAt: '2026-11-09T12:10:00.000Z' })], { maquina: MAQ }),
-      { aplicadas: 0, duplicadas: 1, invalidas: 0 }, 'a loja aceitou corpo sem geração sobre linha com geração')
+      { aplicadas: 0, duplicadas: 1, invalidas: 0, conflitos: 1 }, 'a loja aceitou corpo sem geração sobre linha com geração (ou não registrou o conflito)')
     assert.deepEqual(gravarMissoes(db, [missao({ payload: { ...dono, lease: null }, updatedAt: '2026-11-09T12:20:00.000Z' })], { maquina: MAQ }),
-      { aplicadas: 1, duplicadas: 0, invalidas: 0 }, 'controle: o dono estaciona com a mesma geração')
+      { aplicadas: 1, duplicadas: 0, invalidas: 0, conflitos: 0 }, 'controle: o dono estaciona com a mesma geração')
     assert.deepEqual(gravarMissoes(db, [missao({ objective: 'empate depois de estacionada', payload: { sessionId: 'session-outra', generation: 2, lease: null }, updatedAt: '2026-11-09T12:30:00.000Z' })], { maquina: MAQ }),
-      { aplicadas: 0, duplicadas: 1, invalidas: 0 }, 'estacionada: o dono é quem gravou por último, não qualquer sessão com a mesma geração')
+      { aplicadas: 0, duplicadas: 1, invalidas: 0, conflitos: 1 }, 'estacionada: o dono é quem gravou por último, não qualquer sessão com a mesma geração')
     assert.equal(db.prepare('SELECT objetivo FROM missoes WHERE id = ?').get('mission-a1').objetivo, 'fechar a F2')
   })
 })
