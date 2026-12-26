@@ -1130,3 +1130,41 @@ test('X11 até a EN5.6: com cancelamento sem leitura de volta, a melhoria pronta
     await rm(repo, { recursive: true, force: true })
   }
 })
+
+// N1 (revisão top-down da EN5.15): sem turno auditado a falha é adiada antes da porta de delegação; o
+// árbitro segura a vez dela e a melhoria, que não precisa de turno, não passa na frente.
+test('N1: árbitro sem turno auditado adia a falha e não deixa a melhoria passar na frente', async () => {
+  const { casa, repo } = await fixture()
+  const sessionId = 'automation-n1-sem-turno-session'
+  const outra = 'automation-n1-controle-session'
+  try {
+    const idle = { hookEventName: 'PostToolUse', onlyIfIdle: true, interactiveOwnerSession: true, entregaAposMontagem: true }
+    const failure = {
+      agent: 'omni',
+      action: 'executar Bash',
+      failureClass: 'permission',
+      signature: 'permission denied sem turno auditado'
+    }
+    for (let index = 1; index <= 3; index += 1) {
+      await registrarFalha(casa, { ...failure, evidenceId: `n1-sem-turno-${index}` })
+    }
+
+    const adiada = await contextoProximaAutomacaoClaude(casa, { sessionId, ...idle })
+      .catch((erro) => ({ kind: `erro: ${erro.message}`, context: null }))
+    assert.equal(adiada.kind, 'deferred-audited-turn-required')
+    assert.equal(adiada.context, null)
+    assert.equal((await lerCicloOperacional(casa)).delegations.length, 0, 'nem falha nem melhoria despachadas')
+    const melhoria = (await lerAutomacaoMelhorias(casa)).jobs
+    assert.ok(melhoria.every((item) => item.delegationId === null), 'a melhoria segue esperando a vez')
+
+    // Controle: com o turno auditado, a mesma falha sai primeiro, como no árbitro de sempre.
+    await abrirTurnoAuditoria(casa, { session_id: outra, prompt: 'corrija as falhas pendentes' })
+    const despachada = await contextoProximaAutomacaoClaude(casa, { sessionId: outra, ...idle })
+    assert.equal(despachada.kind, 'failure')
+    assert.match(despachada.context, /failure-dispatch-required/i)
+    assert.doesNotMatch(despachada.context, /implementation-dispatch-required/i)
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+    await rm(repo, { recursive: true, force: true })
+  }
+})

@@ -1017,7 +1017,7 @@ async function main() {
       boundary: options.limite
     })
     return {
-      ok: ['retry-scheduled', 'needs-owner'].includes(blocked.result),
+      ok: ['retry-scheduled', 'needs-owner', 'strategy-budget-exhausted'].includes(blocked.result),
       automation: { result: blocked.result, jobId: blocked.job?.id ?? null }
     }
   }

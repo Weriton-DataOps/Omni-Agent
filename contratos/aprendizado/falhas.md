@@ -40,6 +40,7 @@ ação → falha real → assinatura em hash
 - o portão do turno interativo do dono olha o trabalho a despachar: um trabalho alheio em `needs-owner` não abre o turno para outro;
 - o trabalho é idempotente, tem lease e no máximo um candidato é despachado por turno;
 - falha técnica ou lease vencida reenfileira o trabalho com estratégia materialmente diferente;
+- a mesma estratégia não se repete e o job tem orçamento de estratégias distintas (`maximumStrategiesPerJob`, proporcional ao risco: validação local e reversível); a falha que esgota o orçamento deixa o trabalho em `strategy-budget-exhausted`, com motivo, visível no diagnóstico, sem nova tentativa nem destinatário; nova evidência abre geração e orçamento novos;
 - consistência compara o mesmo critério de aceitação; resumos reais podem variar entre execuções;
 - diagnóstico, correção e testes locais/reversíveis são autônomos; somente uma expansão concreta de
   autoridade — destruição, escrita remota, chamada paga, nova permissão ou privilégio — cria

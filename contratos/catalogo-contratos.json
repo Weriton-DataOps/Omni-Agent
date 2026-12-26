@@ -331,6 +331,15 @@
       "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/envelope.schema.json", "canonicalSha256": "49765e7617e40c0d4e0e6c649a2e7b50cc1a98eaa2cf99565548bed98fc3903c", "typeMode": "runtime-structural", "typeSource": "runtime/fundacao/envelope.mjs", "bindingSource": null, "parityTest": "testes/fundacao-envelope.test.mjs" }
     },
     {
+      "path": "contratos/fundacao/escada-evidencia.json",
+      "kind": "policy",
+      "owner": "runtime/fundacao/escada-evidencia.mjs",
+      "validation": { "mode": "manual", "decoder": "runtime/fundacao/escada-evidencia.mjs", "schema": null, "parityTest": "testes/escada-evidencia.test.mjs" },
+      "privacy": { "classification": "public-contract", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": null
+    },
+    {
       "path": "contratos/fundacao/estados.json",
       "kind": "policy",
       "owner": "runtime/fundacao/estados.mjs",

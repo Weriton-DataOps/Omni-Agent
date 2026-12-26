@@ -65,6 +65,8 @@
     "maximumBriefingsPerDispatchGeneration": 1,
     "maximumUnstartedDispatchGenerations": 3,
     "dispatchCeilingState": "start-unconfirmed",
+    "maximumStrategiesPerJob": 4,
+    "strategyBudgetState": "strategy-budget-exhausted",
     "leaseMinutes": 60,
     "maximumConcurrentJobs": 1,
     "excludedActions": [

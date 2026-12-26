@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path'
 
 import { registrarAcaoAuditoria, registrarDelegacaoAuditoria } from './auditoria-autocorrecao.mjs'
 import {
+  ADIAMENTO_SEM_TURNO_AUDITADO,
   confirmarInicioAutomacaoFalha,
   devolverBriefingNaoEntregueFalha,
   lerAutomacaoFalhas,
@@ -19,7 +20,7 @@ import {
   prepararDespachoAutomaticoMelhoria,
   registrarRelatoAutomacaoMelhoria
 } from './automacao-melhorias.mjs'
-import { confirmarTerminacaoDelegacao, lerCicloOperacional, observarEvento } from './ciclo-operacional.mjs'
+import { confirmarTerminacaoDelegacao, lerCicloOperacional, lerCicloOperacionalSemGravar, observarEvento } from './ciclo-operacional.mjs'
 import {
   CONTRATO_PORTA_DELEGACAO,
   receberEventoDelegacao
@@ -151,6 +152,11 @@ async function prepararContextoFalhasClaude(
     { sessionId, ownerAddressedOnly, briefingAfterStateChange },
     { at }
   )
+  // N1: sem turno auditado o despacho foi adiado antes da porta; o árbitro precisa saber que há
+  // candidata esperando, para não ocupar a vez dela com outra automação.
+  if (dispatch.result === 'deferred' && dispatch.reason === ADIAMENTO_SEM_TURNO_AUDITADO) {
+    return { context: null, entrega: null, adiamento: ADIAMENTO_SEM_TURNO_AUDITADO }
+  }
   if (dispatch.result !== 'dispatch-required') return null
   const context = [
     '[failure-dispatch-required] AUTOMAÇÃO DE FALHAS: o trabalho abaixo continua obrigatório até o adaptador registrar um início real.',
@@ -181,7 +187,7 @@ async function prepararContextoFalhasClaude(
 }
 
 async function entregarAgora(preparado) {
-  if (!preparado) return null
+  if (!preparado?.context) return null
   await preparado.entrega.confirmar()
   return preparado.context
 }
@@ -238,7 +244,11 @@ export async function contextoProximaAutomacaoClaude(
   } = {}
 ) {
   const resolver = async (preparado) => {
-    if (!preparado) return { context: null, entrega: null }
+    if (!preparado?.context) {
+      return preparado?.adiamento
+        ? { context: null, entrega: null, adiamento: preparado.adiamento }
+        : { context: null, entrega: null }
+    }
     if (entregaAposMontagem) return { context: preparado.context, entrega: preparado.entrega }
     return { context: await entregarAgora(preparado), entrega: null }
   }
@@ -303,6 +313,8 @@ export async function contextoProximaAutomacaoClaude(
   }
   const failure = await contextoFalha({ sessionId, hookEventName, at, ownerAddressedOnly })
   if (failure.context) return { kind: 'failure', ...failure }
+  // Falha adiada por falta de turno auditado segue primeira da fila: a melhoria não passa na frente.
+  if (failure.adiamento) return { kind: 'deferred-audited-turn-required', context: null }
   if (portaoInterativo) return { kind: 'deferred-interactive-session', context: null }
   const improvement = await contextoMelhoria({ sessionId, hookEventName, at })
   return improvement.context ? { kind: 'improvement', ...improvement } : { kind: null, context: null }
@@ -404,7 +416,14 @@ function promptTemVinculo(prompt, pendente) {
 async function despachosPendentesDaSessao(casa, sessionId, at) {
   const sessionFingerprint = hash(sessionId ?? 'session-unknown')
   const instante = Date.parse(agora(at))
-  const [falhas, melhorias] = await Promise.all([lerAutomacaoFalhas(casa), lerAutomacaoMelhorias(casa)])
+  const [falhas, melhorias, ciclo] = await Promise.all([
+    lerAutomacaoFalhas(casa), lerAutomacaoMelhorias(casa), lerCicloOperacionalSemGravar(casa)
+  ])
+  // EN5.15 (Q11, C1): só espera início o despacho cuja delegação ainda vive. Delegação terminal ou
+  // ausente não espera ninguém: o subagente nativo que começa ao lado dela não é falha de vínculo.
+  const vivas = new Set(ciclo.store.delegations
+    .filter((item) => !TERMINAL_DELEGATION_STATES.has(item.state))
+    .map((item) => item.id))
   return [
     ...falhas.jobs
       .filter((job) =>
@@ -417,7 +436,7 @@ async function despachosPendentesDaSessao(casa, sessionId, at) {
         job.state === 'dispatch-required' && job.dispatchSessionFingerprint === sessionFingerprint &&
         typeof job.delegationId === 'string')
       .map((job) => ({ delegationId: job.delegationId, workId: job.candidateId, automation: 'improvement' }))
-  ]
+  ].filter((pendente) => vivas.has(pendente.delegationId))
 }
 
 // Correlação positiva do executor: o campo explícito do evento ou a linha de vínculo no
@@ -550,7 +569,12 @@ async function confirmarInicioCorrelacionado(casa, input, executorRef, binding, 
 // despacho esperando e o transcrito do subagente ainda não existe (o caso real no host).
 export async function adaptarInicioSubagenteClaude(casa, input, { at } = {}) {
   const executorRef = texto(input?.agent_id, 500)
-  if (!executorRef) return { result: 'ignored', delegation: null, automation: null }
+  // EN5.15 (Q11): jobEsperando diz se havia despacho pendente nesta sessão esperando um início. Sem
+  // ele, o subagente é comum e o início sem vínculo não é falha (o hook não degrada o contexto).
+  if (!executorRef) {
+    const jobEsperando = (await despachosPendentesDaSessao(casa, input?.session_id, at)).length > 0
+    return { result: 'ignored', delegation: null, automation: null, jobEsperando }
+  }
   const binding = await correlacaoPositiva(casa, input, { at })
   if (binding.estado === 'evidence-pending') {
     return { result: 'start-deferred', delegation: null, automation: null }
@@ -564,7 +588,7 @@ export async function adaptarInicioSubagenteClaude(casa, input, { at } = {}) {
       status: 'rejected',
       summary: 'Executor iniciou sem delegationId nem vinculo do briefing no proprio prompt.'
     }, { at })
-    return { result: 'uncorrelated', delegation: null, automation: null }
+    return { result: 'uncorrelated', delegation: null, automation: null, jobEsperando: binding.estado !== 'no-pending-dispatch' }
   }
   return confirmarInicioCorrelacionado(casa, input, executorRef, binding, { at })
 }

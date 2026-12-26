@@ -19,6 +19,8 @@ import {
 } from './autoridade-efeito.mjs'
 
 export const CONTRATO_PORTA_DELEGACAO = 'omni-neutral-delegation-v1'
+// N1b: code estável da recusa sem turno auditado. Quem despacha adia por ele, nunca pelo texto.
+export const ERRO_DELEGACAO_SEM_TURNO_AUDITADO = 'OMNI_DELEGACAO_SEM_TURNO_AUDITADO'
 
 const HASH_SHA256 = /^[a-f0-9]{64}$/
 const EFFECT_CLASSES = new Set([
@@ -330,7 +332,9 @@ export async function criarSolicitacaoDelegacao(casa, value, { at } = {}) {
     }
     const active = await resolverTurnoAtivoAuditoria(casa, input.sessionId)
     if (active.result !== 'active') {
-      throw new Error('Delegacao exige turno auditado ativo do Omni.')
+      throw Object.assign(new Error('Delegacao exige turno auditado ativo do Omni.'), {
+        code: ERRO_DELEGACAO_SEM_TURNO_AUDITADO
+      })
     }
     authority = {
       source: input.parentAuthorityRef ? 'inherited-authority' : 'owner-intent',

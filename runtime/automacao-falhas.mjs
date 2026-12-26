@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 
 import { geracaoPadraoFalha, lerFalhas } from './falhas.mjs'
 import { pareceConterSegredo } from './memoria.mjs'
-import { criarSolicitacaoDelegacao } from './porta-delegacao.mjs'
+import { criarSolicitacaoDelegacao, ERRO_DELEGACAO_SEM_TURNO_AUDITADO } from './porta-delegacao.mjs'
 import {
   atualizarDelegacao,
   lerCicloOperacional,
@@ -15,7 +15,7 @@ import {
 } from './ciclo-operacional.mjs'
 import { cancelamentosSemLeituraDeVolta } from './leitura-delegacoes.mjs'
 import { decidirCancelamentoDelegado, decidirRetornoDelegado } from './retorno-delegado.mjs'
-import { lerAuditoriaAutocorrecao } from './auditoria-autocorrecao.mjs'
+import { lerAuditoriaAutocorrecao, resolverTurnoAtivoAuditoria } from './auditoria-autocorrecao.mjs'
 import { carregarTextoDoEstado, gravarTextoDoEstado } from './estados.mjs'
 
 // v6 (EN1.1, X18): geração do despacho, contagem de briefings e o estado start-unconfirmed.
@@ -25,10 +25,13 @@ const raiz = dirname(dirname(fileURLToPath(import.meta.url)))
 const POLICY_PATH = new URL('../contratos/aprendizado/falhas.json', import.meta.url)
 // start-unconfirmed: o teto de gerações sem início se esgotou. É estado incerto e explícito,
 // terminal na geração da evidência: não recebe briefing nem destinatário (X18).
-const STATES = new Set(['queued', 'running', 'needs-owner', 'completed', 'superseded', 'start-unconfirmed'])
+// strategy-budget-exhausted (EN5.15, Q16; 85): o orçamento de estratégias distintas do job acabou. Terminal
+// na geração da evidência, com motivo; nova evidência abre geração e orçamento novos.
+const STRATEGY_BUDGET_STATE = 'strategy-budget-exhausted'
+const STATES = new Set(['queued', 'running', 'needs-owner', 'completed', 'superseded', 'start-unconfirmed', STRATEGY_BUDGET_STATE])
 const DISPATCH_STATES = new Set(['not-requested', 'requested'])
 const REASON_CLASSES = new Set([
-  null, 'retryable', 'owner-authority', 'legacy-unverified', 'lease-expired', 'dispatch-ceiling'
+  null, 'retryable', 'owner-authority', 'legacy-unverified', 'lease-expired', 'dispatch-ceiling', 'strategy-budget'
 ])
 const TERMINAL_DELEGATION_STATES = new Set(['closed', 'failed', 'cancelled', 'archived'])
 const HASH = /^[a-f0-9]{64}$/
@@ -80,6 +83,9 @@ async function policy() {
     automation?.ownerDecisionOnlyForConcreteAuthorityExpansion !== true ||
     automation?.dispatchIdempotencyKey !== 'dispatch-generation' ||
     automation?.dispatchCeilingState !== 'start-unconfirmed' ||
+    automation?.strategyBudgetState !== STRATEGY_BUDGET_STATE ||
+    !Number.isInteger(automation.maximumStrategiesPerJob) ||
+    automation.maximumStrategiesPerJob < 1 ||
     !Number.isInteger(automation.maximumBriefingsPerDispatchGeneration) ||
     automation.maximumBriefingsPerDispatchGeneration < 1 ||
     !Number.isInteger(automation.maximumUnstartedDispatchGenerations) ||
@@ -356,6 +362,13 @@ function validJob(job) {
       job.reasonClass === 'owner-authority' && job.requiredEffectFingerprint !== null &&
       job.targetFingerprint !== null
   }
+  if (job.state === STRATEGY_BUDGET_STATE) {
+    return job.dispatchState === 'not-requested' && job.dispatchRequestedAt === null &&
+      job.dispatchExpiresAt === null && job.dispatchSessionFingerprint === null &&
+      job.delegationId === null && job.startedAt === null && job.leaseUntil === null &&
+      job.executorFingerprint === null && job.reasonClass === 'strategy-budget' &&
+      job.reasonFingerprint !== null && job.nextAttemptAt === null && job.strategyFingerprints.length >= 1
+  }
   if (job.state === 'start-unconfirmed') {
     return job.dispatchState === 'not-requested' && job.dispatchRequestedAt === null &&
       job.dispatchExpiresAt === null && job.dispatchSessionFingerprint === null &&
@@ -472,7 +485,7 @@ async function lerPedidoAutoridade(casa, job) {
 export async function diagnosticarAutomacaoFalhas(casa, store) {
   const current = store ?? await lerAutomacaoFalhas(casa)
   const pending = []
-  const visible = ['needs-owner', 'queued', 'running', 'start-unconfirmed']
+  const visible = ['needs-owner', 'queued', 'running', 'start-unconfirmed', STRATEGY_BUDGET_STATE]
   for (const job of current.jobs.filter(item => visible.includes(item.state))) {
     const request = job.state === 'needs-owner' ? await lerPedidoAutoridade(casa, job) : null
     pending.push({ jobId: job.id, patternId: job.patternId, state: job.state, attempts: job.attempts,
@@ -482,6 +495,7 @@ export async function diagnosticarAutomacaoFalhas(casa, store) {
       disposition: job.state === 'needs-owner'
         ? request ? 'concrete-authority-request' : 'diagnosis-required-not-proven-authority'
         : job.state === 'start-unconfirmed' ? 'start-unconfirmed'
+          : job.state === STRATEGY_BUDGET_STATE ? STRATEGY_BUDGET_STATE
           : job.diagnosisOnly ? 'read-only-diagnosis' : job.state,
       authorityRequest: request })
   }
@@ -855,7 +869,31 @@ function passaNoPortao(job, { ownerAddressedOnly = false } = {}) {
   return !ownerAddressedOnly || job.diagnosisOnly === true
 }
 
-export async function prepararDespachoAutomaticoFalha(casa, input, { at } = {}) {
+// N1 (revisão top-down, camada 0): a porta de delegação recusa, e continua recusando, delegação
+// sem turno auditado ativo do Omni. Quem despacha consulta antes, com a mesma leitura da porta, e
+// adia: nada de delegação, briefing contado, job marcado nem evento. A candidata fica como estava
+// e volta no próximo turno auditado. Antes, o despacho batia na porta, o erro escapava (o filtro
+// do catch nunca casou com a mensagem real) e todo PostToolUse saía DEGRADADO com a persona.
+export const ADIAMENTO_SEM_TURNO_AUDITADO = 'audited-turn-required'
+
+async function temTurnoAuditadoAtivo(casa, sessionId) {
+  return (await resolverTurnoAtivoAuditoria(casa, sessionId)).result === 'active'
+}
+
+function adiadoSemTurnoAuditado(job) {
+  return { result: 'deferred', reason: ADIAMENTO_SEM_TURNO_AUDITADO, job, prompt: null, request: null, delegation: null }
+}
+
+// N1b: o turno pode fechar entre a consulta acima e a leitura da própria porta. A porta recusa com
+// um code estável e só esse code vira o mesmo adiamento; qualquer outro erro sobe como antes. Nunca
+// pelo texto da mensagem.
+function recusaSemTurnoAuditado(error) {
+  return error?.code === ERRO_DELEGACAO_SEM_TURNO_AUDITADO
+}
+
+// aposConsultaDeTurno: costura de teste, inerte em produção (nenhum chamador a passa). Roda entre a
+// consulta prévia do turno e a leitura da porta, para intercalar as duas leituras sem relógio.
+export async function prepararDespachoAutomaticoFalha(casa, input, { at, aposConsultaDeTurno } = {}) {
   const sessionId = safeText(input?.sessionId, 'Identificador da sessao', 3, 500)
   const gate = { ownerAddressedOnly: input?.ownerAddressedOnly === true }
   const timestamp = now(at)
@@ -906,6 +944,11 @@ export async function prepararDespachoAutomaticoFalha(casa, input, { at } = {}) 
           // fecha a geração e o job volta à fila sem destinatário.
           return { result: 'briefing-ceiling', job: pending, prompt: null, request: null, delegation: null }
         } else {
+          if (!await temTurnoAuditadoAtivo(casa, sessionId)) {
+            await save(casa, store)
+            return adiadoSemTurnoAuditado(pending)
+          }
+          if (typeof aposConsultaDeTurno === 'function') await aposConsultaDeTurno()
           let neutral
           try {
             neutral = await criarSolicitacaoDelegacao(
@@ -914,10 +957,9 @@ export async function prepararDespachoAutomaticoFalha(casa, input, { at } = {}) 
               { at: timestamp }
             )
           } catch (error) {
-            if (/turno Omni auditado ativo/i.test(error?.message ?? '')) {
-              return { result: 'active-turn-required', job: null, prompt: null, request: null, delegation: null }
-            }
-            throw error
+            if (!recusaSemTurnoAuditado(error)) throw error
+            await save(casa, store)
+            return adiadoSemTurnoAuditado(pending)
           }
           pending.dispatchBriefings += 1
           pending.updatedAt = timestamp
@@ -986,8 +1028,17 @@ export async function prepararDespachoAutomaticoFalha(casa, input, { at } = {}) 
       await save(casa, store)
       return { result: gate.ownerAddressedOnly ? 'deferred' : 'empty', job: null, prompt: null, delegation: null }
     }
+    // Consulta antes da porta: sem turno auditado, a candidata selecionada fica intacta (só a
+    // limpeza de substituídos acima é gravada) e o despacho espera o próximo turno auditado.
+    if (!await temTurnoAuditadoAtivo(casa, sessionId)) {
+      await save(casa, store)
+      return adiadoSemTurnoAuditado(job)
+    }
+    if (typeof aposConsultaDeTurno === 'function') await aposConsultaDeTurno()
 
     let neutral
+    const geracaoAntes = job.dispatchGeneration
+    const briefingsAntes = job.dispatchBriefings
     // Uma delegação por geração. Se a chave da geração já pertence a uma delegação que não está
     // viva (store restaurado, chave reaproveitada), a geração avança: terminal nunca é reusada.
     for (let guard = 0; ; guard += 1) {
@@ -998,10 +1049,12 @@ export async function prepararDespachoAutomaticoFalha(casa, input, { at } = {}) 
           { at: timestamp }
         )
       } catch (error) {
-        if (/turno Omni auditado ativo/i.test(error?.message ?? '')) {
-          return { result: 'active-turn-required', job: null, prompt: null, request: null, delegation: null }
-        }
-        throw error
+        if (!recusaSemTurnoAuditado(error)) throw error
+        // Adiar deixa a candidata como estava: a geração não avança por causa da recusa.
+        job.dispatchGeneration = geracaoAntes
+        job.dispatchBriefings = briefingsAntes
+        await save(casa, store)
+        return adiadoSemTurnoAuditado(job)
       }
       if (delegacaoViva(neutral.delegation)) break
       if (guard >= 8) throw new Error('Despacho de falha sem geracao livre para delegacao nova.')
@@ -1352,6 +1405,25 @@ export async function bloquearAutomacaoFalha(casa, id, reason, options = {}) {
       const strategy = safeText(options.strategy, 'Estratégia tentada', 3, 500)
       const strategyFingerprint = hash(strategy)
       if (job.strategyFingerprints.includes(strategyFingerprint)) return { result: 'strategy-repeated', job }
+      // EN5.15 (Q16; 85): teto por estratégia (a mesma não se repete) e orçamento de estratégias distintas
+      // por job, do contrato. Esgotado, o job fica terminal com motivo, sem nova tentativa nem destinatário.
+      if (job.strategyFingerprints.length + 1 >= contract.maximumStrategiesPerJob) {
+        job.state = STRATEGY_BUDGET_STATE
+        await clearDispatchAfterTerminal(casa, job, {
+          state: 'failed',
+          reason: 'Tentativa falhou e o orcamento de estrategias do job se esgotou.',
+          at: timestamp
+        })
+        job.reasonClass = 'strategy-budget'
+        job.reasonFingerprint = hash(`strategy-budget:${safeReason}|${evidenceId}`)
+        job.requiredEffectFingerprint = null
+        job.targetFingerprint = null
+        job.nextAttemptAt = null
+        job.strategyFingerprints.push(strategyFingerprint)
+        job.updatedAt = timestamp
+        await save(casa, store)
+        return { result: STRATEGY_BUDGET_STATE, job }
+      }
       job.state = 'queued'
       await clearDispatchAfterTerminal(casa, job, {
         state: 'failed',

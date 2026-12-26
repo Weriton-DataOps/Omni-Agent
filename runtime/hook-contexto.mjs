@@ -32,6 +32,7 @@ import {
 import { contextoFluxosOvercore } from './overcore-task-flow.mjs'
 import { casaDoOmni } from './memoria.mjs'
 import { registrarDegradacao } from './casa/banco.mjs'
+import { classeDaFalhaDeComponente, ehClasseFalha } from './fundacao/escada-evidencia.mjs'
 import { maquinaDoContrato } from './percepcao/normalizar.mjs'
 import { citacoesDeProjeto, leitorDoRegistroProjetos, resolverProjeto } from './percepcao/projetos.mjs'
 import { ocorrenciaDoPrompt, processarExperiencia } from './pipeline-memoria.mjs'
@@ -69,12 +70,22 @@ import {
 const raiz = dirname(dirname(fileURLToPath(import.meta.url)))
 
 export {
+  avisoDegradacao as avisoDeDegradacao,
+  saidaDaParada,
   limitLegacyAdditionalContext as limitarContextoAdicional,
   renderLegacyAdditionalContext as contextoAdicional
 }
 
 function saidaVazia() {
   return { suppressOutput: true }
+}
+
+// Parada: repassa o bloqueio só quando a auditoria, no modo "block" do contrato, decidiu bloquear no Stop.
+// Falha da auditoria, "advise", "in-progress" ou StopFailure devolvem a parada vazia (consultiva).
+function saidaDaParada(input, auditoria) {
+  const resultado = auditoria?.status === 'fulfilled' ? auditoria.value : null
+  if (input?.hook_event_name !== 'Stop' || resultado?.decision !== 'block' || !resultado.reason) return saidaVazia()
+  return { decision: 'block', reason: resultado.reason }
 }
 
 /**
@@ -103,26 +114,48 @@ function mensagemDoErro(erro) {
 // P7 (EN5.3): a falha do componente fica no aviso do turno e também em degradacoes.jsonl da casa, para
 // o diagnóstico ver depois. O log leva só a classe e o código do erro (mensagemDoErro), nunca a mensagem
 // crua: ela pode trazer caminho, trecho de memória ou do pedido.
+// EN5.15 (Q12, 84): a classe da causa sai do erro original (tipo e código), aqui, antes de virar texto;
+// vai no aviso e na linha do registro. "Error" sozinho, sem classe, não sai mais.
 async function tentarComponente(casa, nome, executar, falhas) {
   try {
     return await executar()
   } catch (erro) {
     const mensagem = mensagemDoErro(erro)
-    falhas.push({ nome, mensagem: mensagem || 'falha sem mensagem' })
+    const classe = classeDaFalhaDeComponente(erro)
+    falhas.push({ nome, mensagem: mensagem || 'falha sem mensagem', classe })
     registrarDegradacao(casa, `hook.${nome}`, {
       code: typeof erro?.code === 'string' && /^[A-Z0-9_-]{1,40}$/.test(erro.code) ? erro.code : null,
-      message: mensagem
+      message: mensagem,
+      classe
     })
     return null
   }
 }
 
-function avisoDegradacao(falhas) {
+// Q23: a mesma causa (componente, classe e motivo) aparece uma vez no aviso do evento; causas diferentes
+// do mesmo componente continuam todas. Falha sem classe (a ativação, em TS) ganha a da regra.
+// EN5.15 (Q11, C1): no subagente o aviso é neutro. Mantém o alerta (marcador e componentes) e a
+// fronteira de autoridade, que já vai no texto do SubagentStart, mas não leva regra de persona nem de
+// autonomia do dono: evento de subagente nunca herda a personalidade do pai.
+function avisoDegradacao(falhas, { subagente = false } = {}) {
   if (falhas.length === 0) return null
-  const detalhes = [...falhas]
+  const unicas = new Map()
+  for (const { nome, mensagem, classe } of falhas) {
+    const classeDecidida = ehClasseFalha(classe) ? classe : classeDaFalhaDeComponente(mensagem)
+    const chave = `${nome}\u0000${classeDecidida}\u0000${mensagem}`
+    if (!unicas.has(chave)) unicas.set(chave, { nome, mensagem, classe: classeDecidida })
+  }
+  const detalhes = [...unicas.values()]
     .sort((a, b) => a.nome.localeCompare(b.nome))
-    .map(({ nome, mensagem }) => `${nome}: ${mensagem}`)
+    .map(({ nome, mensagem, classe }) => `${nome}: ${mensagem} (classe ${classe})`)
     .join(' | ')
+  if (subagente) {
+    return [
+      'ESTADO DE CONTEXTO: DEGRADADO.',
+      `Componentes que falharam neste evento: ${detalhes}`,
+      'Não invente o contexto ausente.'
+    ].join(' ')
+  }
   return [
     'ESTADO DE CONTEXTO: DEGRADADO.',
     'A personalidade do Omni permanece ativa; não volte ao assistente genérico.',
@@ -345,13 +378,17 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
     // adaptarInicioSubagenteClaude nao lanca excecao quando o inicio nao correlaciona
     // (delegacao expirada, binding ausente); sem isto, o job de automacao de falha/
     // melhoria fica preso em "queued" para sempre, sem nenhum sinal de degradacao.
-    if (inicio && ['ignored', 'uncorrelated', 'ignored-stale'].includes(inicio.result)) {
+    // EN5.15 (Q11, 84): subagente comum, sem job esperando aquele início, não é falha nem degrada o
+    // contexto. Só degrada (classe contexto: faltou o vínculo) quando havia despacho pendente na sessão
+    // ou o adaptador não sabe dizer (jobEsperando ausente conta como havia).
+    if (inicio && ['ignored', 'uncorrelated', 'ignored-stale'].includes(inicio.result) && inicio.jobEsperando !== false) {
       falhas.push({
         nome: 'adaptador-claude-delegacao-inicio',
-        mensagem: `inicio nao correlacionado a uma delegacao viva (${inicio.result}); a automacao de falha ou melhoria pendente pode nunca confirmar execucao real.`
+        mensagem: `inicio nao correlacionado a uma delegacao viva (${inicio.result}); a automacao de falha ou melhoria pendente pode nunca confirmar execucao real.`,
+        classe: 'contexto'
       })
     }
-    const degradation = avisoDegradacao(falhas)
+    const degradation = avisoDegradacao(falhas, { subagente: true })
     // EN2.2: o subagente não recebe ordem fixa de autonomia (critério 10 do 01). Recebe a mesma
     // fronteira do turno do dono: o que ele traz é evidência e cada efeito consulta o avaliador.
     return saidaComContexto(
@@ -501,14 +538,17 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
   // do proprietario: registram estado e aprendizado, mas nunca bloqueiam a
   // parada. O despacho de correcao acontece por rota propria, sem sequestrar a
   // conversa do dono. (owner-stop-nao-bloqueia)
+  // EN5.15 (Q13): o modo vem do contrato (stopGate.mode). Em "advise", o acordado, a auditoria devolve
+  // decision "advise" e a parada sai vazia; só o modo "block", decisão do dono, segura a parada, e só no
+  // Stop, nunca no StopFailure. Contrato, registro (stopAdvicesIssued × stopBlocksIssued) e hook dizem o mesmo.
   if (input.hook_event_name === 'Stop' || input.hook_event_name === 'StopFailure') {
-    await Promise.allSettled([
+    const [, , auditoriaParada] = await Promise.allSettled([
       exigirInicioDespachoAntesDaParada(casa, { sessionId: input.session_id, stopHookActive: input.stop_hook_active === true }),
       exigirInicioDespachoMelhoriaAntesDaParada(casa, { sessionId: input.session_id, stopHookActive: input.stop_hook_active === true }),
       auditarParada(casa, input),
       observarParada(casa, input)
     ])
-    return saidaVazia()
+    return saidaDaParada(input, auditoriaParada)
   }
 
   if (input.hook_event_name === 'TaskCompleted') {
@@ -642,7 +682,8 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
     if (!falhas.some(({ nome }) => nome === 'contexto-memoria')) {
       falhas.push({
         nome: 'contexto-memoria',
-        mensagem: 'projeção de contexto indisponível; nenhuma memória adicional foi carregada'
+        mensagem: 'projeção de contexto indisponível; nenhuma memória adicional foi carregada',
+        classe: 'contexto'
       })
     }
     projecao = avisoDegradacao(falhas) ?? [
