@@ -17,6 +17,17 @@ export const MAXIMO_PENDENTES = 200
 const ID_PROJETO = /^projeto-[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$/
 const MAQUINA = /^[a-z0-9][a-z0-9._-]{0,252}$/
 
+// EN5.5b (comparação explícita entre projetos): o pedido cita o ID EXATO do registro (`projeto-...`, token
+// inteiro, no formato do contrato). Nome, apelido ou palavra parecida nunca contam; quem confere se o ID
+// existe no registro carregado é o montador do turno (projetosSolicitadosValidos, contexto.mjs).
+const RE_CITACAO_DE_PROJETO = /(?<![A-Za-z0-9_-])projeto-[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?(?![A-Za-z0-9_-])/gu
+const LIMITE_CITACOES_DE_PROJETO = 3
+
+export function citacoesDeProjeto(texto) {
+  if (typeof texto !== 'string' || !texto) return []
+  return [...new Set(texto.match(RE_CITACAO_DE_PROJETO) ?? [])].filter((id) => ID_PROJETO.test(id)).slice(0, LIMITE_CITACOES_DE_PROJETO)
+}
+
 function erroComCodigo(mensagem, code) {
   return Object.assign(new Error(mensagem), { code })
 }

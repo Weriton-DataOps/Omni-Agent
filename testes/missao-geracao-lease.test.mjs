@@ -306,19 +306,19 @@ test('estado terminal não regride: missão concluída no banco não volta a ati
   await comCasa(async ({ casa }) => {
     const base = { id: 'mission-terminal', objective: 'missão que terminou', priority: 70, payload: {}, createdAt: '2026-12-01T10:00:00.000Z' }
     const gravar = (missao) => comBancoDaCasa(casa, 'omni', (db) => gravarMissoes(db, [{ ...base, ...missao }], { maquina: 'maquina-teste' }), {})
-    assert.deepEqual(gravar({ state: 'completed', updatedAt: '2026-12-02T10:00:00.000Z', closedAt: '2026-12-02T10:00:00.000Z' }), { aplicadas: 1, duplicadas: 0, invalidas: 0 })
-    assert.deepEqual(gravar({ state: 'in-progress', updatedAt: '2026-12-03T10:00:00.000Z', closedAt: null }), { aplicadas: 0, duplicadas: 1, invalidas: 0 }, 'gravação mais nova e ativa reabriu a missão concluída')
-    assert.deepEqual(gravar({ state: 'cancelled', updatedAt: '2026-12-04T10:00:00.000Z', closedAt: '2026-12-04T10:00:00.000Z' }), { aplicadas: 0, duplicadas: 1, invalidas: 0 }, 'gravação mais nova trocou o terminal')
+    assert.deepEqual(gravar({ state: 'completed', updatedAt: '2026-12-02T10:00:00.000Z', closedAt: '2026-12-02T10:00:00.000Z' }), { aplicadas: 1, duplicadas: 0, invalidas: 0, conflitos: 0 })
+    assert.deepEqual(gravar({ state: 'in-progress', updatedAt: '2026-12-03T10:00:00.000Z', closedAt: null }), { aplicadas: 0, duplicadas: 1, invalidas: 0, conflitos: 0 }, 'gravação mais nova e ativa reabriu a missão concluída')
+    assert.deepEqual(gravar({ state: 'cancelled', updatedAt: '2026-12-04T10:00:00.000Z', closedAt: '2026-12-04T10:00:00.000Z' }), { aplicadas: 0, duplicadas: 1, invalidas: 0, conflitos: 0 }, 'gravação mais nova trocou o terminal')
     const linha = linhaDaMissao(casa, 'mission-terminal')
     assert.equal(linha.estado, 'completed', 'o estado terminal no banco regrediu')
     assert.equal(linha.fechada_em, '2026-12-02T10:00:00.000Z')
     assert.deepEqual(eventosDaMissao(casa, 'mission-terminal'), ['completed'], 'a gravação recusada não pode deixar evento')
     // A mesma missão terminal com payload mais novo e o mesmo estado continua aceita.
-    assert.deepEqual(gravar({ state: 'completed', payload: { nota: 'fecho conferido' }, updatedAt: '2026-12-05T10:00:00.000Z', closedAt: '2026-12-05T10:00:00.000Z' }), { aplicadas: 1, duplicadas: 0, invalidas: 0 })
+    assert.deepEqual(gravar({ state: 'completed', payload: { nota: 'fecho conferido' }, updatedAt: '2026-12-05T10:00:00.000Z', closedAt: '2026-12-05T10:00:00.000Z' }), { aplicadas: 1, duplicadas: 0, invalidas: 0, conflitos: 0 })
   })
 })
 
-test('retomada imediata (foco sem esperar a varredura): de volta a Alfa, a missão da própria sessão vence a mais recente de outra sessão, mesmo com o banco ainda sem o lease da volta', async () => {
+test('retomada imediata (foco sem esperar a varredura): de volta a Alfa, a missão da própria sessão vence a mais recente de outra sessão; EN5.5b: a volta já adquire o lease no banco, sem esperar a varredura', async () => {
   await comCasa(async ({ raiz, env, casa }) => {
     const dirs = await registrarDoisProjetos(casa, raiz)
     await ativar(env, 'sessao-volta', dirs.alfa)
@@ -339,9 +339,13 @@ test('retomada imediata (foco sem esperar a varredura): de volta a Alfa, a miss�
     const primeiro = contextoDe(await perguntar(env, 'sessao-volta', dirs.alfa, 'onde paramos?'))
     assert.match(linhaDoObjetivoVivo(primeiro), /OBJ-VOLTA-ALFA/, `primeiro turno de volta: a missão estacionada da própria sessão precisa vencer (veio: ${linhaDoObjetivoVivo(primeiro)})`)
 
-    // 2) Sessão já de volta no ciclo, varredura ainda não rodou: o banco segue com Alfa sem lease.
+    // 2) Sessão já de volta no ciclo, varredura ainda não rodou. EN5.5b: a volta adquiriu o lease no omni.db
+    // (compare-and-set) antes de a sessão local assumir geração e lease.
     await turno(env, 'sessao-volta', dirs.alfa, 'onde paramos?')
-    assert.equal(linhaDaMissao(casa, idAlfa)?.corpo?.lease, null, 'controle: a varredura ainda não gravou o lease da volta')
+    const naVolta = linhaDaMissao(casa, idAlfa)
+    assert.equal(naVolta?.corpo?.lease?.sessionId, sessao.id, 'EN5.5b: a volta a Alfa não adquiriu o lease no banco antes da varredura')
+    assert.equal(naVolta.corpo.generation, 2, 'EN5.5b: a geração da volta precisa estar no banco, não só no ciclo local')
+    assert.equal((await sessaoDe(casa, 'sessao-volta')).generation, 2, 'a sessão local precisa ter a geração que o banco gravou')
     const segundo = contextoDe(await perguntar(env, 'sessao-volta', dirs.alfa, 'onde paramos?'))
     assert.match(linhaDoObjetivoVivo(segundo), /OBJ-VOLTA-ALFA/, `antes da varredura: a missão retomada da própria sessão precisa vencer (veio: ${linhaDoObjetivoVivo(segundo)})`)
 
@@ -586,7 +590,13 @@ test('rodada 3 (a): dois adotantes antes da varredura: o primeiro adquire o leas
     assert.equal(depois.corpo.generation, 2)
     assert.equal(depois.corpo.lease?.sessionId, um.id)
     const daDona = linhaDoObjetivoVivo(contextoDe(await perguntar(env, 'sessao-r3-dona', dirs.alfa, 'onde paramos com o relatório?')))
-    assert.doesNotMatch(daDona, /OBJ-R3A/, `a sessão antiga ainda pôs a missão adotada em foco (veio: ${daDona})`)
+    assert.doesNotMatch(daDona, /OBJ-R3A da diretoria/, `a sessão antiga ainda pôs a missão adotada em foco (veio: ${daDona})`)
+    // EN5.5b (item 7): a sessão antiga, ao conferir a posse no pedido, abriu missão própria; o objetivo que o
+    // dono declarou nela vai para a missão nova, nunca para a adotada.
+    const donaDepois = await sessaoDe(casa, 'sessao-r3-dona')
+    assert.notEqual(donaDepois.missionId, id, 'a sessão que perdeu o lease seguiu com o ID da missão adotada')
+    assert.equal(donaDepois.lostMissions?.at(-1)?.missionId, id, 'a perda do lease não ficou registrada na sessão')
+    assert.match(linhaDaMissao(casa, donaDepois.missionId)?.objetivo ?? '', /OBJ-R3A-SOBRESCRITA/, 'o objetivo declarado depois da perda precisa ir para a missão própria')
 
     // Dona que estacionou (lease null) e outra sessão adotou: na volta a Alfa, a dona não a retoma.
     await ativar(env, 'sessao-r3-viaja', dirs.alfa)
@@ -607,7 +617,7 @@ test('rodada 3 (a): dois adotantes antes da varredura: o primeiro adquire o leas
   })
 })
 
-test('rodada 3 (a): corrida residual: a dona volta ao projeto só no ciclo local e outra sessão adota antes da varredura; o turno da dona não a põe mais em foco', async () => {
+test('EN5.5b (antes rodada 3 a, corrida residual): intercalar volta e adoção: a volta adquire o lease no banco antes da varredura; a adoção seguinte é recusada, vira vínculo sem escrita, e há uma só posse', async () => {
   await comCasa(async ({ raiz, env, casa }) => {
     const dirs = await registrarDoisProjetos(casa, raiz)
     await ativar(env, 'sessao-r3-corre', dirs.alfa)
@@ -616,25 +626,33 @@ test('rodada 3 (a): corrida residual: a dona volta ao projeto só no ciclo local
     await turno(env, 'sessao-r3-corre', dirs.beta, 'Meu objetivo é migrar o cadastro OBJ-R3C-BETA para o servidor novo.')
     await semLancar('sincronização da viagem', () => sincronizarMissoesDuraveis(casa))
     assert.equal(linhaDaMissao(casa, corre.missionId)?.corpo?.lease, null, 'controle: a estacionada tem lease livre no banco')
-    // Volta a Alfa sem varredura: a geração 2 e o lease da volta existem só no ciclo local.
+    // Volta a Alfa sem varredura: antes, a geração 2 e o lease existiam só no ciclo local (a janela da corrida).
     await turno(env, 'sessao-r3-corre', dirs.alfa, 'voltando ao inventário')
     const deVolta = await sessaoDe(casa, 'sessao-r3-corre')
     assert.equal(deVolta.missionId, corre.missionId, 'controle: a volta retomou a missão de Alfa')
-    assert.equal(deVolta.generation, 2, 'controle: a volta subiu a geração local')
-    assert.equal(linhaDaMissao(casa, corre.missionId)?.corpo?.generation, 1, 'controle: o banco ainda não tem a geração da volta')
+    assert.equal(deVolta.generation, 2)
+    const naVolta = linhaDaMissao(casa, corre.missionId)
+    assert.equal(naVolta?.corpo?.generation, 2, 'a volta não gravou a geração no banco: a janela da corrida segue aberta')
+    assert.equal(naVolta.corpo.lease?.sessionId, deVolta.id, 'a volta não adquiriu o lease no banco antes da varredura')
     await ativar(env, 'sessao-r3-ganha', dirs.alfa)
     await turno(env, 'sessao-r3-ganha', dirs.alfa, `retome ${corre.missionId}`)
     const ganha = await sessaoDe(casa, 'sessao-r3-ganha')
-    assert.equal(ganha.missionId, corre.missionId, 'controle: o lease livre no banco deixou a outra sessão adotar')
-    assert.equal(linhaDaMissao(casa, corre.missionId)?.corpo?.generation, 2, 'controle: empate de geração com o ciclo local da dona')
+    assert.notEqual(ganha.missionId, corre.missionId, 'a outra sessão adotou a missão cujo lease a dona acabou de adquirir: posse dupla')
+    const depoisDaAdocao = linhaDaMissao(casa, corre.missionId)
+    assert.equal(depoisDaAdocao?.corpo?.lease?.sessionId, deVolta.id, 'a adoção recusada mexeu no lease')
+    assert.equal(depoisDaAdocao.corpo.generation, 2, 'a adoção recusada mexeu na geração')
+    // K4: a adoção recusada por lease vivo vira vínculo: a sessão entra na lista, sem lease e sem escrita.
+    const vinculadas = (depoisDaAdocao.corpo.linkedSessions ?? []).map((item) => item.sessionId)
+    assert.ok(vinculadas.includes(ganha.id), `K4: a sessão que pediu a missão com lease vivo não ficou vinculada (vinculadas: ${vinculadas.join(', ')})`)
+    assert.ok(vinculadas.includes(deVolta.id), 'K4: a dona do lease não está entre as sessões vinculadas')
+    assert.deepEqual(ganha.linkedMissions, [corre.missionId], 'K4: o vínculo não ficou na sessão local')
     const daDona = linhaDoObjetivoVivo(contextoDe(await perguntar(env, 'sessao-r3-corre', dirs.alfa, 'onde paramos com o inventário?')))
-    assert.doesNotMatch(daDona, /OBJ-R3C do/, `a dona pôs em foco, na mesma geração, a missão cujo lease no banco é de outra sessão (veio: ${daDona})`)
-    const daNova = linhaDoObjetivoVivo(contextoDe(await perguntar(env, 'sessao-r3-ganha', dirs.alfa, 'onde paramos com o inventário?')))
-    assert.match(daNova, /OBJ-R3C do/, `a adotante perdeu a missão do turno (veio: ${daNova || 'nada'})`)
+    assert.match(daDona, /OBJ-R3C do/, `a dona, com o lease, perdeu a missão do turno (veio: ${daDona || 'nada'})`)
     await semLancar('sincronização depois da corrida', () => sincronizarMissoesDuraveis(casa))
     const depois = linhaDaMissao(casa, corre.missionId)
-    assert.equal(depois?.corpo?.lease?.sessionId, ganha.id, 'a varredura da dona tomou de volta o lease da adotante')
+    assert.equal(depois?.corpo?.lease?.sessionId, deVolta.id, 'a varredura trocou o dono do lease')
     assert.match(depois?.objetivo ?? '', /OBJ-R3C do/)
+    assert.ok((depois.corpo.linkedSessions ?? []).some((item) => item.sessionId === ganha.id), 'K4: a gravação inteira da dona apagou o vínculo da outra sessão')
   })
 })
 

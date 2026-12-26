@@ -328,12 +328,18 @@ function objetivoDeclarado(prompt) {
 
 // Sem objetivo declarado, o primeiro pedido de verdade descreve a sessao.
 // Pula saudacao, aceite curto e confirmacao ("ok", "pode fazer", "continua").
+// EN5.5b (K18, K21): pergunta também não vira objetivo, então não cria missão ("onde paramos?", "o que é X?"
+// são consulta e conversa, não trabalho com continuidade). Só a frase que não termina em interrogação conta;
+// a missão nasce do primeiro pedido de trabalho, do objetivo declarado ou do compromisso (prazo, próxima
+// ação). Escolha conservadora: o pedido de trabalho escrito como pergunta ("pode revisar o PR?") espera o
+// próximo pedido ou o objetivo declarado; nada se perde, só não nasce missão de uma pergunta.
 const ACEITE_CURTO = /^(?:ok|okay|blz|beleza|sim|nao|não|vai|pode|pode ir|pode fazer|isso|certo|show|valeu|obrigado|obg|continua|contin[ue]a|segue|prossiga|manda|faz|feito|top|perfeito|otimo|ótimo|entendi|uhum|ta|tá|ta bom|tá bom)\b[\s.!]*$/i
+const PERGUNTA = /\?[\s"'”’)\]]*$/u
 function resumoDoPedido(prompt) {
   const sentence = prompt
     .split(/(?:\r?\n)+|(?<=[.!?])\s+/u)
     .map((item) => item.trim())
-    .find((item) => item.length >= 12 && /\p{L}/u.test(item) && !ACEITE_CURTO.test(item))
+    .find((item) => item.length >= 12 && /\p{L}/u.test(item) && !ACEITE_CURTO.test(item) && !PERGUNTA.test(item))
   return sentence ? texto(sentence, 240) : null
 }
 

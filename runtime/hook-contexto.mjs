@@ -33,7 +33,7 @@ import { contextoFluxosOvercore } from './overcore-task-flow.mjs'
 import { casaDoOmni } from './memoria.mjs'
 import { registrarDegradacao } from './casa/banco.mjs'
 import { maquinaDoContrato } from './percepcao/normalizar.mjs'
-import { leitorDoRegistroProjetos, resolverProjeto } from './percepcao/projetos.mjs'
+import { citacoesDeProjeto, leitorDoRegistroProjetos, resolverProjeto } from './percepcao/projetos.mjs'
 import { processarExperiencia } from './pipeline-memoria.mjs'
 import { lerPersonalidadeAtiva } from './personalidade.mjs'
 import { resumirFeedbackPersonalidade } from './feedback-personalidade.mjs'
@@ -571,6 +571,10 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
     falhas
   )
   const projetoDoTurno = percepcaoDoProjeto?.resolucao?.estado === 'resolvido' ? percepcaoDoProjeto.resolucao.projetoId : null
+  // EN5.5b (comparação explícita entre projetos): só a fala do dono cita, e só pelo ID exato do registro; o
+  // montador valida contra o registro carregado (projetosSolicitadosValidos). É consulta: o projeto pedido
+  // entra no contexto do turno, sem mudar o projeto da sessão nem transferir lease de nada.
+  const falaDoDonoNoTurno = textoEhNaoDono(intencao, { fronteiraWhatsapp: fronteiraWhatsappDoProcesso() }) ? null : falaDoDono(intencao)
   const [contexto, persona, automacao, auditoriaSistema, tarefasExternas] = await Promise.all([
     tentarComponente(
       casa,
@@ -582,7 +586,8 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
         sessionId: typeof input.session_id === 'string' ? input.session_id : undefined,
         registroProjetos: percepcaoDoProjeto?.registro ?? null,
         // EN5.5 (rodada 3, c): o ID exato citado pelo dono é consulta no turno; texto de não dono não cita.
-        missoesCitadas: textoEhNaoDono(intencao, { fronteiraWhatsapp: fronteiraWhatsappDoProcesso() }) ? [] : citacoesDeMissao(falaDoDono(intencao))
+        missoesCitadas: falaDoDonoNoTurno === null ? [] : citacoesDeMissao(falaDoDonoNoTurno),
+        projetosSolicitados: falaDoDonoNoTurno === null ? [] : citacoesDeProjeto(falaDoDonoNoTurno)
       }),
       falhas
     ),

@@ -150,10 +150,13 @@ async function carregarCicloDoTurno(home, { sessionId = null, projectId = null }
       .filter(({ missao, focused }) => (focused && !dormenteNoTurno(missao)) || solicitados.has(projetoDeclarado(missao.payload?.projectId)))
     const consultadas = escopo.projetoAtual === null ? [] : missoes.filter((missao) => citadas.has(missao.id) && projetoDeclarado(missao.payload?.projectId) === escopo.projetoAtual)
     const comConsulta = consultadas.length > 0
-    const paraOTurno = (missao, focused) => ({ id: missao.id, state: missao.state, updatedAt: missao.updatedAt, objective: missao.objective, currentStep: typeof missao.payload.currentStep === 'string' ? missao.payload.currentStep : null, focused })
+    // EN5.5b (comparação explícita): item de OUTRO projeto pedido pelo ID do registro vai marcado `requested`;
+    // o compositor o mostra como consulta, ao lado da missão em foco, sem tomar o foco nem a posse.
+    const pedidoDeOutro = (projectId) => projectId !== null && solicitados.has(projectId) && projectId !== escopo.projetoAtual
+    const paraOTurno = (missao, focused) => ({ id: missao.id, state: missao.state, updatedAt: missao.updatedAt, objective: missao.objective, currentStep: typeof missao.payload.currentStep === 'string' ? missao.payload.currentStep : null, focused, requested: pedidoDeOutro(projetoDeclarado(missao.payload?.projectId)) })
     const proprias = [
       ...elegiveis.filter(({ missao }) => !consultadas.includes(missao)).map(({ missao, focused }) => paraOTurno(missao, focused && !comConsulta)),
-      ...locaisSemLinha(linhas, terminais).map((sessao) => (comConsulta ? { ...sessao, focused: false } : sessao))
+      ...locaisSemLinha(linhas, terminais).map((sessao) => ({ ...sessao, focused: comConsulta ? false : sessao.focused, requested: pedidoDeOutro(projetoDeclarado(sessao.projectId)) }))
     ]
     return { ...local, sessions: [...consultadas.map((missao) => paraOTurno(missao, true)), ...proprias] }
   } catch (erro) {
@@ -208,8 +211,11 @@ const fontesFixas = {
 // taskId e environmentId, então rankMemories e o ciclo o recebem por um fecho criado a cada chamada.
 // EN5.3 (C4, comparação solicitada): canal EXPLÍCITO. options.projetosSolicitados (IDs do registro)
 // é o único jeito de pedir outro projeto no turno; o que não for string não vazia nem ID do registro
-// carregado é ignorado. Nada é derivado do texto do pedido: detectar intenção de comparar é roteamento
-// (EN5.5). O hook não passa a lista.
+// carregado é ignorado. Nada é derivado do texto do pedido por nome ou palavra: detectar intenção de
+// comparar é roteamento (EN5.5).
+// EN5.5b: o hook passa a lista com os IDs EXATOS do registro citados na fala do dono (citacoesDeProjeto,
+// percepcao/projetos.mjs); a validação contra o registro carregado continua aqui. É só consulta: o projeto
+// pedido entra no turno, nada muda no ciclo nem no lease.
 function projetosSolicitadosValidos(lista, registroProjetos) {
   if (!Array.isArray(lista) || !Array.isArray(registroProjetos?.projetos)) return []
   const ids = new Set(registroProjetos.projetos.map((projeto) => projeto?.id))

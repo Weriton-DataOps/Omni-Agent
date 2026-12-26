@@ -175,35 +175,100 @@ function tomadaPorOutra(linha, sessionId, geracaoLocal) {
     (typeof dono === 'string' && dono !== '' && dono !== sessionId)
 }
 
-/**
- * EN5.5 (B; rodada 3, a e b): o que fazer na volta a um projeto. Sempre confere o banco pelo ID:
- * - missão terminal no banco, ou tomada por outra sessão: não retoma nem reabre; o projeto ganha missão
- *   nova, com ID que não colide com o terminal/tomado;
- * - estacionado inteiro: retoma do estacionamento (banco fora não impede: os campos estão aqui, e a loja
- *   recusa a gravação se outra sessão tiver tomado a missão no meio);
- * - identidade leve: retoma com os campos da linha ativa; banco fora deixa a recuperação PENDENTE (ID e
- *   geração conservados, campos a ler de novo, nada gravado por cima);
- * - nada estacionado: a missão ativa DELA para o projeto no banco (sessão gravada antes da identidade
- *   leve), senão missão nova.
- */
-function decidirRetomada(session, projectId, guardado, recuperar) {
-  if (guardado) {
-    const { ok, linha } = lerDoBanco(recuperar, { missionId: guardado.missionId, sessionId: session.id, projectId })
-    if (ok && linha && (terminal(linha) || tomadaPorOutra(linha, session.id, guardado.generation))) return { tipo: 'nova', evitar: guardado.missionId }
-    if (guardado.leve !== true) return { tipo: 'retomar', ...guardado }
-    if (!ok) return { tipo: 'pendente', missionId: guardado.missionId, generation: guardado.generation, startedAt: guardado.startedAt }
-    const valida = ativa(linha) && linha.id === guardado.missionId
-    return {
-      tipo: 'retomar',
-      missionId: guardado.missionId,
-      generation: Math.max(geracaoValida(guardado.generation) ? guardado.generation : 1, valida && geracaoValida(linha.payload?.generation) ? linha.payload.generation : 1),
-      ...(valida ? camposDaLinha(linha) : {}),
-      startedAt: typeof guardado.startedAt === 'string' ? guardado.startedAt : (valida ? linha.createdAt : null)
-    }
+// EN5.5b: a aquisição do lease na fonte canônica (adquirirLeaseDaMissao, compare-and-set), injetada pelo
+// ciclo. Exceção conta como banco fora.
+function adquirirNoBanco(adquirir, pedido) {
+  try {
+    const resposta = adquirir(pedido)
+    if (objeto(resposta) && resposta.ok === true && ativa(resposta.missao)) return { ok: true, missao: resposta.missao }
+    return { ok: false, motivo: typeof resposta?.motivo === 'string' ? resposta.motivo : 'recusada' }
+  } catch {
+    return { ok: false, motivo: 'banco-fora' }
   }
-  const { ok, linha } = lerDoBanco(recuperar, { missionId: null, sessionId: session.id, projectId })
-  if (!ok || !ativa(linha) || linha.payload?.sessionId !== session.id || linha.payload?.projectId !== projectId || tomadaPorOutra(linha, session.id, null)) return { tipo: 'nova', evitar: null }
-  return { tipo: 'retomar', missionId: linha.id, generation: geracaoValida(linha.payload?.generation) ? linha.payload.generation : 1, ...camposDaLinha(linha), startedAt: linha.createdAt }
+}
+
+const geracaoDaLinha = (linha) => (geracaoValida(linha?.payload?.generation) ? linha.payload.generation : 1)
+const camposDoGuardado = (guardado) => Object.fromEntries(CAMPOS_VIVOS.map((campo) => [campo, campo === 'openTasks' ? [...(guardado.openTasks ?? [])] : (guardado[campo] ?? null)]))
+
+// Campos locais da sessão para a loja registrar como conflito (só os que divergem da linha ficam lá).
+const camposLocais = (fonte) => Object.fromEntries(CAMPOS_VIVOS.map((campo) => [campo, campo === 'openTasks' ? [...(Array.isArray(fonte?.openTasks) ? fonte.openTasks : [])] : (fonte?.[campo] ?? null)]))
+
+function registrarConflitoLocal(conflito, { missionId, sessionId, generation, campos, at }) {
+  try {
+    conflito({ missionId, sessionId, generation, campos, at })
+  } catch {
+    // banco fora: o conflito não fica registrado, mas nada é gravado por cima da missão alheia
+  }
+}
+
+/**
+ * EN5.5 (B; rodada 3, a e b) e EN5.5b (escopo adicional da Trama): o que fazer na volta a um projeto. Sempre
+ * confere o banco pelo ID e, antes de a sessão local assumir geração e lease, ADQUIRE o lease na fonte
+ * canônica pelo mesmo compare-and-set da adoção (adquirirLeaseDaMissao). Antes, a volta subia a geração só
+ * no ciclo local, com o lease ainda null no SQLite: outra sessão adotava na janela e o escritor antigo
+ * gravava geração maior por cima. Agora:
+ * - missão terminal no banco, ou tomada por outra sessão (geração maior ou lease vivo alheio): não retoma
+ *   nem reabre; o projeto ganha missão nova, com ID que não colide; os campos locais divergentes de um
+ *   estacionado inteiro viram conflito explícito na linha alheia (`perdida`);
+ * - linha ativa, livre ou da própria sessão: adquire; com a posse gravada, retoma com a geração e o lease
+ *   que o banco gravou (campos do estacionado inteiro, senão os da linha); recusa por lease vivo ou outro
+ *   projeto: missão nova (como acima); linha mudou entre a leitura e a aquisição: lê e tenta de novo uma vez,
+ *   depois fica pendente;
+ * - sem linha no banco (a missão nunca chegou lá): ninguém pode tê-la adotado; retoma localmente com a
+ *   geração seguinte e a primeira varredura a insere como dona;
+ * - banco fora (na leitura ou na aquisição): PENDENTE. A sessão conserva a identidade e os campos do
+ *   estacionado inteiro (nada se perde), mas não assume posse durável: a geração não sobe, a varredura não
+ *   grava a missão viva (recoveryPending) e cada evento tenta adquirir de novo (recuperarPendente);
+ * - nada estacionado: a missão ativa DELA para o projeto no banco (sessão gravada antes da identidade leve),
+ *   pelo mesmo caminho de aquisição; senão missão nova.
+ * Devolve a geração FINAL (a que a sessão passa a ter).
+ */
+function decidirRetomada(session, projectId, guardado, { recuperar, adquirir }, at) {
+  const pendente = (linha) => ({
+    tipo: 'pendente',
+    missionId: guardado?.missionId ?? linha.id,
+    generation: guardado ? (geracaoValida(guardado.generation) ? guardado.generation : 1) : geracaoDaLinha(linha),
+    ...(guardado && guardado.leve !== true ? camposDoGuardado(guardado) : {}),
+    startedAt: typeof guardado?.startedAt === 'string' ? guardado.startedAt : (linha?.createdAt ?? null)
+  })
+  let ultima = null
+  for (let tentativa = 0; tentativa < 2; tentativa += 1) {
+    const { ok, linha } = lerDoBanco(recuperar, { missionId: guardado?.missionId ?? null, sessionId: session.id, projectId })
+    ultima = linha
+    if (guardado) {
+      if (!ok) return pendente(null)
+      if (linha && (terminal(linha) || tomadaPorOutra(linha, session.id, guardado.generation))) return { tipo: 'nova', evitar: guardado.missionId, perdida: terminal(linha) ? null : linha }
+      if (!linha) {
+        return {
+          tipo: 'retomar',
+          missionId: guardado.missionId,
+          generation: (geracaoValida(guardado.generation) ? guardado.generation : 1) + 1,
+          ...(guardado.leve !== true ? camposDoGuardado(guardado) : {}),
+          startedAt: typeof guardado.startedAt === 'string' ? guardado.startedAt : null
+        }
+      }
+    } else if (!ok || !ativa(linha) || linha.payload?.sessionId !== session.id || linha.payload?.projectId !== projectId || tomadaPorOutra(linha, session.id, null)) {
+      return { tipo: 'nova', evitar: null }
+    }
+    const adquirida = adquirirNoBanco(adquirir, { missionId: linha.id, projectId, sessionId: session.id, lido: linha, at })
+    if (adquirida.ok) {
+      const gravada = adquirida.missao
+      const campos = guardado && guardado.leve !== true ? camposDoGuardado(guardado) : camposDaLinha(gravada)
+      return {
+        tipo: 'retomar',
+        missionId: linha.id,
+        generation: geracaoDaLinha(gravada),
+        lease: leaseValido(gravada.payload?.lease) ? gravada.payload.lease : null,
+        ...campos,
+        startedAt: typeof guardado?.startedAt === 'string' ? guardado.startedAt : (gravada.createdAt ?? linha.createdAt)
+      }
+    }
+    if (adquirida.motivo === 'banco-fora') return pendente(linha)
+    if (adquirida.motivo === 'mudou-desde-a-leitura') continue
+    return { tipo: 'nova', evitar: linha.id, perdida: linha }
+  }
+  // Duas corridas seguidas entre a leitura e a aquisição: não assume nada; a próxima leitura decide.
+  return pendente(ultima)
 }
 
 const camposVazios = () => ({ objective: null, currentStep: null, nextAction: null, dueAt: null, scheduledAt: null, openTasks: [] })
@@ -221,8 +286,11 @@ const camposVazios = () => ({ objective: null, currentStep: null, nextAction: nu
  * EN5.5 (B): `recuperar({ missionId, sessionId, projectId })` lê a missão no banco e `guardar(missao)` grava
  * a estacionada antes de ela perder os campos pesados. Os dois são injetados pelo ciclo; aqui a regra
  * continua pura.
+ * EN5.5b: `adquirir(pedido)` adquire o lease no omni.db (compare-and-set) antes de a sessão retomar uma
+ * missão que já está no banco; `conflito(pedido)` registra na linha alheia os campos locais divergentes
+ * quando a missão foi tomada por outra sessão.
  */
-export function trocarProjetoDaSessao(session, projectId, at, { recuperar = () => ({ ok: true, linha: null }), guardar = () => false } = {}) {
+export function trocarProjetoDaSessao(session, projectId, at, { recuperar = () => ({ ok: true, linha: null }), guardar = () => false, adquirir = () => ({ ok: false, motivo: 'banco-fora' }), conflito = () => undefined } = {}) {
   completarIdentidade(session)
   if (!projectId || session.projectId === projectId) return { acao: 'mantida', estacionado: null, missionId: session.missionId, generation: session.generation }
   if (!session.projectId) {
@@ -241,39 +309,70 @@ export function trocarProjetoDaSessao(session, projectId, at, { recuperar = () =
   }
   // EN5.5 (rodada 3, b): com a recuperação pendente, os campos da sessão estão vazios e não representam a
   // missão; ela estaciona só com a identidade (a linha durável fica como está).
-  estacionados[anterior] = session.recoveryPending?.missionId === session.missionId ? identidadeLeve(estacionada) : estacionada
+  // EN5.5b: a pendência com a cópia do estacionado inteiro (copia) tem campos válidos e estaciona inteira.
+  estacionados[anterior] = session.recoveryPending?.missionId === session.missionId && session.recoveryPending.copia !== true ? identidadeLeve(estacionada) : estacionada
   delete session.recoveryPending
   const guardado = objeto(estacionados[projectId]) ? estacionados[projectId] : null
   delete estacionados[projectId]
-  const decisao = decidirRetomada(session, projectId, guardado, recuperar)
+  const decisao = decidirRetomada(session, projectId, guardado, { recuperar, adquirir }, at)
+  delete session.objectiveReason
   if (decisao.tipo === 'retomar' || decisao.tipo === 'pendente') {
     Object.assign(session, camposVazios())
     for (const campo of CAMPOS_VIVOS) if (decisao[campo] !== undefined) session[campo] = campo === 'openTasks' ? [...(decisao.openTasks ?? [])] : decisao[campo]
     session.missionId = decisao.missionId
-    session.generation = (geracaoValida(decisao.generation) ? decisao.generation : 1) + 1
+    // EN5.5b: a geração é a que o banco gravou na aquisição (ou a seguinte, sem linha); pendente não sobe.
+    session.generation = geracaoValida(decisao.generation) ? decisao.generation : 1
     session.missionStartedAt = typeof decisao.startedAt === 'string' ? decisao.startedAt : at
-    if (decisao.tipo === 'pendente') session.recoveryPending = { missionId: decisao.missionId, since: at }
+    if (decisao.tipo === 'pendente') session.recoveryPending = { missionId: decisao.missionId, since: at, ...(decisao.objective !== undefined ? { copia: true } : {}) }
   } else {
+    if (decisao.perdida && guardado && guardado.leve !== true) {
+      registrarConflitoLocal(conflito, { missionId: guardado.missionId, sessionId: session.id, generation: guardado.generation, campos: camposLocais(guardado), at })
+    }
+    if (decisao.perdida) marcarPerdida(session, decisao.perdida, at)
     Object.assign(session, camposVazios())
     const id = idDaMissaoDoProjeto(session.id, projectId)
     session.missionId = decisao.evitar ? `${id}-${sha256(`${decisao.evitar}|${at}`).slice(0, 8)}` : id
     session.generation = 1
     session.missionStartedAt = at
   }
-  session.lease = { sessionId: session.id, acquiredAt: at }
+  session.lease = decisao.lease ?? { sessionId: session.id, acquiredAt: at }
   session.projectId = projectId
   session.parkedProjects = podarEstacionamento(session, estacionados, guardar)
   const acao = decisao.tipo === 'retomar' ? 'retomada' : decisao.tipo
   return { acao, estacionado: anterior, missionId: session.missionId, generation: session.generation }
 }
 
+// EN5.5b (perda do lease): a sessão guarda, explícito, que perdeu a missão e para quem (as últimas 10).
+const LIMITE_MISSOES_PERDIDAS = 10
+function marcarPerdida(session, linha, at) {
+  const anteriores = Array.isArray(session.lostMissions) ? session.lostMissions.filter(objeto) : []
+  const detentor = linha?.payload?.lease?.sessionId ?? linha?.payload?.sessionId ?? null
+  session.lostMissions = [...anteriores, { missionId: linha.id, generation: geracaoDaLinha(linha), holder: typeof detentor === 'string' ? detentor : null, at }].slice(-LIMITE_MISSOES_PERDIDAS)
+}
+
+// Missão nova com ID próprio para a sessão que perdeu a anterior: determinística pela missão perdida e pela
+// geração dela (reprocessar o mesmo evento não cria duas), sem campos (explicitamente sem objetivo até um
+// pedido de trabalho do dono) e com geração 1.
+function abrirMissaoPropria(session, perdida, at, { limpar = true } = {}) {
+  const base = session.projectId ? idDaMissaoDoProjeto(session.id, session.projectId) : idDaMissaoLegada(session.id)
+  if (limpar) Object.assign(session, camposVazios())
+  delete session.objectiveReason
+  session.missionId = `${base}-${sha256(`${perdida.missionId}|${perdida.generation}`).slice(0, 8)}`
+  session.generation = 1
+  session.lease = { sessionId: session.id, acquiredAt: at }
+  session.missionStartedAt = at
+}
+
 /**
- * EN5.5 (rodada 3, b): nova leitura da recuperação pendente (o ciclo chama a cada evento da sessão enquanto
- * ela existir). Banco fora: continua pendente. Linha ativa e da sessão: os campos voltam (o que a sessão
- * já preencheu no meio fica; pendências somadas) e a pendência acaba. Terminal ou tomada por outra sessão:
- * missão nova, sem reabrir nada. Sem linha: não há o que recuperar. Devolve o resultado ou null.
+ * EN5.5 (rodada 3, b) e EN5.5b: nova leitura da recuperação pendente (o ciclo chama a cada evento da sessão
+ * enquanto ela existir). Banco fora, ou linha que mudou entre a leitura e a aquisição: continua pendente.
+ * Linha ativa, livre ou da sessão: ADQUIRE o lease no banco (compare-and-set) e só então os campos voltam (o
+ * que a sessão já preencheu no meio fica; pendências somadas), com a geração e o lease que o banco gravou.
+ * Terminal, tomada por outra sessão ou lease vivo alheio: missão nova, sem reabrir nada; os campos locais
+ * divergentes viram conflito explícito na linha alheia. Sem linha: ninguém pode tê-la adotado; a sessão
+ * assume localmente com a geração seguinte. Devolve o resultado ou null.
  */
-export function recuperarPendente(session, at, { recuperar = () => ({ ok: false }) } = {}) {
+export function recuperarPendente(session, at, { recuperar = () => ({ ok: false }), adquirir = () => ({ ok: false, motivo: 'banco-fora' }), conflito = () => undefined } = {}) {
   const pendente = session?.recoveryPending
   if (!objeto(pendente) || pendente.missionId !== session.missionId) {
     if (session && 'recoveryPending' in session) delete session.recoveryPending
@@ -281,21 +380,60 @@ export function recuperarPendente(session, at, { recuperar = () => ({ ok: false 
   }
   const { ok, linha } = lerDoBanco(recuperar, { missionId: pendente.missionId, sessionId: session.id, projectId: session.projectId })
   if (!ok) return { resultado: 'pendente' }
-  delete session.recoveryPending
-  if (linha && (terminal(linha) || tomadaPorOutra(linha, session.id, session.generation - 1))) {
-    session.missionId = `${idDaMissaoDoProjeto(session.id, session.projectId)}-${sha256(`${pendente.missionId}|${at}`).slice(0, 8)}`
-    session.generation = 1
-    session.missionStartedAt = at
+  // Pendente de identidade leve: os campos da sessão são só o que ela preencheu durante a pendência (trabalho
+  // dela) e seguem com a missão nova. Pendente com a cópia do estacionado inteiro (`copia`): os campos são da
+  // missão alheia; os divergentes viram conflito na linha e a missão nova começa vazia.
+  const perder = (alheia) => {
+    delete session.recoveryPending
+    if (!terminal(alheia)) marcarPerdida(session, alheia, at)
+    if (pendente.copia === true && !terminal(alheia)) {
+      registrarConflitoLocal(conflito, { missionId: pendente.missionId, sessionId: session.id, generation: session.generation, campos: camposLocais(session), at })
+    }
+    abrirMissaoPropria(session, { missionId: pendente.missionId, generation: geracaoDaLinha(alheia) }, at, { limpar: pendente.copia === true })
     return { resultado: 'nova' }
   }
-  if (!ativa(linha)) return { resultado: 'sem-linha' }
-  const doBanco = camposDaLinha(linha)
+  if (linha && (terminal(linha) || tomadaPorOutra(linha, session.id, session.generation))) return perder(linha)
+  if (!ativa(linha)) {
+    delete session.recoveryPending
+    session.generation = (geracaoValida(session.generation) ? session.generation : 1) + 1
+    session.lease = { sessionId: session.id, acquiredAt: at }
+    return { resultado: 'sem-linha' }
+  }
+  const adquirida = adquirirNoBanco(adquirir, { missionId: linha.id, projectId: session.projectId, sessionId: session.id, lido: linha, at })
+  if (!adquirida.ok) {
+    if (adquirida.motivo === 'banco-fora' || adquirida.motivo === 'mudou-desde-a-leitura') return { resultado: 'pendente' }
+    return perder(linha)
+  }
+  delete session.recoveryPending
+  const gravada = adquirida.missao
+  const doBanco = camposDaLinha(gravada)
   for (const campo of CAMPOS_VIVOS) {
     if (campo === 'openTasks') session.openTasks = [...new Set([...doBanco.openTasks, ...(Array.isArray(session.openTasks) ? session.openTasks : [])])]
     else if (session[campo] === null || session[campo] === undefined) session[campo] = doBanco[campo]
   }
-  if (geracaoValida(linha.payload?.generation) && linha.payload.generation >= session.generation) session.generation = linha.payload.generation + 1
+  session.generation = geracaoDaLinha(gravada)
+  if (leaseValido(gravada.payload?.lease)) session.lease = gravada.payload.lease
   return { resultado: 'recuperada' }
+}
+
+/**
+ * EN5.5b (item 7, perda do lease): no início de cada pedido do dono, a sessão com missão gravável confere a
+ * posse na fonte canônica pelo ID. Outra sessão a adotou (geração maior ou lease vivo alheio): a sessão
+ * deixa de gravar e de executar sobre ela; os campos locais divergentes (o que ela ainda não tinha
+ * sincronizado) viram conflito explícito na linha alheia, a perda fica registrada (lostMissions) e ela abre
+ * missão nova com ID próprio, sem campos (explicitamente sem missão até um pedido de trabalho). Banco fora:
+ * nada muda (a loja recusa a gravação alheia de qualquer jeito). Terminal fica com a regra da rodada 3 (b).
+ * Devolve { resultado: 'perdida', missionId, novaMissionId } ou null.
+ */
+export function conferirPosse(session, at, { recuperar = () => ({ ok: false }), conflito = () => undefined } = {}) {
+  if (!session?.objective || session.recoveryPending || typeof session.missionId !== 'string') return null
+  const { ok, linha } = lerDoBanco(recuperar, { missionId: session.missionId, sessionId: session.id, projectId: session.projectId ?? null })
+  if (!ok || !linha || linha.id !== session.missionId || terminal(linha) || !tomadaPorOutra(linha, session.id, session.generation)) return null
+  const missionId = session.missionId
+  registrarConflitoLocal(conflito, { missionId, sessionId: session.id, generation: session.generation, campos: camposLocais(session), at })
+  marcarPerdida(session, linha, at)
+  abrirMissaoPropria(session, { missionId, generation: geracaoDaLinha(linha) }, at)
+  return { resultado: 'perdida', missionId, novaMissionId: session.missionId }
 }
 
 // EN5.5 (C, K1 "retomável por pedido explícito"): o prompt do dono cita o ID exato de uma missão
@@ -326,18 +464,31 @@ export function comandoDeRetomada(texto) {
  * banco gravou, campos da linha. Banco fora, recusa ou lease vivo: a sessão não adota e nada muda nela (a
  * citação segue como consulta no turno). A sessão que já tem objetivo não troca de missão.
  * Devolve { missionId, generation } ou null.
+ * EN5.5b (K4): recusa por lease VIVO de outra sessão vira VÍNCULO (`vincular`, no omni.db): a sessão fica na
+ * lista de sessões da missão, sem lease e sem escrita (vínculo não dá escrita), e guarda o ID em
+ * linkedMissions. A missão segue com um só ID e uma só posse.
  */
-export function adotarMissaoPedida(session, missionId, projectId, at, { recuperar = () => ({ ok: false }), adquirir = () => ({ ok: false }) } = {}) {
+const LIMITE_MISSOES_VINCULADAS = 10
+export function adotarMissaoPedida(session, missionId, projectId, at, { recuperar = () => ({ ok: false }), adquirir = () => ({ ok: false }), vincular = () => ({ ok: false }) } = {}) {
   if (!projectId || session.projectId !== projectId || session.objective || typeof missionId !== 'string' || missionId === session.missionId) return null
   const { ok, linha } = lerDoBanco(recuperar, { missionId, sessionId: null, projectId })
   if (!ok || !ativa(linha) || linha.id !== missionId || linha.payload?.projectId !== projectId) return null
-  let adquirida = null
-  try {
-    adquirida = adquirir({ missionId, projectId, sessionId: session.id, lido: linha, at })
-  } catch {
-    adquirida = null
+  const adquirida = adquirirNoBanco(adquirir, { missionId, projectId, sessionId: session.id, lido: linha, at })
+  if (!adquirida.ok) {
+    if (adquirida.motivo === 'lease-vivo') {
+      let vinculo = null
+      try {
+        vinculo = vincular({ missionId, projectId, sessionId: session.id, at })
+      } catch {
+        vinculo = null
+      }
+      if (vinculo?.ok === true) {
+        const anteriores = Array.isArray(session.linkedMissions) ? session.linkedMissions.filter((id) => typeof id === 'string' && id !== missionId) : []
+        session.linkedMissions = [...anteriores, missionId].slice(-LIMITE_MISSOES_VINCULADAS)
+      }
+    }
+    return null
   }
-  if (adquirida?.ok !== true || !ativa(adquirida.missao)) return null
   const gravada = adquirida.missao
   Object.assign(session, camposDaLinha(gravada))
   session.missionId = missionId
