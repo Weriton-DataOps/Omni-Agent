@@ -631,6 +631,9 @@ async function entradaPadrao() {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  // Processo curto do hook: uma conexão por banco no processo inteiro, fechada na saída (ver comBanco).
+  const { ativarConexaoPorProcesso } = await import('./casa/banco.mjs')
+  ativarConexaoPorProcesso()
   try {
     process.stdout.write(`${JSON.stringify(await tratarHook(await entradaPadrao()))}\n`)
   } catch (erro) {
