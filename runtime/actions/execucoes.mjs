@@ -158,10 +158,12 @@ export function criarExecucao(db, op, { slug = '', projeto = '', instrucao = '',
   })
   // O id tem o segundo e 2 bytes de sorte: várias execuções no mesmo segundo (a ponte importando a caixa)
   // podem sortear o mesmo sufixo. Com o id já usado, sorteia outro, como em resumos.mjs; o formato
-  // (ID_EXECUCAO) não muda. Só depois de 8 azares seguidos é que a execução não nasce.
+  // (ID_EXECUCAO) não muda. Só depois de 8 azares seguidos é que a execução não nasce, sem gravar nada.
+  // op.gerarId existe só para o teste tornar a repetição determinística; em produção o sorteio é o novoId.
+  const gerarId = typeof op?.gerarId === 'function' ? op.gerarId : novoId
   let ex = null
   for (let tentativa = 0; tentativa < 8 && !ex; tentativa++) {
-    const candidata = montar(novoId(agora))
+    const candidata = montar(conferirId(gerarId(agora)))
     const doc = idDoDocumento(candidata.id)
     const gravou = escrever(db, c, [doc], (ler, gravar) => {
       if (ler(doc, { opcional: true }) !== null) return false

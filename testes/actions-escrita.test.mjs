@@ -165,6 +165,51 @@ test('edição à mão no disco antes da escrita não se perde; visto limpa o Pr
   })
 })
 
+// 26/12 (revisão Trama 1aa9): a repetição forçada por um gerador injetado só no teste (op.gerarId), sem depender
+// da sorte do sorteio: o id repetido sorteia outro, e 8 repetições seguidas recusam sem gravar nada.
+const ID_A = '20261105-090000-aaaa'
+const ID_B = '20261105-090000-bbbb'
+const gerador = (...ids) => { const fila = [...ids]; return () => fila.length > 1 ? fila.shift() : fila[0] }
+const execucoesNoBanco = (db) => db.prepare("SELECT id, conteudo FROM documentos WHERE id LIKE 'actions/execucoes/%' AND apagado_em IS NULL").all()
+
+test('execução: id repetido (determinístico) sorteia outro e a anterior fica intacta', () => {
+  comCasa(({ banco, tela }) => {
+    banco((db) => {
+      const primeira = criarExecucao(db, { ...tela, gerarId: gerador(ID_A) }, { projeto: 'Omni', instrucao: 'demanda um' })
+      assert.equal(primeira.id, ID_A)
+      let segunda
+      try {
+        segunda = criarExecucao(db, { ...tela, gerarId: gerador(ID_A, ID_B) }, { projeto: 'Omni', instrucao: 'demanda dois' })
+      } catch (e) {
+        assert.fail(`o id repetido recusou a demanda em vez de sortear outro (${e.message})`)
+      }
+      assert.equal(segunda.id, ID_B, 'com o primeiro id já usado, a segunda nasce com o próximo sorteado')
+      const docs = execucoesNoBanco(db)
+      assert.equal(docs.length, 2, 'duas demandas, duas execuções')
+      assert.equal(JSON.parse(docs.find((d) => d.id.endsWith(`${ID_A}.json`)).conteudo).instrucao, 'demanda um', 'a anterior não foi sobrescrita')
+    })
+  })
+})
+
+test('execução: 8 repetições seguidas recusam sem gravar nem duplicar, e a demanda nasce na tentativa seguinte', () => {
+  comCasa(({ banco, tela }) => {
+    banco((db) => {
+      criarExecucao(db, { ...tela, gerarId: gerador(ID_A) }, { projeto: 'Omni', instrucao: 'demanda um' })
+      let chamadas = 0
+      const sempreA = () => { chamadas += 1; return ID_A }
+      assert.throws(() => criarExecucao(db, { ...tela, gerarId: sempreA }, { projeto: 'Omni', instrucao: 'demanda dois' }), /execução já existe/,
+        'esgotadas as tentativas, a criação recusa com o motivo estável')
+      assert.equal(chamadas, 8, 'tentou exatamente 8 ids antes de desistir')
+      const depois = execucoesNoBanco(db)
+      assert.equal(depois.length, 1, 'a recusa não gravou execução nova')
+      assert.equal(JSON.parse(depois[0].conteudo).instrucao, 'demanda um', 'nem sobrescreveu a existente')
+      const refeita = criarExecucao(db, { ...tela, gerarId: gerador(ID_B) }, { projeto: 'Omni', instrucao: 'demanda dois' })
+      assert.equal(refeita.id, ID_B, 'a mesma demanda, tentada de novo, nasce uma vez')
+      assert.equal(execucoesNoBanco(db).filter((d) => JSON.parse(d.conteudo).instrucao === 'demanda dois').length, 1, 'sem duplicar a demanda')
+    })
+  })
+})
+
 // rodada de mutação de 06/11: tirar a trava "execução já existe" não derrubava nenhum teste. O id é o segundo
 // + 2 bytes aleatórios, então no mesmo segundo o sufixo repete (aniversário: ~300 criações dão 50%; com 1000
 // a chance de não repetir é e^-7,6 em 1000). Desde 26/12 o sufixo repetido não recusa mais a execução (a ponte
