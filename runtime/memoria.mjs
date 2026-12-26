@@ -1015,6 +1015,33 @@ export async function marcarMemoriaObsoleta(casa, id, reason = 'explicit-owner-o
   }
 }
 
+/**
+ * EN5.11: tira de uso só o aprendizado que o próprio runtime gravou (fonte atribuída, com a referência dele
+ * na evidência). Memória do dono que coincidiu com o texto, ou de outra fonte, nunca é retirada por aqui.
+ */
+export async function retirarAprendizadoAtribuido(casa, { memoryId, reference, reason } = {}) {
+  if (typeof memoryId !== 'string' || !memoryId || !/^[a-f0-9]{64}$/.test(reference || '')) {
+    throw new Error('Retirada de aprendizado sem memória ou referência.')
+  }
+  const liberar = await adquirirTrava(casa)
+  try {
+    const carregada = await carregarSemTrava(casa)
+    const memoria = carregada.memory
+    const item = [...memoria.confirmed, ...memoria.candidates].find((memory) => memory.id === memoryId)
+    if (!item) return { result: 'not-found', memory: null }
+    const proprio = item.source === 'runtime-attributed-learning-v1' &&
+      (item.evidence ?? []).some((evidencia) => evidencia?.reference === reference)
+    if (!proprio) return { result: 'not-own', memory: null }
+    const agora = new Date().toISOString()
+    arquivar(memoria, item, 'obsolete', reason, agora)
+    retirarAtiva(memoria, item.id)
+    await gravar(casa, memoria)
+    return { result: 'retired', memory: item, archived: true }
+  } finally {
+    await liberar()
+  }
+}
+
 export async function consolidarMemorias(casa, ids, text, type = 'semantic') {
   const uniqueIds = [...new Set(Array.isArray(ids) ? ids : [])]
   const normalizedText = typeof text === 'string' ? text.trim() : ''

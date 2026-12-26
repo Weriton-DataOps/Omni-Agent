@@ -20,11 +20,12 @@ import {
 } from './evolucao.mjs'
 import { RESULTADO_RECUSADO } from './conferencia-raiz.mjs'
 import { lerChaveIsolamento } from './ramo-isolado.mjs'
-import { marcarArtefatoAusente, registrarLicoesDasEntidades } from './registro-entidades.mjs'
+import { leitorDecisoesDoDono, marcarArtefatoAusente, registrarLicoesDasEntidades } from './registro-entidades.mjs'
 import { verificarIntegridadeRelease } from './integridade-release.mjs'
 import { criarSolicitacaoDelegacao } from './porta-delegacao.mjs'
 import { cancelamentosSemLeituraDeVolta } from './leitura-delegacoes.mjs'
-import { aprenderMelhoria } from './aprendizado-resultados.mjs'
+import { aprenderMelhoria, referenciaDaLicao } from './aprendizado-resultados.mjs'
+import { retirarAprendizadoAtribuido } from './memoria.mjs'
 import {
   capturarBaselineReleaseOperacional,
   confirmarRuntimeCarregado,
@@ -450,10 +451,13 @@ export async function sincronizarAutomacaoMelhorias(casa, { at } = {}) {
 
 // EN3.5: resultados da materialização isolada que deixam o job em preparado, esperando o dono:
 // vazamento no checkout (a materialização isolada se desliga), chave desligada e entidade ambígua.
+// EN5.10c: a decisão do dono que chega com o job já na série (inclusive com o efeito em voo, desfeito)
+// também tira o job da fila serial, sem nova tentativa: quem decidiu foi o dono.
 const MATERIALIZACAO_AGUARDA_DONO = new Set([
   'isolated-tree-leaked',
   'isolated-materialization-disabled',
-  'ambiguous-entity'
+  'ambiguous-entity',
+  'owner-decision'
 ])
 // Preparado que a chave do isolamento explica: com a chave religada pelo dono, a causa deixou de
 // valer e o job retoma a materialização. Entidade ambígua não retoma sozinha: espera o dono (V2).
@@ -474,7 +478,8 @@ function proximaEspera(policy, tentativas, timestamp) {
 export async function materializarMelhoriaComBaselineConfigurada(casa, candidateId, {
   at,
   captureBaseline = capturarBaselineReleaseOperacional,
-  materialize = materializarMelhoriaIsolada
+  materialize = materializarMelhoriaIsolada,
+  aoEfetuar
 } = {}) {
   const timestamp = agora(at)
   const cycle = await lerCicloOperacional(casa)
@@ -567,7 +572,11 @@ export async function materializarMelhoriaComBaselineConfigurada(casa, candidate
   }
   let result
   try {
-    result = await materialize(casa, candidateId, { baseline: captured.baseline, at: timestamp })
+    result = await materialize(casa, candidateId, {
+      baseline: captured.baseline,
+      at: timestamp,
+      ...(aoEfetuar ? { aoEfetuar } : {})
+    })
   } catch (error) {
     result = {
       result: 'materialization-failed',
@@ -581,7 +590,7 @@ export async function materializarMelhoriaComBaselineConfigurada(casa, candidate
       const job = store.jobs.find((item) => item.candidateId === candidateId && item.state === 'baseline-captured')
       if (!job) return null
       job.state = PREPARED_STATE
-      job.reasonFingerprint = hash(`${PREPARED_STATE}:${result.result}`)
+      job.reasonFingerprint = hash(`${PREPARED_STATE}:${result.result}${result.effect ? `:${result.effect}` : ''}`)
       job.retryAt = null
       job.releaseRetryAt = null
       job.updatedAt = timestamp
@@ -652,8 +661,29 @@ export async function ativarAprendizadosOperacionais(casa, { candidateId, at } =
   const { store: cycle } = await lerCicloOperacionalSemGravar(casa)
   const timestamp = agora(at)
   const receipts = []
+  // EN5.11: a lição é fluxo próprio, mas segue a mesma decisão do dono do portão do artefato (registro e
+  // ledger): candidata vetada não liga lição, e a lição que ela já tinha (gravada pelo runtime) sai de uso.
+  // O registro é lido uma vez por ativação, e só se houver candidata; sem conseguir ler, nada é ligado.
+  let decisaoDoDono = null
   for (const candidate of cycle.improvementCandidates) {
     if (candidateId && candidate.id !== candidateId) continue
+    let decisao
+    try {
+      decisaoDoDono ??= await leitorDecisoesDoDono(casa)
+      decisao = await decisaoDoDono(candidate)
+    } catch {
+      return { result: 'owner-decision-unverified', memoryIds: [] }
+    }
+    if (decisao) {
+      if (decisao.lessonMemoryId) {
+        await retirarAprendizadoAtribuido(casa, {
+          memoryId: decisao.lessonMemoryId,
+          reference: referenciaDaLicao(candidate),
+          reason: 'owner-decision-of-entity'
+        }).catch(() => undefined)
+      }
+      continue
+    }
     const receipt = await aprenderMelhoria(casa, candidate)
     if (receipt) receipts.push({ candidate, receipt })
   }

@@ -34,6 +34,9 @@ export async function aprenderResultado(casa, input) {
   return { result: memoryIds.length ? 'learned' : 'refused', memoryIds }
 }
 
+/** Referência da lição de uma candidata na evidência da memória (EN5.11: quem a retira confere a autoria). */
+export const referenciaDaLicao = candidate => hash([candidate.id, candidate.fingerprint])
+
 export async function aprenderMelhoria(casa, candidate) {
   if (!['personality', 'procedure', 'eval'].includes(candidate?.destination)
     || !['ready', 'materialized-pending-release', 'installed-verified', 'loaded-verified'].includes(candidate.status)
@@ -42,7 +45,7 @@ export async function aprenderMelhoria(casa, candidate) {
   if (statement.length < 25 || statement.length > 900 || authority.test(statement) || pareceConterSegredo(statement)) return null
   const result = await registrarAprendizado(casa, {
     text: `Lição operacional observada: ${statement} Aplicar conforme a tarefa e as preferências atuais do proprietário; não amplia autorização.`,
-    type: 'procedural', scope: { type: 'user' }, reference: hash([candidate.id, candidate.fingerprint]),
+    type: 'procedural', scope: { type: 'user' }, reference: referenciaDaLicao(candidate),
     reasons: ['repeated-operational-observation', `candidate:${candidate.id}`, `occurrences:${candidate.occurrences}`]
   })
   return result.memory ? { memoryId: result.memory.id, candidateFingerprint: candidate.fingerprint } : null

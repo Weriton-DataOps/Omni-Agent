@@ -14,6 +14,7 @@ import { resolverImplementacaoOperacionalAuditoria } from './auditoria-autocorre
 import { validarSuite } from './eval-personalidade.mjs'
 import {
   commitarEntradaIsolada,
+  desfazerEfeitoIsolado,
   desfazerRefIsolada,
   desligarMaterializacaoIsolada,
   diferencasDoCheckout,
@@ -29,6 +30,7 @@ import {
   decisaoDoDonoDaCandidata,
   idDaEntidade,
   registrarArtefatoDaEntidade,
+  registrarEfeitoVetadoDaEntidade,
   registrarEntidadeDaCandidata
 } from './registro-entidades.mjs'
 
@@ -38,6 +40,11 @@ import {
  * que chegou só pelo pacote também segura). Devolve null quando nada segura; senão a recusa, que quem
  * chama devolve antes do primeiro efeito. Sem conseguir ler a decisão, recusa (falha fechada). Cada
  * caminho consulta de novo sob a trava, imediatamente antes de gravar, para o veto concorrente.
+ * EN5.10c: e consulta uma terceira vez depois do efeito (rechecagem compensatória); com veto, desfaz só
+ * o efeito próprio e anota vetado-durante-o-efeito na entidade. Ordem das travas: a do repositório é
+ * sempre a de fora; ciclo, ledger e registro são folhas (tomadas uma de cada vez, nunca uma dentro da
+ * outra, e nunca antes da do repositório). Quem veta toma só ledger e depois registro, em sequência, e
+ * nunca a do repositório: o veto não espera o efeito e não há ciclo de espera.
  */
 export async function portaoDecisaoDoDono(casa, candidate) {
   const candidateId = candidate?.id ?? null
@@ -118,6 +125,46 @@ async function adquirirTravaRepositorio(root) {
     }
   }
   throw new Error('Outra materializacao do Omni esta alterando o repositorio canonico.')
+}
+
+async function gravarAtomico(path, id, texto) {
+  const temporary = `${path}.${process.pid}.${id}.desfaz.novo`
+  await writeFile(temporary, texto, 'utf8')
+  await rename(temporary, path)
+}
+
+/**
+ * EN5.10c: desfaz só o efeito próprio no arquivo do checkout. Se ninguém mexeu depois, o arquivo volta byte
+ * a byte; se outro mexeu (o dono à mão, por exemplo), sai só a entrada que este efeito escreveu, idêntica
+ * ao que foi gravado (a fundida volta ao que era); sem achá-la intacta, nada é tocado e o desfecho diz que
+ * ficou por causa da mudança alheia.
+ */
+async function desfazerArquivoProprio({ path, id, collection, original, escrito, entrada, anterior }) {
+  let atual
+  try {
+    atual = await readFile(path, 'utf8')
+  } catch {
+    return 'kept-foreign-change'
+  }
+  if (atual === escrito) {
+    await gravarAtomico(path, id, original)
+    return 'undone'
+  }
+  let documento
+  try {
+    documento = JSON.parse(atual)
+  } catch {
+    return 'kept-foreign-change'
+  }
+  const lista = documento?.[collection]
+  const indice = Array.isArray(lista)
+    ? lista.findIndex((item) => item?.id === entrada.id && JSON.stringify(item) === JSON.stringify(entrada))
+    : -1
+  if (indice === -1) return 'kept-foreign-change'
+  if (anterior) lista[indice] = anterior
+  else lista.splice(indice, 1)
+  await gravarAtomico(path, id, `${JSON.stringify(documento, null, 2)}\n`)
+  return 'undone'
 }
 
 async function validarRepositorio(repoRoot) {
@@ -277,7 +324,7 @@ async function marcarImplementacaoNecessaria(casa, id, candidate, sourceTarget) 
   }
 }
 
-export async function materializarMelhoriaOperacional(casa, id, repoRoot) {
+export async function materializarMelhoriaOperacional(casa, id, repoRoot, { aoEfetuar } = {}) {
   const root = await validarRepositorio(repoRoot)
   const cycle = await lerCicloOperacional(casa)
   const candidate = cycle.improvementCandidates.find((item) => item.id === id)
@@ -296,7 +343,8 @@ export async function materializarMelhoriaOperacional(casa, id, repoRoot) {
     const [directory, area, file, collection] = destination
     const portablePath = [directory, area, file].join('/')
     const path = join(root, directory, area, file)
-    const document = JSON.parse(await readFile(path, 'utf8'))
+    const original = await readFile(path, 'utf8')
+    const document = JSON.parse(original)
     if (!Array.isArray(document[collection])) throw new Error(`Artefato de destino invalido: ${path}`)
     const canonicalCaseIds = candidate.destination === 'personality' || candidate.destination === 'eval'
       ? await canonicalPersonalityCaseIds(root)
@@ -308,13 +356,18 @@ export async function materializarMelhoriaOperacional(casa, id, repoRoot) {
     const vetoTardio = await portaoDecisaoDoDono(casa, candidate)
     if (vetoTardio) return vetoTardio
     let materialized = existing
+    // EN5.10c: o que este efeito escreveu, para desfazer só o próprio se o dono vetar com ele em voo.
+    let efeito = null
     if (!existing) {
       materialized = artefato(candidate, canonicalCaseIds)
       document[collection].push(materialized)
+      const escrito = `${JSON.stringify(document, null, 2)}\n`
       const temporary = `${path}.${process.pid}.${id}.novo`
-      await writeFile(temporary, `${JSON.stringify(document, null, 2)}\n`, 'utf8')
+      efeito = { escrito, entrada: structuredClone(materialized), anterior: null }
+      await writeFile(temporary, escrito, 'utf8')
       await rename(temporary, path)
     } else if (existing.id !== candidate.id) {
+      const anterior = structuredClone(existing)
       const references = mergeSourceRefs(existing.evidence?.sourceRefs ?? [], candidate.sourceRefs ?? [])
       existing.evidence = {
         ...existing.evidence,
@@ -335,9 +388,23 @@ export async function materializarMelhoriaOperacional(casa, id, repoRoot) {
         existing.readiness = coverage.readiness
         existing.scenario = coverage.scenario
       }
+      const escrito = `${JSON.stringify(document, null, 2)}\n`
       const temporary = `${path}.${process.pid}.${id}.novo`
-      await writeFile(temporary, `${JSON.stringify(document, null, 2)}\n`, 'utf8')
+      efeito = { escrito, entrada: structuredClone(existing), anterior }
+      await writeFile(temporary, escrito, 'utf8')
       await rename(temporary, path)
+    }
+    if (aoEfetuar) await aoEfetuar({ kind: 'working-tree-file', path })
+    // EN5.10c: rechecagem compensatória depois do efeito. O veto que chegou depois da rechecagem acima e
+    // durante a gravação (registro ou só ledger) impede a promoção: o Omni desfaz o próprio arquivo e anota.
+    const vetoNoEfeito = await portaoDecisaoDoDono(casa, candidate)
+    if (vetoNoEfeito) {
+      const undo = efeito
+        ? await desfazerArquivoProprio({ path, id, collection, original, ...efeito })
+        : 'no-own-effect'
+      const nota = await registrarEfeitoVetadoDaEntidade(casa, candidate, { kind: 'working-tree-file', path: portablePath, undo })
+        .then(() => true, () => false)
+      return { ...vetoNoEfeito, effect: 'vetoed-during-effect', undo, recorded: nota }
     }
     const reference = referenciaDaEntrada(portablePath, collection, materialized, candidate)
     const marked = await marcarMelhoriaOperacional(casa, id, {
@@ -375,10 +442,10 @@ export async function materializarMelhoriaOperacional(casa, id, repoRoot) {
   }
 }
 
-export async function materializarMelhoriaConfigurada(casa, id) {
+export async function materializarMelhoriaConfigurada(casa, id, opcoes = {}) {
   const configuration = await lerRepositorioCanonico(casa)
   if (configuration.status !== 'configured') return { result: 'unconfigured', candidateId: id }
-  return materializarMelhoriaOperacional(casa, id, configuration.sourceRepository)
+  return materializarMelhoriaOperacional(casa, id, configuration.sourceRepository, opcoes)
 }
 
 function casosCanonicosDoCommit(root, commitSha, git) {
@@ -395,7 +462,7 @@ function casosCanonicosDoCommit(root, commitSha, git) {
  * no registro de entidades (EN3.3). Se a fotografia do checkout mudar durante a operação, a ref é
  * desfeita, a materialização isolada é desligada e quem chama deixa o job em preparado.
  */
-export async function materializarMelhoriaIsolada(casa, id, { baseline, at, git = executarGit } = {}) {
+export async function materializarMelhoriaIsolada(casa, id, { baseline, at, git = executarGit, aoEfetuar } = {}) {
   const configuration = await lerRepositorioCanonico(casa)
   if (configuration.status !== 'configured') return { result: 'unconfigured', candidateId: id }
   const root = configuration.sourceRepository
@@ -431,6 +498,7 @@ export async function materializarMelhoriaIsolada(casa, id, { baseline, at, git 
   const portablePath = [directory, area, file].join('/')
   const release = await adquirirTravaRepositorio(root)
   let commit
+  let registrado = null
   try {
     const antes = fotografarCheckout(root, git)
     const verificarVazamento = async () => {
@@ -457,6 +525,7 @@ export async function materializarMelhoriaIsolada(casa, id, { baseline, at, git 
         mensagem: `evolucao(omni): ${candidate.destination} ${id} [isolada, sem push]`,
         git
       })
+      if (aoEfetuar && commit.result !== 'ambiguous-entry') await aoEfetuar({ kind: 'isolated-branch', commit })
     } catch (error) {
       // Falha no meio do encanamento também passa pela fotografia: vazamento nunca fica escondido.
       const vazamento = await verificarVazamento()
@@ -465,21 +534,49 @@ export async function materializarMelhoriaIsolada(casa, id, { baseline, at, git 
     }
     const vazamento = await verificarVazamento()
     if (vazamento) return vazamento
+    if (commit.result !== 'ambiguous-entry') {
+      // EN5.10c: rechecagem compensatória depois do efeito, ainda sob a trava do repositório (ninguém do
+      // Omni constrói em cima do commit) e atômica com o registro do artefato: o registro relê a decisão
+      // do dono (registro e ledger) sob a trava dele. Com veto, nada é registrado e o Omni desfaz só o
+      // próprio: ref (CAS), passo do reflog e os objetos que este commit criou.
+      try {
+        registrado = await registrarArtefatoDaEntidade(casa, candidate, {
+          path: commit.path,
+          branch: commit.branch,
+          commitSha: commit.commitSha,
+          baseCommitSha: commit.parentSha,
+          blobSha: commit.blobSha,
+          contentFingerprint: commit.contentFingerprint,
+          entryFingerprint: commit.entryFingerprint
+        }, { at })
+      } catch (error) {
+        // Sem conseguir ler a decisão (ou registrar), o efeito não fica sem dono: desfaz e propaga.
+        await desfazerEfeitoIsolado(root, commit, git).catch(() => undefined)
+        throw error
+      }
+      if (registrado.result === 'owner-decision') {
+        const desfeito = await desfazerEfeitoIsolado(root, commit, git)
+        const nota = await registrarEfeitoVetadoDaEntidade(casa, candidate, {
+          kind: 'isolated-branch', path: portablePath, undo: desfeito.state, at
+        }).then(() => true, () => false)
+        return {
+          result: 'owner-decision',
+          candidateId: id,
+          entityId: entidade.id,
+          decision: registrado.decision,
+          effect: 'vetoed-during-effect',
+          undo: desfeito.state,
+          undone: desfeito,
+          recorded: nota
+        }
+      }
+    }
   } finally {
     await release()
   }
   if (commit.result === 'ambiguous-entry') {
     return { result: 'ambiguous-entity', candidateId: id, entityId: entidade.id, reason: 'text-equal-entry-with-other-id' }
   }
-  const registrado = await registrarArtefatoDaEntidade(casa, candidate, {
-    path: commit.path,
-    branch: commit.branch,
-    commitSha: commit.commitSha,
-    baseCommitSha: commit.parentSha,
-    blobSha: commit.blobSha,
-    contentFingerprint: commit.contentFingerprint,
-    entryFingerprint: commit.entryFingerprint
-  }, { at })
   if (registrado.result !== 'recorded') {
     return { result: registrado.result === 'owner-decision' ? 'owner-decision' : 'ambiguous-entity', candidateId: id, entityId: entidade.id }
   }

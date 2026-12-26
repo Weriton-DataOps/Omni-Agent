@@ -368,6 +368,16 @@ function artefatoValido(valor) {
   )
 }
 
+const TIPOS_EFEITO_VETADO = new Set(['working-tree-file', 'isolated-branch'])
+const DESFECHOS_EFEITO_VETADO = new Set(['undone', 'no-own-effect', 'kept-foreign-change', 'kept-foreign-move'])
+
+function efeitoVetadoValido(valor) {
+  return valor === null || Boolean(
+    valor && valor.state === 'vetoed-during-effect' && TIPOS_EFEITO_VETADO.has(valor.kind) &&
+    textoCurtoValido(valor.path, 400) && DESFECHOS_EFEITO_VETADO.has(valor.undo) && dataValida(valor.recordedAt)
+  )
+}
+
 function entidadeValida(item, versao = REGISTRO_ENTIDADES_SCHEMA_VERSION) {
   return Boolean(
     item && typeof item.id === 'string' && item.id.startsWith('entity-') &&
@@ -377,6 +387,7 @@ function entidadeValida(item, versao = REGISTRO_ENTIDADES_SCHEMA_VERSION) {
     decisaoValida(item) &&
     Array.isArray(item.aliases) && item.aliases.every((apelido) => TIPOS_APELIDO.includes(apelido?.kind) && typeof apelido.id === 'string') &&
     licaoValida(item.lesson ?? null) && artefatoValido(item.artifact ?? null) &&
+    efeitoVetadoValido(item.effectVeto ?? null) &&
     dataValida(item.createdAt) && dataValida(item.updatedAt)
   )
 }
@@ -577,12 +588,20 @@ export async function registrarLicoesDasEntidades(casa, itens = [], { at } = {})
   return alterar(casa, anotar)
 }
 
-/** Artefato materializado fora do checkout (EN3.5): commit isolado com impressão do conteúdo. */
+/**
+ * Artefato materializado fora do checkout (EN3.5): commit isolado com impressão do conteúdo.
+ * EN5.10c: é também a rechecagem compensatória depois do efeito. Sob a trava do registro, a decisão do
+ * dono é lida de novo, no registro e no ledger (o veto que veio só do ledger também segura); com decisão,
+ * nada é registrado e quem chama desfaz o próprio efeito. A trava do ledger nunca é tomada aqui: só leitura.
+ */
 export async function registrarArtefatoDaEntidade(casa, candidate, artefato, { at } = {}) {
   const instante = agora(at)
-  return alterar(casa, (registro) => {
+  return alterar(casa, async (registro) => {
     const entidade = entidadeDoRegistro(registro, candidate, instante)
-    if (decidida(entidade)) return { result: 'owner-decision', entity: structuredClone(entidade) }
+    const doRegistro = decisaoDoRegistro(entidade, entidade.id)
+    if (doRegistro) return { result: 'owner-decision', decision: doRegistro, entity: structuredClone(entidade) }
+    const doLedger = vetoDoLedger(await lerLedgerDaDecisao(casa), entidade.id, entidade, candidate)
+    if (doLedger) return { result: 'owner-decision', decision: doLedger, entity: structuredClone(entidade) }
     if (entidade.status === 'ambiguous-pending') return { result: 'ambiguous-entity', entity: structuredClone(entidade) }
     // Só os campos verificáveis entram; estado e tipo são deste módulo, nunca de quem chama (V9).
     const proximo = {
@@ -601,6 +620,23 @@ export async function registrarArtefatoDaEntidade(casa, candidate, artefato, { a
     entidade.artifact = proximo
     entidade.updatedAt = instante
     return { result: 'recorded', entity: structuredClone(entidade) }
+  })
+}
+
+/**
+ * EN5.10c: o dono vetou com o efeito do Omni em voo. Fica anotado na entidade (sem artefato, que nunca é
+ * registrado para a entidade vetada): o tipo e o caminho do efeito e o desfecho do desfazer (desfeito, ou
+ * mantido porque outro mexeu depois). Campo aditivo: a raiz antiga o preserva ao regravar.
+ */
+export async function registrarEfeitoVetadoDaEntidade(casa, candidate, { kind, path, undo, at } = {}) {
+  const instante = agora(at)
+  const nota = { state: 'vetoed-during-effect', kind, path, undo, recordedAt: instante }
+  if (!efeitoVetadoValido(nota)) throw new Error('Efeito vetado sem tipo, caminho ou desfecho verificáveis.')
+  return alterar(casa, (registro) => {
+    const entidade = entidadeDoRegistro(registro, candidate, instante)
+    entidade.effectVeto = nota
+    entidade.updatedAt = instante
+    return structuredClone(entidade)
   })
 }
 
@@ -706,21 +742,18 @@ export async function rejeitarEntidade(casa, entityId, { motivo, at } = {}) {
 
 const VETO_NO_LEDGER = Object.freeze(['vetoed', 'reverted'])
 
-/**
- * Decisão do dono que segura uma melhoria (só leitura): a da entidade no registro ou, para o veto que
- * chegou só pelo ledger (pacote de outra máquina), o recibo vetado da mesma entidade: pelo entityId, pelo
- * apelido de recibo da entidade ou, no recibo sem entityId, pelo sujeito (o ID da candidata). Null sem
- * decisão. Registro ou ledger ilegível lança: quem chama recusa (sem leitura, nada segue).
- */
-export async function decisaoDoDonoDaCandidata(casa, candidate) {
-  const entityId = idDaEntidade(chaveDaCandidata(candidate))
-  const registro = await lerRegistroEntidades(casa)
-  const entidade = registro.entities.find((item) => item.id === entityId)
-  if (decidida(entidade)) {
-    return { entityId, state: entidade.status, origin: entidade.decision.origin, receiptId: entidade.decision.receiptId, source: 'registry' }
-  }
+async function lerLedgerDaDecisao(casa) {
   const ledger = await lerJsonSeExistir(join(casa, 'learning', 'evolution-receipts.json'))
   if (ledger !== null && !Array.isArray(ledger?.receipts)) throw new Error('Ledger de recibos ilegível para conferir a decisão do dono.')
+  return ledger
+}
+
+function decisaoDoRegistro(entidade, entityId) {
+  if (!decidida(entidade)) return null
+  return { entityId, state: entidade.status, origin: entidade.decision.origin, receiptId: entidade.decision.receiptId, source: 'registry' }
+}
+
+function vetoDoLedger(ledger, entityId, entidade, candidate) {
   const recibosDaEntidade = new Set((entidade?.aliases ?? []).filter((item) => item.kind === 'receipt').map((item) => item.id))
   const candidateId = typeof candidate?.id === 'string' && candidate.id ? candidate.id : null
   const vetado = (ledger?.receipts ?? []).find((item) => VETO_NO_LEDGER.includes(item?.status) && (
@@ -729,6 +762,43 @@ export async function decisaoDoDonoDaCandidata(casa, candidate) {
     (candidateId !== null && item.subjectId === candidateId)
   ))
   return vetado ? { entityId, state: 'vetada', origin: 'owner-veto', receiptId: vetado.id, source: 'ledger' } : null
+}
+
+/**
+ * Leitor da decisão do dono para várias candidatas (só leitura): o registro é lido uma vez e o ledger só
+ * se alguma candidata não estiver decidida no registro. Devolve (candidate) => decisão | null, com a lição
+ * já gravada da entidade (lessonMemoryId) para quem precisa retirá-la. Mesma regra do portão (EN5.11).
+ */
+export async function leitorDecisoesDoDono(casa) {
+  const registro = await lerRegistroEntidades(casa)
+  let ledger
+  let ledgerLido = false
+  return async (candidate) => {
+    const entityId = idDaEntidade(chaveDaCandidata(candidate))
+    const entidade = registro.entities.find((item) => item.id === entityId)
+    const lessonMemoryId = entidade?.lesson?.memoryId ?? null
+    const doRegistro = decisaoDoRegistro(entidade, entityId)
+    if (doRegistro) return { ...doRegistro, lessonMemoryId }
+    if (!ledgerLido) {
+      ledger = await lerLedgerDaDecisao(casa)
+      ledgerLido = true
+    }
+    const doLedger = vetoDoLedger(ledger, entityId, entidade, candidate)
+    return doLedger ? { ...doLedger, lessonMemoryId } : null
+  }
+}
+
+/**
+ * Decisão do dono que segura uma melhoria (só leitura): a da entidade no registro ou, para o veto que
+ * chegou só pelo ledger (pacote de outra máquina), o recibo vetado da mesma entidade: pelo entityId, pelo
+ * apelido de recibo da entidade ou, no recibo sem entityId, pelo sujeito (o ID da candidata). Null sem
+ * decisão. Registro ou ledger ilegível lança: quem chama recusa (sem leitura, nada segue).
+ */
+export async function decisaoDoDonoDaCandidata(casa, candidate) {
+  const decisao = await (await leitorDecisoesDoDono(casa))(candidate)
+  if (!decisao) return null
+  const { lessonMemoryId, ...semLicao } = decisao
+  return semLicao
 }
 
 function arquivoDaFila(registro) {
