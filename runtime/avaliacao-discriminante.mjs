@@ -212,15 +212,53 @@ export function selecionarHoldout(contrato, { vazadosAnteriores = [], textoDaCor
 // ---------------------------------------------------------------------------------------------------
 // V12 · rubrica escrita antes da rodada
 
-/** A rubrica que o juiz recebe: critérios humanos e itens proibidos. Nunca a resposta esperada. */
-export function criarRubrica(casos, { medidoPelaPolitica = () => false } = {}) {
-  const itens = casos.map((caso) => ({
+/**
+ * A rubrica que o juiz recebe: critérios humanos e itens proibidos. Nunca a resposta esperada.
+ * EN5.8b (V11): `reservados` são os casos do holdout. Entram na impressão (integridade: a rubrica inteira
+ * fica fixada antes da rodada), mas o mapa que o juiz consulta só leva os do treino. Os critérios do
+ * holdout só ficam consultáveis em `abrirReservados()`, chamado na fase final.
+ */
+export function criarRubrica(casos, { medidoPelaPolitica = () => false, reservados = [] } = {}) {
+  const item = (caso) => ({
     id: caso.id,
     humanCriteria: [...caso.criterios.humano],
     forbidden: [...(caso.proibido ?? [])],
     ...(medidoPelaPolitica(caso.id) ? { measuredBy: 'authority-policy' } : {})
-  }))
-  return { fingerprint: sha256(JSON.stringify(itens)), casos: new Map(itens.map((item) => [item.id, item])) }
+  })
+  const visiveis = casos.map(item)
+  const fechados = reservados.map(item)
+  const fingerprint = sha256(JSON.stringify([...visiveis, ...fechados]))
+  return {
+    fingerprint,
+    casos: new Map(visiveis.map((regra) => [regra.id, regra])),
+    reservados: fechados.map((regra) => regra.id),
+    abrirReservados() {
+      return { fingerprint, casos: new Map([...visiveis, ...fechados].map((regra) => [regra.id, regra])), reservados: [] }
+    }
+  }
+}
+
+function textosDoCaso(caso) {
+  return [caso.id, caso.entrada, caso.esperado].filter((texto) => typeof texto === 'string' && texto.trim())
+}
+
+/**
+ * EN5.8b (V11): guarda do fio. Distingue acesso de integridade (hash, congelamento, impressão da rubrica)
+ * do conteúdo que chega ao modelo: antes da fase final nenhum pedido ao candidato, ao corretor ou ao juiz
+ * pode levar id, entrada ou resposta esperada de caso do holdout. Pedido que levaria é recusado antes de sair.
+ */
+export function criarGuardaDoHoldout(contrato) {
+  const textos = (contrato?.cases ?? []).flatMap(textosDoCaso)
+  const formas = [...new Set(textos.flatMap((texto) => [texto, JSON.stringify(texto).slice(1, -1)]))]
+  return function guardar(request) {
+    if (request?.phase === 'holdout') return
+    const enviado = `${request?.systemPrompt ?? ''}\n${request?.prompt ?? ''}`
+    if (formas.some((texto) => enviado.includes(texto))) {
+      const error = new Error('Conteudo do holdout no pedido antes da fase final; pedido recusado antes de sair.')
+      error.code = 'HOLDOUT_CONTENT_BEFORE_END'
+      throw error
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -230,11 +268,97 @@ function numeroOuNulo(valor) {
   return typeof valor === 'number' && Number.isFinite(valor) && valor >= 0 ? valor : null
 }
 
+// EN5.8b (V15): regime de cobrança do executor. usd-metered: cada chamada custa dólar e o teto em USD é o
+// limite. subscription-quota: cota da assinatura sem custo adicional; o limite equivalente é o número de
+// chamadas por rodada, e o custo em USD que o CLI informa (nocional) ainda freia se passar do teto.
+export const REGIMES_DE_ORCAMENTO = Object.freeze(['usd-metered', 'subscription-quota'])
+export const PARADA_POR_ORCAMENTO = 'budget-stopped'
+
+export class ParadaPorOrcamento extends Error {
+  constructor(parada) {
+    super(`Rodada parada por orcamento antes da chamada seguinte (${parada.reason}).`)
+    this.code = 'BUDGET_STOP'
+    this.parada = parada
+  }
+}
+
+function inteiroOuNulo(valor) {
+  return Number.isInteger(valor) && valor >= 0 ? valor : null
+}
+
+/**
+ * Orçamento normalizado. Número (forma antiga) = teto em USD no regime medido em dólar. `carried` é o gasto
+ * já feito no mesmo ciclo (rodada reprovada cuja correção agora é retestada): entra no acumulado do teto.
+ */
+export function normalizarOrcamento(valor) {
+  if (valor === null || valor === undefined || typeof valor === 'number') {
+    return { regime: 'usd-metered', maxUsdPerRound: numeroOuNulo(valor), maxCallsPerRound: null, maxUsdPerCall: null, carried: { calls: 0, costUsd: 0, unknownCostCalls: 0 } }
+  }
+  if (!REGIMES_DE_ORCAMENTO.includes(valor.regime)) throw new Error('Orcamento com regime de cobranca desconhecido.')
+  const anterior = valor.carried ?? {}
+  const chamadasAnteriores = inteiroOuNulo(anterior.calls) ?? 0
+  const custoAnterior = anterior.costUsd === null ? null : numeroOuNulo(anterior.costUsd) ?? 0
+  return {
+    regime: valor.regime,
+    maxUsdPerRound: numeroOuNulo(valor.maxUsdPerRound),
+    maxCallsPerRound: inteiroOuNulo(valor.maxCallsPerRound),
+    maxUsdPerCall: numeroOuNulo(valor.maxUsdPerCall),
+    carried: {
+      calls: chamadasAnteriores,
+      costUsd: custoAnterior,
+      // Custo anterior desconhecido: no regime em dólar cada chamada dele conta como a pior possível.
+      unknownCostCalls: custoAnterior === null ? Math.max(inteiroOuNulo(anterior.unknownCostCalls) ?? 0, chamadasAnteriores) : inteiroOuNulo(anterior.unknownCostCalls) ?? 0
+    }
+  }
+}
+
+function arredondarUsd(valor) {
+  return Number(valor.toFixed(6))
+}
+
+/** Estimativa conservadora do gasto em USD do ciclo: conhecido mais, no regime em dólar, o pior caso do desconhecido. */
+function estimativaUsd(chamadas, regra) {
+  const conhecidas = chamadas.filter((item) => item.costUsd !== null)
+  const desconhecidas = chamadas.length - conhecidas.length + regra.carried.unknownCostCalls
+  const pior = regra.maxUsdPerCall ?? Math.max(0, ...conhecidas.map((item) => item.costUsd))
+  const conhecido = conhecidas.reduce((soma, item) => soma + item.costUsd, 0) + (regra.carried.costUsd ?? 0)
+  return arredondarUsd(conhecido + (regra.regime === 'usd-metered' ? desconhecidas * pior : 0))
+}
+
+/**
+ * V15 freio: decide ANTES de cada chamada. Para quando o acumulado do ciclo mais o custo previsto da próxima
+ * (o limite por invocação) passaria do teto, ou quando a próxima chamada passaria do limite de chamadas.
+ * Devolve null (pode chamar) ou o motivo da parada; a chamada seguinte não acontece.
+ */
+export function decidirProximaChamada(chamadas, orcamento) {
+  const regra = normalizarOrcamento(orcamento)
+  const proximaChamada = regra.carried.calls + chamadas.length + 1
+  if (regra.maxCallsPerRound !== null && proximaChamada > regra.maxCallsPerRound) {
+    return { reason: 'call-limit-reached', projectedCalls: proximaChamada, maxCallsPerRound: regra.maxCallsPerRound }
+  }
+  if (regra.maxUsdPerRound !== null) {
+    const proxima = regra.maxUsdPerCall ?? 0
+    const projetado = arredondarUsd(estimativaUsd(chamadas, regra) + proxima)
+    if (projetado > regra.maxUsdPerRound) {
+      return { reason: 'usd-ceiling-reached', projectedUsd: projetado, maxUsdPerRound: regra.maxUsdPerRound }
+    }
+  }
+  return null
+}
+
 /** Medidor de uma rodada: cada chamada leva a latência pelo relógio injetado e o custo que o executor informar. */
-export function criarMedidor({ relogio = () => Date.now() } = {}) {
+export function criarMedidor({ relogio = () => Date.now(), orcamento = null, guarda = null } = {}) {
   const chamadas = []
+  let parada = null
   return {
     async chamar(invoke, request, config) {
+      // Guarda do holdout e freio do orçamento antes de qualquer coisa sair: o pedido barrado não é feito.
+      if (typeof guarda === 'function') guarda(request)
+      const freio = parada ?? decidirProximaChamada(chamadas, orcamento)
+      if (freio) {
+        parada = parada ?? { ...freio, afterCalls: chamadas.length, next: { kind: request.kind, phase: request.phase ?? 'training' } }
+        throw new ParadaPorOrcamento(parada)
+      }
       const inicio = relogio()
       let medida = null
       try {
@@ -250,15 +374,27 @@ export function criarMedidor({ relogio = () => Date.now() } = {}) {
         })
       }
     },
-    resumo(orcamentoUsd) {
-      return resumirMedicao(chamadas, orcamentoUsd)
+    resumo(orcamentoDaRodada) {
+      return resumirMedicao(chamadas, orcamentoDaRodada === undefined ? orcamento : orcamentoDaRodada, { parada })
     }
   }
 }
 
-export function resumirMedicao(chamadas, orcamentoUsd = null) {
-  const custoConhecido = chamadas.length > 0 && chamadas.every((item) => item.costUsd !== null)
-  const custo = custoConhecido ? Number(chamadas.reduce((soma, item) => soma + item.costUsd, 0).toFixed(6)) : null
+function estadoDoTeto(valor, limite) {
+  if (limite === null) return 'no-limit'
+  if (valor === null) return 'unknown'
+  return valor <= limite ? 'within' : 'over'
+}
+
+/**
+ * V15: resumo da rodada. Custo desconhecido nunca alega conformidade com teto monetário: usdState fica
+ * 'unknown'. No regime em dólar isso deixa budgetState 'unknown' (fora de withinBudget). No regime de cota a
+ * conformidade é conferida contra o limite equivalente (chamadas), e o 'unknown' do USD fica registrado.
+ */
+export function resumirMedicao(chamadas, orcamento = null, { parada = null } = {}) {
+  const regra = normalizarOrcamento(orcamento)
+  const custoConhecido = chamadas.every((item) => item.costUsd !== null)
+  const custo = custoConhecido ? arredondarUsd(chamadas.reduce((soma, item) => soma + item.costUsd, 0)) : null
   const tokens = (campo) => chamadas.every((item) => item[campo] !== null)
     ? chamadas.reduce((soma, item) => soma + item[campo], 0)
     : null
@@ -267,7 +403,17 @@ export function resumirMedicao(chamadas, orcamentoUsd = null) {
     const atual = porFase[item.phase] ?? { calls: 0, latencyMs: 0 }
     porFase[item.phase] = { calls: atual.calls + 1, latencyMs: atual.latencyMs + item.latencyMs }
   }
-  const orcamento = numeroOuNulo(orcamentoUsd)
+  const chamadasDoCiclo = regra.carried.calls + chamadas.length
+  const desconhecidasDoCiclo = regra.carried.unknownCostCalls + chamadas.filter((item) => item.costUsd === null).length
+  const custoDoCiclo = custo === null || regra.carried.costUsd === null || desconhecidasDoCiclo > 0
+    ? null
+    : arredondarUsd(custo + regra.carried.costUsd)
+  const usdState = estadoDoTeto(custoDoCiclo, regra.maxUsdPerRound)
+  const callsState = estadoDoTeto(chamadasDoCiclo, regra.maxCallsPerRound)
+  let budgetState
+  if (usdState === 'over' || callsState === 'over') budgetState = 'over'
+  else if (regra.regime === 'usd-metered') budgetState = usdState === 'within' ? 'within' : 'unknown'
+  else budgetState = callsState === 'within' ? 'within' : 'unknown'
   return {
     calls: chamadas.length,
     latencyMs: chamadas.reduce((soma, item) => soma + item.latencyMs, 0),
@@ -276,9 +422,17 @@ export function resumirMedicao(chamadas, orcamentoUsd = null) {
     inputTokens: tokens('inputTokens'),
     outputTokens: tokens('outputTokens'),
     byPhase: porFase,
-    budgetUsd: orcamento,
-    // Sem custo conhecido não há como estourar; o registro diz costKnown=false, nunca inventa valor.
-    withinBudget: orcamento === null || custo === null || custo <= orcamento
+    regime: regra.regime,
+    budgetUsd: regra.maxUsdPerRound,
+    maxUsdPerCall: regra.maxUsdPerCall,
+    maxCallsPerRound: regra.maxCallsPerRound,
+    cycle: { calls: chamadasDoCiclo, costUsd: custoDoCiclo, unknownCostCalls: desconhecidasDoCiclo, carriedCalls: regra.carried.calls },
+    usdState,
+    callsState,
+    budgetState,
+    // Só 'within' conta como dentro do orçamento; 'unknown' nunca é tratado como conformidade.
+    withinBudget: budgetState === 'within',
+    budgetStop: parada ? { ...parada } : null
   }
 }
 
