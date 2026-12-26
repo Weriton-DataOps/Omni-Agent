@@ -4,19 +4,47 @@
 // sessão. Hoje build-turn-context.ts (:509-511) pega a sessão viva mais recente de QUALQUER projeto.
 import { sha256 } from './privacidade.mjs'
 
+// EN5.3 (C4, revisão da Trama, caso a): a sessão que muda o cwd de Alfa para Beta não leva Alfa junto.
+// Projeto conhecido divergente prevalece sobre a sessão, salvo comparação solicitada:
+// - item de projeto pedido no turno (projetosSolicitados, IDs do registro) entra;
+// - item do projeto do turno entra;
+// - projeto do turno conhecido e item com projeto conhecido diferente: fora, mesmo da própria sessão,
+//   com o motivo estável MOTIVO_OUTRO_PROJETO_MESMA_SESSAO;
+// - item da própria sessão sem projeto, ou turno sem projeto conhecido: a sessão decide, como antes.
+export const MOTIVO_OUTRO_PROJETO_MESMA_SESSAO = 'outro-projeto-mesma-sessao'
+
+function idDeProjeto(valor) {
+  return typeof valor === 'string' && valor ? valor : null
+}
+
+function conjuntoSolicitado(projetosSolicitados) {
+  return new Set((Array.isArray(projetosSolicitados) ? projetosSolicitados : []).filter((id) => idDeProjeto(id)))
+}
+
+// null = a regra de projeto não decide (o chamador segue pela sessão e pelo motivo de hoje).
+function decidirPorProjeto(projeto, solicitados, projetoDoItem, daSessao) {
+  if (!projetoDoItem) return null
+  if (solicitados.has(projetoDoItem) || projetoDoItem === projeto) return { entra: true }
+  if (projeto && daSessao) return { entra: false, motivo: MOTIVO_OUTRO_PROJETO_MESMA_SESSAO }
+  return null
+}
+
 /**
  * { sessoes, missoes } do ciclo/banco; { sessaoAtual (id cru do host), projetoAtual (ID do registro ou
- * null) } → { sessoes, missoes, excluidas: [{ tipo, id, motivo }] }. A missão herda o projeto da sessão
- * a que pertence (payload.sessionId) ou declara o próprio (payload.projectId).
+ * null), projetosSolicitados (IDs do registro citados no pedido) } → { sessoes, missoes, excluidas:
+ * [{ tipo, id, motivo }] }. A missão herda o projeto da sessão a que pertence (payload.sessionId) ou
+ * declara o próprio (payload.projectId).
  */
-export function escoparContinuidadeDoTurno({ sessoes = [], missoes = [] } = {}, { sessaoAtual = null, projetoAtual = null } = {}) {
+export function escoparContinuidadeDoTurno({ sessoes = [], missoes = [] } = {}, { sessaoAtual = null, projetoAtual = null, projetosSolicitados = [] } = {}) {
   const digitalDaSessao = typeof sessaoAtual === 'string' && sessaoAtual ? sha256(sessaoAtual) : null
-  const projeto = typeof projetoAtual === 'string' && projetoAtual ? projetoAtual : null
+  const projeto = idDeProjeto(projetoAtual)
+  const solicitados = conjuntoSolicitado(projetosSolicitados)
   const excluidas = []
   const decidir = (tipo, item, projetoDoItem, daSessao) => {
-    if (daSessao) return true
-    if (projeto && projetoDoItem === projeto) return true
-    excluidas.push({ tipo, id: item?.id ?? null, motivo: projetoDoItem ? 'outro-projeto' : 'projeto-desconhecido' })
+    const porProjeto = decidirPorProjeto(projeto, solicitados, projetoDoItem, daSessao)
+    if (porProjeto?.entra) return true
+    if (!porProjeto && daSessao) return true
+    excluidas.push({ tipo, id: item?.id ?? null, motivo: porProjeto?.motivo ?? (projetoDoItem ? 'outro-projeto' : 'projeto-desconhecido') })
     return false
   }
   const porId = new Map()
@@ -42,16 +70,20 @@ export function escoparContinuidadeDoTurno({ sessoes = [], missoes = [] } = {}, 
  * vinculado ao projeto do turno resolvido (projectId, ID do registro). A sobreposição de palavras e a
  * recência só ordenam DEPOIS, dentro do elegível (build-turn-context.ts). Legado sem vínculo não entra:
  * sem projeto conhecido, entrar seria escolher pela recência ou pela palavra, que é a mistura do C4.
+ * Projeto conhecido divergente prevalece sobre a própria sessão, salvo projeto solicitado (regra acima).
  */
-export function escoparContextoEstruturado({ checkpoints = [], backlog = [] } = {}, { sessaoAtual = null, projetoAtual = null } = {}) {
+export function escoparContextoEstruturado({ checkpoints = [], backlog = [] } = {}, { sessaoAtual = null, projetoAtual = null, projetosSolicitados = [] } = {}) {
   const digitalDaSessao = typeof sessaoAtual === 'string' && sessaoAtual ? sha256(sessaoAtual) : null
-  const projeto = typeof projetoAtual === 'string' && projetoAtual ? projetoAtual : null
+  const projeto = idDeProjeto(projetoAtual)
+  const solicitados = conjuntoSolicitado(projetosSolicitados)
   const excluidas = []
   const elegivel = (tipo) => (item) => {
-    if (digitalDaSessao !== null && item?.sessionFingerprint === digitalDaSessao) return true
-    const projetoDoItem = typeof item?.projectId === 'string' && item.projectId ? item.projectId : null
-    if (projeto && projetoDoItem === projeto) return true
-    excluidas.push({ tipo, id: item?.id ?? null, motivo: projetoDoItem ? 'outro-projeto' : (item?.sessionFingerprint ? 'outra-sessao' : 'legado-sem-vinculo') })
+    const daSessao = digitalDaSessao !== null && item?.sessionFingerprint === digitalDaSessao
+    const projetoDoItem = idDeProjeto(item?.projectId)
+    const porProjeto = decidirPorProjeto(projeto, solicitados, projetoDoItem, daSessao)
+    if (porProjeto?.entra) return true
+    if (!porProjeto && daSessao) return true
+    excluidas.push({ tipo, id: item?.id ?? null, motivo: porProjeto?.motivo ?? (projetoDoItem ? 'outro-projeto' : (item?.sessionFingerprint ? 'outra-sessao' : 'legado-sem-vinculo')) })
     return false
   }
   return {

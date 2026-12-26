@@ -13,6 +13,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 
 import { OPERACAO_MIGRACAO, exigirConferenciaNaTrava } from '../conferencia-raiz.mjs'
 import { BANCOS } from './esquemas.mjs'
+import { REGRA_CLASSES, classeDaFalhaDeComponente, ehClasseFalha } from '../fundacao/escada-evidencia.mjs'
 
 export const ESPERA_OCUPADO_MS = 5_000
 
@@ -522,6 +523,12 @@ export function ativarConexaoPorProcesso() {
   return desativarConexaoPorProcesso
 }
 
+// Quem liga a conexão por processo só para um trecho (a seção crítica da memória) precisa saber se ela já
+// estava ligada por outro dono (o executável do hook): nesse caso usa a dele e não a desliga no fim.
+export function conexaoPorProcessoAtiva() {
+  return conexoesPorProcesso !== null
+}
+
 export function fecharConexoesPorProcesso() {
   if (conexoesPorProcesso === null) return
   for (const { db } of conexoesPorProcesso.values()) fecharSemLancar(db)
@@ -590,7 +597,11 @@ export function registrarDegradacao(casa, operacao, erro, env = process.env) {
       operacao,
       codigo: typeof erro?.code === 'string' ? erro.code : null,
       // A mensagem do JSON.parse traz trecho do texto lido; trecho de memória não vai para log.
-      erro: erro instanceof SyntaxError ? 'JSON inválido' : String(erro?.message ?? erro).slice(0, 300)
+      erro: erro instanceof SyntaxError ? 'JSON inválido' : String(erro?.message ?? erro).slice(0, 300),
+      // EN5.15 (Q12, 84): a classe da causa vai no registro, com a versão da regra que classificou. Quem
+      // sabe mais (o hook, pelo erro original) manda a classe; sem ela, a regra decide pelo tipo e código.
+      classe: ehClasseFalha(erro?.classe) ? erro.classe : classeDaFalhaDeComponente(erro),
+      regraClasse: REGRA_CLASSES
     }
     appendFileSync(join(pasta, 'degradacoes.jsonl'), `${JSON.stringify(linha)}\n`, 'utf8')
   } catch {

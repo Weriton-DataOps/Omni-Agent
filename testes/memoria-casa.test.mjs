@@ -4,12 +4,14 @@
 // em memoria.test.mjs, que roda sem mudança nenhuma.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 
-import { arquivoDoBanco, comBancoDaCasa, pastaDoBanco, sha256 } from '../runtime/casa/banco.mjs'
+import { acquireLocalFileLock } from '../dist/adapters/local-json/node-local-file-lock.js'
+import { arquivoDoBanco, carregarSqlite, comBancoDaCasa, pastaDoBanco, sha256 } from '../runtime/casa/banco.mjs'
 import { contarMemoriaNoBanco, lerMemoriaDoBanco, salvarMemoria, shaDaMemoriaNoBanco } from '../runtime/casa/loja-memoria.mjs'
 import { lerSeExistir } from '../runtime/casa/projecao.mjs'
 import { caminhoDaMemoria, lembrarExplicitamente, lerMemoria, prepararMemoria } from '../runtime/memoria.mjs'
@@ -361,6 +363,88 @@ test('sessoes em processos separados gravando juntas nao perdem registro e o arq
     assert.equal(confirmadasNoBanco(casa), 9)
     assert.equal(sha256(await lerArquivo(casa)), shaNoBanco(casa))
   } finally {
+    await apagar(casa)
+  }
+})
+
+// Outra sessão no meio de uma escrita longa: a trava da memória fica com ela até o fim do teste.
+const segurarTravaDaMemoria = (casa) =>
+  acquireLocalFileLock(join(casa, 'memory', 'memory.lock'), { staleLockMs: 60_000, heartbeatMs: 20_000 })
+
+test('leitura da memoria em dia nao espera a trava de escrita de outra sessao', async () => {
+  const casa = await casaNova()
+  try {
+    await semear(casa, 'fato A')
+    const outra = await segurarTravaDaMemoria(casa)
+    try {
+      assert.deepEqual(textos(await semRejeitar(lerMemoria(casa))), ['fato A'])
+    } finally {
+      await outra.release()
+    }
+  } finally {
+    await apagar(casa)
+  }
+})
+
+test('memoria com copia externa ainda passa pela trava antes de ingerir', async () => {
+  const casa = await casaNova()
+  try {
+    await semear(casa, 'fato A')
+    const externa = JSON.parse(await lerArquivo(casa))
+    externa.confirmed.push({ ...structuredClone(externa.confirmed[0]), id: 'mem-externo', text: 'fato B escrito por fora' })
+    await writeFile(caminhoDaMemoria(casa), `${JSON.stringify(externa, null, 2)}\n`, 'utf8')
+    const outra = await segurarTravaDaMemoria(casa)
+    try {
+      await assert.rejects(lerMemoria(casa), { name: 'LocalJsonLockTimeoutError' })
+    } finally {
+      await outra.release()
+    }
+    assert.deepEqual(textos(await lerMemoria(casa)), ['fato A', 'fato B escrito por fora'])
+  } finally {
+    await apagar(casa)
+  }
+})
+
+test('memoria em dia com manutencao vencida ainda passa pela trava antes de manter', async () => {
+  const casa = await casaNova()
+  try {
+    await semear(casa, 'fato A')
+    const vencida = JSON.parse(await lerArquivo(casa))
+    vencida.store.lastMaintenanceAt = '2020-01-01T00:00:00.000Z'
+    const { texto } = noBanco(casa, (db) => salvarMemoria(db, vencida))
+    await writeFile(caminhoDaMemoria(casa), texto, 'utf8')
+    const outra = await segurarTravaDaMemoria(casa)
+    try {
+      await assert.rejects(lerMemoria(casa), { name: 'LocalJsonLockTimeoutError' })
+    } finally {
+      await outra.release()
+    }
+    assert.notEqual((await prepararMemoria(casa)).memory.store.lastMaintenanceAt, '2020-01-01T00:00:00.000Z')
+  } finally {
+    await apagar(casa)
+  }
+})
+
+// Cada fechamento de conexão do omni.db durante a gravação anota se a trava da memória ainda existia.
+test('gravacao usa uma conexao so com o banco e a fecha depois de soltar a trava', async () => {
+  const casa = await casaNova()
+  const { DatabaseSync } = carregarSqlite()
+  const fecharOriginal = DatabaseSync.prototype.close
+  const travaNoFechamento = []
+  try {
+    await semear(casa, 'fato A')
+    const trava = join(casa, 'memory', 'memory.lock')
+    DatabaseSync.prototype.close = function fecharAnotando(...args) {
+      travaNoFechamento.push(existsSync(trava))
+      return fecharOriginal.apply(this, args)
+    }
+    await lembrarExplicitamente(casa, 'fato B')
+    DatabaseSync.prototype.close = fecharOriginal
+    assert.deepEqual(travaNoFechamento, [false])
+    assert.equal(confirmadasNoBanco(casa), 2)
+    assert.equal(sha256(await lerArquivo(casa)), shaNoBanco(casa))
+  } finally {
+    DatabaseSync.prototype.close = fecharOriginal
     await apagar(casa)
   }
 })

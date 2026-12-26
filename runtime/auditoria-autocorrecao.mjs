@@ -11,11 +11,15 @@ import {
   OBJECTIVE_FINGERPRINT_ALGORITHM
 } from './passe.mjs'
 import { acquireLocalFileLock } from '../dist/adapters/local-json/node-local-file-lock.js'
+import { CLASSE_DO_ACHADO, ehClasseFalha } from './fundacao/escada-evidencia.mjs'
 
 export const AUDIT_SELF_CORRECTION_SCHEMA_VERSION = 1
 
 const CONTRACT_PATH = new URL('../contratos/operacao/auditoria-autocorrecao.json', import.meta.url)
-const TURN_STATES = new Set(['open', 'executing', 'repairing', 'verified', 'blocked'])
+// unverified (EN5.15 r3, 81): turno fechado sem achado aberto, mas a prova não alcança o efeito (teste sem
+// ligação com o alvo ou o critério). Fecha como os outros; não resolve retomadas nem conta como verificado.
+const TURN_STATES = new Set(['open', 'executing', 'repairing', 'verified', 'unverified', 'blocked'])
+const TURN_CLOSED_STATES = new Set(['verified', 'unverified', 'blocked'])
 const ACTION_STATES = new Set(['running', 'reported', 'succeeded', 'failed'])
 const EFFECTS = new Set(['verification', 'mutation', 'execution', 'delegation'])
 const TERMINAL_RECOVERY_STATES = [
@@ -37,6 +41,12 @@ const HISTORICAL_FINDING_POLICY = Object.freeze({
   'repeated-failed-strategy': 'historical-unverifiable',
   'completion-claim-without-evidence': 'superseded'
 })
+
+const SEVERIDADE_RETOMADA = 'warning'
+// EN5.15 (Q13; 85): o portão de parada declara no contrato se bloqueia ou aconselha. O acordado é aconselhar
+// (owner-stop-nao-bloqueia): o achado é gravado, a razão volta ao chamador e a correção segue pela rota de
+// recuperação; nada desliga a autoridade nem as checagens antes da ferramenta. Bloquear é decisão do dono.
+const MODOS_PORTAO_PARADA = new Set(['advise', 'block'])
 
 function now(value) {
   return value ? new Date(value).toISOString() : new Date().toISOString()
@@ -105,6 +115,8 @@ async function contract() {
     !Number.isInteger(retention?.findingsPerTurn) || retention.findingsPerTurn < 5 ||
     !Number.isInteger(retention?.correctionsPerTurn) || retention.correctionsPerTurn < 5 ||
     stopGate?.enabled !== true ||
+    !MODOS_PORTAO_PARADA.has(stopGate.mode) ||
+    stopGate.maximumAdvicesPerTurn !== 1 ||
     stopGate.maximumBlocksPerTurn !== 1 ||
     stopGate.recursionGuardRequired !== true ||
     correction?.producesRepairDirectiveOnly !== false ||
@@ -185,6 +197,9 @@ function actionValid(item) {
       (item.bindingMode === undefined || ['target', 'scope', 'none'].includes(item.bindingMode)) &&
       typeof item.toolName === 'string' && item.toolName.length > 0 && item.toolName.length <= 80 &&
       (item.actionFamily === undefined || (typeof item.actionFamily === 'string' && item.actionFamily.length > 0 && item.actionFamily.length <= 40)) &&
+      (item.editedPathFingerprint === undefined || fingerprintValid(item.editedPathFingerprint)) &&
+      (item.observedTestFingerprints === undefined ||
+        (Array.isArray(item.observedTestFingerprints) && item.observedTestFingerprints.every(fingerprintValid))) &&
       EFFECTS.has(item.effect) &&
       ACTION_STATES.has(item.state) &&
       dateValid(item.recordedAt)
@@ -202,12 +217,17 @@ function evidenceValid(item) {
   )
 }
 
+// EN5.15: achado novo leva a classe da falha (84) e o degrau da escada que falta (81); o histórico, sem
+// esses campos, continua válido e não é regravado.
 function findingValid(item) {
   return Boolean(
     item &&
       typeof item.id === 'string' && item.id.startsWith('audit-finding-') &&
       typeof item.code === 'string' &&
       ['warning', 'error'].includes(item.severity) &&
+      (item.failureClass === undefined || item.failureClass === null || ehClasseFalha(item.failureClass)) &&
+      (item.evidenceRung === undefined || item.evidenceRung === null ||
+        (Number.isInteger(item.evidenceRung) && item.evidenceRung >= 1 && item.evidenceRung <= 4)) &&
       fingerprintValid(item.fingerprint) &&
       FINDING_STATES.has(item.state) &&
       dateValid(item.detectedAt) &&
@@ -261,6 +281,8 @@ function turnValid(item) {
         item.requestFingerprintAlgorithm === OBJECTIVE_FINGERPRINT_ALGORITHM) &&
       (item.requestTargetFingerprints === undefined ||
         (Array.isArray(item.requestTargetFingerprints) && item.requestTargetFingerprints.every(fingerprintValid))) &&
+      (item.requestCriterionFingerprints === undefined ||
+        (Array.isArray(item.requestCriterionFingerprints) && item.requestCriterionFingerprints.every(fingerprintValid))) &&
       (item.requestActionFamily === undefined ||
         (typeof item.requestActionFamily === 'string' && item.requestActionFamily.length > 0 && item.requestActionFamily.length <= 40)) &&
       ['conversation', 'inspection', 'execution', 'mutation'].includes(item.requestKind) &&
@@ -274,6 +296,8 @@ function turnValid(item) {
       TURN_STATES.has(item.state) &&
       Number.isInteger(item.stopAttempts) && item.stopAttempts >= 0 &&
       Number.isInteger(item.stopBlocksIssued) && item.stopBlocksIssued >= 0 && item.stopBlocksIssued <= 1 &&
+      (item.stopAdvicesIssued === undefined ||
+        (Number.isInteger(item.stopAdvicesIssued) && item.stopAdvicesIssued >= 0 && item.stopAdvicesIssued <= 1)) &&
       dateValid(item.openedAt) &&
       dateValid(item.updatedAt) &&
       (item.closedAt === null || dateValid(item.closedAt))
@@ -540,7 +564,7 @@ function bindingTurnoAtivo(store, sessionId) {
     !session ||
     session.state !== 'active' ||
     !turn ||
-    ['verified', 'blocked'].includes(turn.state)
+    TURN_CLOSED_STATES.has(turn.state)
   ) {
     return { result: 'active-turn-not-found', binding: null }
   }
@@ -1044,11 +1068,14 @@ function preserveTurnForRecovery(turn, policy, timestamp) {
       item.code === 'turn-interrupted-recovery' && ['open', 'unresolved'].includes(item.state)
     ) ??
     turn.findings.find((item) => item.code === 'turn-interrupted-recovery')
+  // EN5.15 (Q7): turno interrompido é estado de retomada, não falha: aviso, sem classe de falha (84) nem
+  // degrau (81). O registro antigo com severidade error continua válido e não é regravado.
   if (!finding) {
     finding = {
       id: `audit-finding-${randomUUID()}`,
       code: 'turn-interrupted-recovery',
-      severity: 'error',
+      severity: SEVERIDADE_RETOMADA,
+      ...classeDoAchado('turn-interrupted-recovery'),
       fingerprint,
       state: 'open',
       detectedAt: timestamp,
@@ -1104,7 +1131,7 @@ export async function abrirTurnoAuditoria(casa, input, { at } = {}) {
     const previous = session.activeTurnId
       ? store.turns.find((item) => item.id === session.activeTurnId)
       : null
-    if (previous && !['verified', 'blocked'].includes(previous.state)) {
+    if (previous && !TURN_CLOSED_STATES.has(previous.state)) {
       preserveTurnForRecovery(previous, policy, timestamp)
       releaseClaimsOwnedBy(store, previous.id, timestamp)
     }
@@ -1115,6 +1142,7 @@ export async function abrirTurnoAuditoria(casa, input, { at } = {}) {
       requestFingerprint: fingerprintObjetivo(prompt),
       requestFingerprintAlgorithm: OBJECTIVE_FINGERPRINT_ALGORITHM,
       requestTargetFingerprints: requestTargetFingerprints(prompt, input?.cwd),
+      requestCriterionFingerprints: testesNomeados(prompt, input?.cwd),
       requestActionFamily: requestActionFamily(prompt),
       requestKind,
       requestLength: prompt.length,
@@ -1126,6 +1154,7 @@ export async function abrirTurnoAuditoria(casa, input, { at } = {}) {
       state: 'open',
       stopAttempts: 0,
       stopBlocksIssued: 0,
+      stopAdvicesIssued: 0,
       openedAt: timestamp,
       updatedAt: timestamp,
       closedAt: null
@@ -1150,6 +1179,37 @@ function commandFrom(input) {
     if (typeof input.tool_input[field] === 'string') return input.tool_input[field]
   }
   return ''
+}
+
+// EN5.15 (Q9; 81, 88): o critério declarado antes, no mínimo que o plano pede, é o arquivo de teste que o
+// pedido nomeia (x.test.mjs, x.spec.ts, test_x.py, x_test.go). Grava-se só a impressão do caminho, nunca o
+// texto; o mesmo vale para o teste que o comando roda. EN5.15 r3: a impressão é do caminho completo (resolvido
+// contra o cwd quando há), não do nome do arquivo: o mesmo nome em pastas distintas não se confunde.
+const ARQUIVO_DE_TESTE = /^(?:test_[\w.-]+\.py|[\w-][\w.-]*\.(?:test|spec)\.[a-z0-9]{1,8}|[\w-][\w.-]*_test\.[a-z0-9]{1,8})$/i
+
+function impressaoDoCaminho(bruto, cwd) {
+  let caminho = String(bruto ?? '').trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
+  if (!caminho) return null
+  if (typeof cwd === 'string' && cwd.trim() && !isAbsolute(caminho)) caminho = resolve(cwd, caminho)
+  else caminho = caminho.split('/').filter((parte) => parte !== '.').join('/')
+  return hash(`test-file:${normalized(caminho.replace(/\\/g, '/'))}`)
+}
+
+function testesNomeados(texto, cwd) {
+  const caminhos = new Set()
+  for (const bruto of String(texto ?? '').split(/[\s`"'<>,;()[\]{}|&]+/)) {
+    const caminho = bruto.split('::')[0].replace(/[.:!?]+$/, '')
+    const nome = caminho.replace(/\\/g, '/').split('/').pop()
+    if (nome && ARQUIVO_DE_TESTE.test(nome)) caminhos.add(impressaoDoCaminho(caminho, cwd))
+  }
+  return [...caminhos].sort()
+}
+
+// Caminho completo do arquivo que a edição local tocou, na mesma impressão do teste: liga o teste ao alvo.
+function arquivoEditado(input) {
+  const toolInput = input?.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {}
+  const bruto = [toolInput.file_path, toolInput.notebook_path, toolInput.path].find((valor) => typeof valor === 'string' && valor.trim())
+  return bruto ? impressaoDoCaminho(bruto, input?.cwd ?? toolInput.cwd) : null
 }
 
 function commandTokens(command) {
@@ -1404,6 +1464,9 @@ function recordAction(turn, input, policy, timestamp, override = {}) {
   const toolUseFingerprint = hash(sourceId)
   const strategyFingerprint = hash({ toolName, effect, input: input?.tool_input ?? null })
   const binding = override.binding ?? bindingFor(input)
+  const family = override.actionFamily ?? actionFamily(input, effect)
+  const observedTests = family === 'test' ? testesNomeados(commandFrom(input), input?.cwd ?? input?.tool_input?.cwd) : []
+  const editedPath = effect === 'mutation' && EDICAO_LOCAL.has(normalized(toolName)) ? arquivoEditado(input) : null
   let action = turn.actions.find((item) => item.toolUseFingerprint === toolUseFingerprint)
   const state = override.state ?? (input?.hook_event_name === 'PostToolUseFailure' ? 'failed' : 'succeeded')
   if (!action) {
@@ -1413,10 +1476,12 @@ function recordAction(turn, input, policy, timestamp, override = {}) {
       strategyFingerprint,
       semanticBindingFingerprint: semanticBindingFrom(input),
       requestBindingFingerprint: override.requestBindingFingerprint ?? requestBindingFrom(input, turn.requestFingerprint),
-      actionFamily: override.actionFamily ?? actionFamily(input, effect),
+      actionFamily: family,
       scopeFingerprint: binding.scopeFingerprint,
       targetFingerprints: binding.targetFingerprints,
       bindingMode: binding.bindingMode,
+      ...(observedTests.length > 0 ? { observedTestFingerprints: observedTests } : {}),
+      ...(editedPath ? { editedPathFingerprint: editedPath } : {}),
       toolName,
       effect,
       state,
@@ -1427,7 +1492,9 @@ function recordAction(turn, input, policy, timestamp, override = {}) {
     action.state = state
     action.semanticBindingFingerprint = semanticBindingFrom(input)
     action.requestBindingFingerprint = override.requestBindingFingerprint ?? requestBindingFrom(input, turn.requestFingerprint)
-    action.actionFamily = override.actionFamily ?? actionFamily(input, effect)
+    action.actionFamily = family
+    if (observedTests.length > 0) action.observedTestFingerprints = observedTests
+    if (editedPath) action.editedPathFingerprint = editedPath
     action.scopeFingerprint = binding.scopeFingerprint
     action.bindingMode = binding.bindingMode
     if (binding.targetFingerprints.length > 0) action.targetFingerprints = binding.targetFingerprints
@@ -1462,7 +1529,7 @@ export async function registrarAcaoAuditoria(casa, input, { at } = {}) {
   const verifiedDiagnostic = canonical && (await verificarIntegridadeRelease(root)).status === 'verified'
   return change(casa, (store, policy) => {
     const { turn } = activeTurn(store, input?.session_id)
-    if (!turn || ['verified', 'blocked'].includes(turn.state)) return { result: 'ignored', action: null }
+    if (!turn || TURN_CLOSED_STATES.has(turn.state)) return { result: 'ignored', action: null }
     const action = recordAction(turn, input, policy, timestamp, verifiedDiagnostic ? { effect: 'verification' } : {})
     turn.state = 'executing'
     turn.updatedAt = timestamp
@@ -1475,7 +1542,7 @@ export async function registrarDelegacaoAuditoria(casa, input, state, { at } = {
   const timestamp = now(at)
   return change(casa, (store, policy) => {
     const { turn } = activeTurn(store, input?.session_id)
-    if (!turn || ['verified', 'blocked'].includes(turn.state)) return { result: 'ignored', action: null }
+    if (!turn || TURN_CLOSED_STATES.has(turn.state)) return { result: 'ignored', action: null }
     const action = recordAction(turn, input, policy, timestamp, {
       effect: 'delegation',
       toolName: input?.agent_type ?? 'Agent',
@@ -1503,7 +1570,7 @@ export async function registrarConclusaoTarefaAuditoria(casa, input, { at } = {}
   const timestamp = now(at)
   return change(casa, (store, policy) => {
     const { turn } = activeTurn(store, input?.session_id)
-    if (!turn || ['verified', 'blocked'].includes(turn.state)) return { result: 'ignored', evidence: null }
+    if (!turn || TURN_CLOSED_STATES.has(turn.state)) return { result: 'ignored', evidence: null }
     const source = hash(input?.task_id ?? `${input?.session_id}:task`)
     const fingerprint = hash(`task-report:${source}`)
     if (turn.evidence.some((item) => item.fingerprint === fingerprint)) return { result: 'duplicate', evidence: null }
@@ -1553,13 +1620,65 @@ function satisfiesRequestedWork(turn, succeeded) {
   return bound.length > 0
 }
 
+// Classe e degrau do achado pela escada única (CLASSE_DO_ACHADO); código fora do mapa fica sem os campos.
+function classeDoAchado(code) {
+  if (!Object.hasOwn(CLASSE_DO_ACHADO, code)) return {}
+  return { failureClass: CLASSE_DO_ACHADO[code].classe, evidenceRung: CLASSE_DO_ACHADO[code].degrau }
+}
+
+// EN5.15 (Q20; 87, proporção): ação simples e reversível não abre achado nem auditoria pesada. Simples:
+// nenhuma delegação e nenhuma falha de ferramenta no turno.
+const EDICAO_LOCAL = new Set(['write', 'edit', 'notebookedit', 'applypatch'])
+
+function turnoSimplesReversivel(turn) {
+  return !turn.actions.some((item) => item.effect === 'delegation' || item.state === 'failed')
+}
+
+// EN5.15 (Q9/Q20, r3; 81): teste depois de edição local só prova o que observa. Prova ('verified') quando
+// está ligado ao critério real ou ao alvo: com critério declarado (testes nomeados no pedido), todos os
+// nomeados rodaram depois da última edição, pelo caminho completo; sem critério, o teste rodado é o próprio
+// arquivo editado (cada edição tem o seu). Teste depois da edição sem essa ligação é 'insufficient': não
+// verificado, sem achado automático e sem bloqueio. Sem teste depois (ou mutação por comando, efeito
+// externo que pede leitura no destino), null: a obrigação de leitura de volta segue como estava.
+function veredictoDaEdicao(turn, mutation, verifications) {
+  const mutations = turn.actions.filter((item) => item.effect === 'mutation' && item.state === 'succeeded')
+  if (!mutations.every((item) => EDICAO_LOCAL.has(normalized(item.toolName)))) return null
+  const testes = verifications.filter((item) => item.actionFamily === 'test' && actionAfter(turn, item, mutation))
+  if (testes.length === 0) return null
+  const observados = new Set(testes.flatMap((item) => item.observedTestFingerprints ?? []))
+  const criterio = turn.requestCriterionFingerprints ?? []
+  const ligado = criterio.length > 0
+    ? criterio.every((fingerprint) => observados.has(fingerprint))
+    : turnoSimplesReversivel(turn) &&
+      mutations.every((item) => typeof item.editedPathFingerprint === 'string' && observados.has(item.editedPathFingerprint))
+  return ligado ? 'verified' : 'insufficient'
+}
+
+function edicaoNaoVerificada(turn) {
+  const verifications = turn.actions.filter((item) => item.effect === 'verification' && item.state === 'succeeded')
+  const lastMutation = turn.actions.filter((item) => item.effect === 'mutation' && item.state === 'succeeded').at(-1)
+  if (!lastMutation) return false
+  if (verifications.some((item) => actionAfter(turn, item, lastMutation) && verificaMesmoObjeto(lastMutation, item))) return false
+  return veredictoDaEdicao(turn, lastMutation, verifications) === 'insufficient'
+}
+
+// Só leituras que deram certo, num pedido de inspeção que não nomeia alvo: ligar o cumprimento ao pedido
+// é impossível (diagnóstico impossível, 84), e isso não é achado. Pedido com alvo nomeado, ou de mudança
+// e execução, continua exigindo a ação ligada a ele.
+function leituraSimplesSemAlvo(turn) {
+  return turn.requestKind === 'inspection' &&
+    (turn.requestTargetFingerprints ?? []).length === 0 &&
+    turn.actions.length > 0 &&
+    turn.actions.every((item) => item.effect === 'verification' && item.state === 'succeeded')
+}
+
 function currentFindings(turn, input, policy) {
   const findings = []
   const succeeded = turn.actions.filter((item) => item.state === 'succeeded' || item.state === 'reported')
   const verifications = turn.actions.filter((item) => item.effect === 'verification' && item.state === 'succeeded')
   const material = succeeded.filter((item) => item.effect !== 'verification')
 
-  if (!satisfiesRequestedWork(turn, succeeded)) {
+  if (!satisfiesRequestedWork(turn, succeeded) && !leituraSimplesSemAlvo(turn)) {
     findings.push({ code: 'requested-action-not-executed', severity: 'error', subject: turn.requestFingerprint })
   }
 
@@ -1568,12 +1687,14 @@ function currentFindings(turn, input, policy) {
   if (
     policy.stopGate.requireVerificationAfterMutation &&
     lastMutation &&
-    !verifications.some((item) => actionAfter(turn, item, lastMutation) && verificaMesmoObjeto(lastMutation, item))
+    !verifications.some((item) => actionAfter(turn, item, lastMutation) && verificaMesmoObjeto(lastMutation, item)) &&
+    veredictoDaEdicao(turn, lastMutation, verifications) === null
   ) findings.push({ code: 'mutation-without-readback', severity: 'error', subject: lastMutation.toolUseFingerprint })
 
   const delegations = turn.actions.filter((item) => item.effect === 'delegation')
+  // EN5.15 (Q8): delegação em curso no Stop não é achado; auditarParada devolve "em andamento". O código
+  // delegation-still-running fica só no histórico (HISTORICAL_FINDING_POLICY) e não é mais aberto.
   const running = delegations.find((item) => item.state === 'running')
-  if (running) findings.push({ code: 'delegation-still-running', severity: 'error', subject: running.toolUseFingerprint })
   const lastReported = delegations.filter((item) => item.state === 'reported' || item.state === 'succeeded').at(-1)
   if (
     policy.stopGate.requireVerificationAfterDelegation &&
@@ -1623,7 +1744,7 @@ function currentFindings(turn, input, policy) {
     policy.stopGate.rejectUnverifiedCompletionClaims &&
     turn.requestKind !== 'conversation' &&
     claimsCompletion &&
-    (!hasEvidence || (material.length > 0 && findings.some((item) => /without|unresolved|still-running/.test(item.code))))
+    (!hasEvidence || (material.length > 0 && (Boolean(running) || findings.some((item) => /without|unresolved/.test(item.code)))))
   ) findings.push({ code: 'completion-claim-without-evidence', severity: 'error', subject: turn.requestFingerprint })
 
   return findings
@@ -1662,6 +1783,7 @@ function reconcileFindings(turn, detected, policy, timestamp) {
         id: `audit-finding-${randomUUID()}`,
         code: item.code,
         severity: item.severity,
+        ...classeDoAchado(item.code),
         fingerprint,
         state: 'open',
         detectedAt: timestamp,
@@ -1702,15 +1824,24 @@ function reconcileFindings(turn, detected, policy, timestamp) {
   return turn.findings.filter((item) => item.state === 'open')
 }
 
-function repairReason(openFindings) {
-  const actions = [...new Map(
-    openFindings
-      .map((item) => [item.code, REPAIR_TEXT[item.code]])
-      .filter(([, action]) => Boolean(action))
-  )]
+// EN5.15 (Q23): uma obrigação por causa. Achados com a mesma correção sobre o mesmo sujeito (a falha não
+// resolvida que é também a estratégia repetida) viram uma linha só, com todos os códigos, e o texto do
+// primeiro detectado; linhas de texto igual também não se repetem. Todo achado
+// continua gravado no turno: nada some do registro, só o alerta deixa de dizer a mesma coisa duas vezes.
+function repairReason(detected) {
+  const porCausa = new Map()
+  for (const item of detected) {
+    if (!REPAIR_TEXT[item.code]) continue
+    const chave = `${CORRECTION_BY_FINDING[item.code]}\u0000${item.subject}`
+    const codigos = porCausa.get(chave) ?? []
+    if (!codigos.includes(item.code)) codigos.push(item.code)
+    porCausa.set(chave, codigos)
+  }
+  const linhas = [...new Set([...porCausa.values()]
+    .map((codigos) => `- obrigação interna [${codigos.join(' + ')}]: ${REPAIR_TEXT[codigos[0]]}.`))]
   return [
     'A auditoria obrigatória encontrou divergência antes do fechamento; estas são obrigações internas do Omni.',
-    ...actions.map(([code, action]) => `- obrigação interna [${code}]: ${action}.`),
+    ...linhas,
     'O Omni continua neste mesmo turno, corrige somente dentro da autoridade atual e encerra após verificar o estado real.',
     'Este bloco nunca deve virar comando ou checklist para o proprietário.'
   ].join('\n')
@@ -1720,14 +1851,31 @@ export async function auditarParada(casa, input, { at } = {}) {
   const timestamp = now(at)
   return change(casa, (store, policy) => {
     const { session, turn } = activeTurn(store, input?.session_id)
-    if (!turn || ['verified', 'blocked'].includes(turn.state)) {
+    if (!turn || TURN_CLOSED_STATES.has(turn.state)) {
       return { result: 'ignored', decision: null, reason: null, turn: null }
     }
     turn.stopAttempts += 1
     const detected = currentFindings(turn, input, policy)
+    // EN5.15 (Q8): com subagente ainda rodando, o pedido está entregue a ele e o Stop é "em andamento", sem
+    // severidade: nenhum achado abre, nenhum fecha, e o turno não é dado como verificado. Achado próprio do
+    // turno (alegação sem evidência, falha não resolvida) segue o caminho normal.
+    const delegacaoEmCurso = turn.actions.some((item) => item.effect === 'delegation' && item.state === 'running')
+    if (delegacaoEmCurso && detected.every((item) => item.code === 'requested-action-not-executed')) {
+      turn.state = 'executing'
+      turn.updatedAt = timestamp
+      return { result: 'in-progress', decision: null, reason: null, turn }
+    }
     const openFindings = reconcileFindings(turn, detected, policy, timestamp)
     turn.updatedAt = timestamp
     if (openFindings.length === 0) {
+      // EN5.15 r3: sem achado aberto, mas edição só com teste sem ligação ao alvo ou ao critério: fecha não
+      // verificado, sem bloqueio e sem achado; não cumpre compromisso nem resolve retomada.
+      if (edicaoNaoVerificada(turn)) {
+        turn.state = 'unverified'
+        turn.closedAt = timestamp
+        if (session) session.activeTurnId = null
+        return { result: 'unverified', decision: null, reason: null, turn }
+      }
       turn.state = 'verified'
       turn.closedAt = timestamp
       for (const commitment of turn.commitments) commitment.state = 'fulfilled'
@@ -1737,13 +1885,17 @@ export async function auditarParada(casa, input, { at } = {}) {
     }
 
     const recursionActive = input?.stop_hook_active === true
-    const canBlock =
-      !recursionActive &&
-      turn.stopBlocksIssued < policy.stopGate.maximumBlocksPerTurn
-    if (canBlock) {
+    if (policy.stopGate.mode === 'advise') {
+      // Aconselhar: o registro conta conselho, não bloqueio, e o hook devolve a parada sem segurá-la.
+      if (!recursionActive && (turn.stopAdvicesIssued ?? 0) < policy.stopGate.maximumAdvicesPerTurn) {
+        turn.stopAdvicesIssued = (turn.stopAdvicesIssued ?? 0) + 1
+        turn.state = 'repairing'
+        return { result: 'repair-required', decision: 'advise', reason: repairReason(detected), turn }
+      }
+    } else if (!recursionActive && turn.stopBlocksIssued < policy.stopGate.maximumBlocksPerTurn) {
       turn.stopBlocksIssued += 1
       turn.state = 'repairing'
-      return { result: 'repair-required', decision: 'block', reason: repairReason(openFindings), turn }
+      return { result: 'repair-required', decision: 'block', reason: repairReason(detected), turn }
     }
 
     // A guarda de recursao impede outro bloqueio sincrono, nao transforma a
@@ -1760,7 +1912,7 @@ export async function encerrarSessaoAuditoria(casa, input, { at } = {}) {
   return change(casa, (store, policy) => {
     const { session, turn } = activeTurn(store, input?.session_id)
     if (!session) return { result: 'ignored' }
-    if (turn && !['verified', 'blocked'].includes(turn.state)) {
+    if (turn && !TURN_CLOSED_STATES.has(turn.state)) {
       preserveTurnForRecovery(turn, policy, timestamp)
       releaseClaimsOwnedBy(store, turn.id, timestamp)
     }

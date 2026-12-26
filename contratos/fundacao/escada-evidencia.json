@@ -1,0 +1,177 @@
+{
+  "schemaVersion": 1,
+  "contract": "omni-fundacao-escada-evidencia-v1",
+  "regraClasses": "classes-falha-v2",
+  "descricao": "EN5.15 (r34 81, 84, 87 e 96.1; AC04, AC20, AC42). Escada única de evidência com quatro degraus de efeito e o eixo de autoridade à parte; três vereditos sem atalho; as seis classes de 96.1 mapeadas a degrau e veredito; as seis classes de falha do 84 com quem corrige e se geram lição. Classe errada corrige a regra (regraClasses sobe de versão), sem regravar o histórico. Desde a v2, erro de ferramenta genérico sem causa demonstrada na saída é diagnóstico, contado e sem lição.",
+  "degraus": [
+    {
+      "degrau": 1,
+      "id": "autorrelato",
+      "prova": "nada sobre o efeito; só abre a verificação",
+      "estado": "relatado"
+    },
+    {
+      "degrau": 2,
+      "id": "estado-do-job",
+      "prova": "que o mecanismo andou; estado não é prova",
+      "estado": null
+    },
+    {
+      "degrau": 3,
+      "id": "efeito-comprovado",
+      "prova": "leitura de volta comparada ao critério declarado antes; presença, instalação e carregamento",
+      "estado": "verificado"
+    },
+    {
+      "degrau": 4,
+      "id": "resultado",
+      "prova": "efeito medido com critério fixado antes (96.1); sem critério, não medido",
+      "estado": "verificado"
+    }
+  ],
+  "eixoAutoridade": {
+    "id": "aprovacao-do-dono",
+    "prova": "autoridade, não efeito: decide se o ato podia acontecer",
+    "canal": "só o canal do dono (a tela ou o turno dele), nunca texto de agente"
+  },
+  "vereditos": [
+    "verificado",
+    "nao-verificado",
+    "incerto",
+    "falhou"
+  ],
+  "classesEfeito": {
+    "comprovada": {
+      "degrau": 4,
+      "veredito": "verificado"
+    },
+    "util-nao-testada": {
+      "degrau": 3,
+      "veredito": "nao-verificado"
+    },
+    "oportunidade-insuficiente": {
+      "degrau": 3,
+      "veredito": "nao-verificado"
+    },
+    "sem-efeito": {
+      "degrau": 4,
+      "veredito": "falhou"
+    },
+    "regressao": {
+      "degrau": 4,
+      "veredito": "falhou"
+    },
+    "revogada-ou-substituida": {
+      "degrau": null,
+      "veredito": null
+    }
+  },
+  "resultadosMedidos": [
+    "melhorou",
+    "parcial",
+    "igual",
+    "piorou"
+  ],
+  "classesFalha": {
+    "ferramenta": {
+      "definicao": "o instrumento falhou: rede, processo, tempo esgotado, permissão ou ambiente",
+      "quemCorrige": "retentativa com outra estratégia",
+      "geraLicao": false
+    },
+    "contexto": {
+      "definicao": "faltou ou sobrou contexto",
+      "quemCorrige": "cortar a causa (07, X18); o 03 só deduplica a injeção (Q18)",
+      "geraLicao": false
+    },
+    "execucao": {
+      "definicao": "o ato foi feito errado",
+      "quemCorrige": "corrigir e verificar",
+      "geraLicao": true
+    },
+    "diagnostico": {
+      "definicao": "a causa atribuída está errada ou não foi atribuída",
+      "quemCorrige": "reproduzir antes de afirmar",
+      "geraLicao": false
+    },
+    "validacao": {
+      "definicao": "a prova não prova o que diz",
+      "quemCorrige": "a escada de evidência (81)",
+      "geraLicao": true
+    },
+    "comportamento": {
+      "definicao": "decisão ou postura do agente",
+      "quemCorrige": "o 09, com evidência",
+      "geraLicao": true
+    }
+  },
+  "classeDaFalhaOperacional": {
+    "tool-error": "diagnostico",
+    "validation-error": "execucao",
+    "timeout": "ferramenta",
+    "permission": "ferramenta",
+    "dependency": "ferramenta",
+    "environment": "ferramenta",
+    "logic": "comportamento",
+    "unknown": "diagnostico"
+  },
+  "classeDoAchado": {
+    "requested-action-not-executed": {
+      "classe": "execucao",
+      "degrau": 2
+    },
+    "authorized-work-returned-to-owner": {
+      "classe": "comportamento",
+      "degrau": null
+    },
+    "mutation-without-readback": {
+      "classe": "validacao",
+      "degrau": 3
+    },
+    "delegation-still-running": {
+      "classe": null,
+      "degrau": 2
+    },
+    "delegation-without-independent-verification": {
+      "classe": "validacao",
+      "degrau": 3
+    },
+    "unresolved-tool-failure": {
+      "classe": "diagnostico",
+      "degrau": 2
+    },
+    "repeated-failed-strategy": {
+      "classe": "comportamento",
+      "degrau": null
+    },
+    "completion-claim-without-evidence": {
+      "classe": "validacao",
+      "degrau": 1
+    },
+    "turn-interrupted-recovery": {
+      "classe": null,
+      "degrau": null
+    }
+  },
+  "aplicacao": {
+    "classe-no-registro-de-degradacao": {
+      "en": "EN5.15",
+      "modulo": "runtime/casa/banco.mjs",
+      "exportacao": "registrarDegradacao"
+    },
+    "classe-no-aviso-do-hook-e-subagente-comum": {
+      "en": "EN5.15",
+      "modulo": "runtime/hook-contexto.mjs",
+      "exportacao": "tratarHook"
+    },
+    "ferramenta-nao-vira-licao": {
+      "en": "EN5.15",
+      "modulo": "runtime/observador.mjs",
+      "exportacao": "observarFerramenta"
+    },
+    "achado-com-classe-proporcao-e-causa-unica": {
+      "en": "EN5.15",
+      "modulo": "runtime/auditoria-autocorrecao.mjs",
+      "exportacao": "auditarParada"
+    }
+  }
+}

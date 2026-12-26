@@ -102,6 +102,7 @@
     "delegationVerified",
     "turnFindingHistoricalTotal",
     "turnFindingActionableDebt",
+    "turnFindingAwaitingResume",
     "turnFindingTerminalWithoutSuccess",
     "turnFindingHistoricalUnverifiable",
     "turnFindingSuperseded",

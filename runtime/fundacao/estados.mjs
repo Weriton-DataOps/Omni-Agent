@@ -246,7 +246,9 @@ export const APLICACAO = congelar({
   // X11 restante: parar o subagente real pela porta e ler de volta o efeito e os processos filhos.
   'cancelamento-pelo-host': { en: 'EN5.6', modulo: null, exportacao: null },
   'ativacao-falha-parcial': { en: 'EN4.2', modulo: 'runtime/porta-ativacao.mjs', exportacao: 'decidirEstadoDaAtivacao' },
-  'missao-geracao-e-lease': { en: 'EN5.5', modulo: null, exportacao: null }
+  'missao-geracao-e-lease': { en: 'EN5.5', modulo: 'runtime/missao-projeto.mjs', exportacao: 'trocarProjetoDaSessao' },
+  // EN5.5d (K10): escrita sobre missão terminal vira anotação; reabrir só pela origem autorizada e geração nova.
+  'missao-terminal-anota-e-reabre': { en: 'EN5.5d', modulo: 'runtime/casa/loja-operacao.mjs', exportacao: 'reabrirMissao' }
 })
 
 export const CAMPOS_TRANSICAO = congelar({
