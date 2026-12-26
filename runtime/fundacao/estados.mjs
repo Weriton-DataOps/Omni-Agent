@@ -246,7 +246,7 @@ export const APLICACAO = congelar({
   // X11 restante: parar o subagente real pela porta e ler de volta o efeito e os processos filhos.
   'cancelamento-pelo-host': { en: 'EN5.6', modulo: null, exportacao: null },
   'ativacao-falha-parcial': { en: 'EN4.2', modulo: 'runtime/porta-ativacao.mjs', exportacao: 'decidirEstadoDaAtivacao' },
-  'missao-geracao-e-lease': { en: 'EN5.5', modulo: null, exportacao: null }
+  'missao-geracao-e-lease': { en: 'EN5.5', modulo: 'runtime/missao-projeto.mjs', exportacao: 'trocarProjetoDaSessao' }
 })
 
 export const CAMPOS_TRANSICAO = congelar({

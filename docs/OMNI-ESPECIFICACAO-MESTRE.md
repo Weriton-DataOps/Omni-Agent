@@ -156,8 +156,13 @@ A missão é um registro com ID estável, projeto, geração e lease. A retomada
 projeto e da sessão em curso, nunca as primeiras globais; missão parada há muito vira candidata a
 encerramento com motivo (proposta, não encerramento); estado terminal não regride. A identidade com
 geração está no envelope (`contratos/fundacao/envelope.schema.json`, tipo `missao`) e o terminal
-invariante em `contratos/fundacao/estados.json`. **[aplica: EN5.5]** projeto, lease e retomada por
-projeto e sessão.
+invariante em `contratos/fundacao/estados.json`. Projeto, lease e retomada por projeto e sessão
+(EN5.5, `runtime/missao-projeto.mjs`): a sessão que troca de projeto estaciona a missão do anterior
+(mesmo ID, sem lease, estado ativo preservado) e o projeto novo ganha missão própria; voltar a um
+projeto estacionado retoma o mesmo ID com a geração seguinte e lease da sessão. Trocar de cwd nunca
+conclui nem cancela missão, e missão concluída ou cancelada no banco não volta a ativa por gravação
+mais nova. Com duas missões ou checkpoints do mesmo projeto, a retomada põe à frente os da própria
+sessão (foco), sem tornar elegível o que o escopo do turno deixa de fora.
 
 ## 6. Personalidade
 

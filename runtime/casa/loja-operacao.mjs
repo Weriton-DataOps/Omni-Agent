@@ -8,6 +8,7 @@
 
 import { createHash } from 'node:crypto'
 
+import { regrideTerminal } from '../missao-projeto.mjs'
 import { agoraIso, maquinaAtual, transacao, uuidv7 } from './banco.mjs'
 
 const ESTADOS_MISSAO = new Set(['open', 'in-progress', 'blocked', 'completed', 'cancelled'])
@@ -60,7 +61,7 @@ export function normalizarMissao(m) {
 
 function preparadasDeMissao(db) {
   return {
-    atual: db.prepare('SELECT atualizado_em, versao FROM missoes WHERE id = ?'),
+    atual: db.prepare('SELECT atualizado_em, versao, estado FROM missoes WHERE id = ?'),
     inserir: db.prepare(`INSERT INTO missoes (id, objetivo, estado, prioridade, corpo, fechada_em, origem_maquina, criado_em, atualizado_em, versao)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     atualizar: db.prepare(`UPDATE missoes SET objetivo = ?, estado = ?, prioridade = ?, corpo = ?, fechada_em = ?, atualizado_em = ?,
@@ -71,9 +72,12 @@ function preparadasDeMissao(db) {
 
 // Grava uma missão normalizada. Devolve 'aplicada' ou 'duplicada'. versaoInicial só serve à
 // importação, que preserva a versão do PG; comEvento=false também (o dump traz os eventos).
+// EN5.5 (estado terminal não regride): missão concluída ou cancelada no banco não volta a ativa nem troca
+// de terminal por uma gravação mais nova; conta como duplicada e não deixa evento.
 function gravarUmaMissao(p, n, maquina, { versaoInicial = 1, comEvento = true } = {}) {
   const atual = p.atual.get(n.id)
   if (atual && atual.atualizado_em >= n.atualizadoEm) return 'duplicada'
+  if (atual && regrideTerminal(atual.estado, n.estado)) return 'duplicada'
   if (atual) p.atualizar.run(n.objetivo, n.estado, n.prioridade, n.corpo, n.fechadaEm, n.atualizadoEm, n.id)
   else p.inserir.run(n.id, n.objetivo, n.estado, n.prioridade, n.corpo, n.fechadaEm, maquina, n.criadoEm, n.atualizadoEm, versaoInicial)
   if (comEvento) p.evento.run(`mission-event-${md5(n.id + n.atualizadoEm)}`, n.id, tipoDoEvento(n.estado), n.corpo, n.atualizadoEm, maquina)

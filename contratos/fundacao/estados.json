@@ -671,8 +671,8 @@
     },
     "missao-geracao-e-lease": {
       "en": "EN5.5",
-      "modulo": null,
-      "exportacao": null
+      "modulo": "runtime/missao-projeto.mjs",
+      "exportacao": "trocarProjetoDaSessao"
     }
   }
 }

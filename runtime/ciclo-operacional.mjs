@@ -11,6 +11,7 @@ import {
   resolverVerificacaoTrabalhoDelegadoAuditoria
 } from './auditoria-autocorrecao.mjs'
 import { decisaoDoDonoDaCandidata } from './registro-entidades.mjs'
+import { trocarProjetoDaSessao } from './missao-projeto.mjs'
 
 export const OPERATIONAL_CYCLE_SCHEMA_VERSION = 1
 const CONTRACT_PATH = new URL('../contratos/operacao/ciclo.json', import.meta.url)
@@ -1042,15 +1043,12 @@ export async function observarEvento(casa, input, { at } = {}) {
     const existing = store.sessions.find((item) => item.sessionFingerprint === sessionFingerprint)
     // EN5.3 (C4): a sessão guarda o projeto resolvido pelo registro (nunca o caminho como identidade) e
     // segue o ÚLTIMO resolvido. Sem projeto, ganha o resolvido. Ao trocar de projeto (cwd de Alfa para
-    // Beta), o estado vivo do anterior é zerado para Alfa não vazar em Beta pelo registro da sessão; a
-    // continuidade de Alfa fica nos checkpoints explícitos de Alfa. Envelope ambíguo ou desconhecido não
-    // traz projectId, então não mexe em nada.
-    if (existing && projectId && existing.projectId !== projectId) {
-      if (existing.projectId) {
-        Object.assign(existing, { objective: null, currentStep: null, nextAction: null, dueAt: null, scheduledAt: null, openTasks: [] })
-      }
-      existing.projectId = projectId
-    }
+    // Beta), o estado vivo do anterior sai do registro vivo para Alfa não vazar em Beta. Envelope ambíguo
+    // ou desconhecido não traz projectId, então não mexe em nada.
+    // EN5.5 (NM06): sair do registro vivo é ESTACIONAR, não apagar. O estado de Alfa vai para
+    // parkedProjects com a missão (ID e geração) e sem lease; voltar a Alfa retoma o mesmo ID com a geração
+    // seguinte; projeto novo ganha missão própria (runtime/missao-projeto.mjs).
+    if (existing) trocarProjetoDaSessao(existing, projectId, recordedAt)
     const session = existing ?? {
       id: `session-${randomUUID()}`,
       sessionFingerprint,
@@ -1066,6 +1064,8 @@ export async function observarEvento(casa, input, { at } = {}) {
       startedAt: recordedAt,
       updatedAt: recordedAt
     }
+    // EN5.5: sessão nova nasce com a missão viva (id de hoje, geração 1, lease desde o início).
+    if (!existing) trocarProjetoDaSessao(session, projectId, recordedAt)
     session.updatedAt = recordedAt
     session.lastMovementAt = recordedAt
     if (eventType === 'user-prompt' && summary) {

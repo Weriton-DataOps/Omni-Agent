@@ -14,6 +14,8 @@ import { ranquearMemorias } from './recuperacao.mjs'
 import { comBancoDaCasa, registrarDegradacao } from './casa/banco.mjs'
 import { listarMissoesAtivas } from './casa/loja-operacao.mjs'
 import { escoparContextoEstruturado, escoparContinuidadeDoTurno } from './percepcao/escopo.mjs'
+import { sha256 } from './percepcao/privacidade.mjs'
+import { identidadeDaMissaoViva } from './missao-projeto.mjs'
 import { resolverProjeto } from './percepcao/projetos.mjs'
 
 const raiz = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -42,16 +44,47 @@ function projetoAtualDoTurno(projectId, registroProjetos) {
 // o arquivo inteiro por rename, então a leitura vê o ciclo anterior ou o novo, nunca meio.
 // EN5.3 (C4, AC30): sessões e missões passam pelo escopo do turno (própria sessão ou projeto resolvido)
 // antes de virar continuidade; o que é de outro projeto ou sem projeto conhecido fica de fora.
+// EN5.5 (foco, portão do G5, caso b): com duas missões ou checkpoints do mesmo projeto, a retomada
+// respeita a missão em foco, não a mais recente nem a de mais palavras em comum. Em foco = item da
+// PRÓPRIA sessão (digital do id cru, como o escopo) no projeto do turno; turno sem projeto conhecido
+// aceita o da própria sessão. O foco só ORDENA (build-turn-context.ts); quem decide o que é elegível
+// continua sendo o escopo do C4. Nada sai do texto livre.
+function focadoNoTurno(digitalDaSessao, projetoAtual, { sessionFingerprint, projectId }) {
+  if (!digitalDaSessao || sessionFingerprint !== digitalDaSessao) return false
+  return projetoAtual === null || projectId === projetoAtual
+}
+
+// EN5.5: ID da missão da própria sessão para o projeto do turno: a viva quando a sessão está nele (ou o
+// turno não tem projeto conhecido, ou a sessão ainda não tem projeto); a estacionada quando a sessão está
+// em outro projeto e já passou por este; nenhuma quando nunca passou.
+function missaoEmFocoDaSessao(sessao, projetoAtual) {
+  if (!sessao) return null
+  if (projetoAtual === null || !sessao.projectId || sessao.projectId === projetoAtual) return identidadeDaMissaoViva(sessao).missionId
+  const estacionada = sessao.parkedProjects?.[projetoAtual]
+  return typeof estacionada?.missionId === 'string' && estacionada.missionId ? estacionada.missionId : null
+}
+
 async function carregarCicloDoTurno(home, { sessionId = null, projectId = null } = {}, registroProjetos = null, projetosSolicitados = []) {
   const { store: local } = await lerCicloOperacionalSemGravar(home)
   const escopo = { sessaoAtual: sessionId, projetoAtual: projetoAtualDoTurno(projectId, registroProjetos), projetosSolicitados }
+  const digitalDaSessao = typeof sessionId === 'string' && sessionId ? sha256(sessionId) : null
   const sessoes = Array.isArray(local.sessions) ? local.sessions : []
-  const soLocal = () => ({ ...local, sessions: escoparContinuidadeDoTurno({ sessoes, missoes: [] }, escopo).sessoes })
+  const soLocal = () => ({
+    ...local,
+    sessions: escoparContinuidadeDoTurno({ sessoes, missoes: [] }, escopo).sessoes
+      .map((sessao) => ({ ...sessao, focused: focadoNoTurno(digitalDaSessao, escopo.projetoAtual, { sessionFingerprint: sessao.sessionFingerprint, projectId: sessao.projectId ?? null }) }))
+  })
   try {
     const missions = comBancoDaCasa(home, 'omni', (db) => listarMissoesAtivas(db))
     if (missions.length === 0) return soLocal()
     const { missoes } = escoparContinuidadeDoTurno({ sessoes, missoes: missions }, escopo)
-    return { ...local, sessions: missoes.map((mission) => ({ id: mission.id, state: mission.state, updatedAt: mission.updatedAt, objective: mission.objective, currentStep: typeof mission.payload.currentStep === 'string' ? mission.payload.currentStep : null })) }
+    // EN5.5: a missão em foco é a da própria sessão no projeto do turno, decidida pelo ciclo LOCAL e não
+    // pelo lease do banco: o banco só aprende a retomada na varredura seguinte, e o contexto do turno é
+    // montado antes de o evento do turno chegar ao ciclo. Por isso, no primeiro turno de volta a Alfa a
+    // sessão local ainda está em Beta e a missão em foco é a estacionada de Alfa.
+    const idEmFoco = missaoEmFocoDaSessao(sessoes.find((sessao) => digitalDaSessao !== null && sessao?.sessionFingerprint === digitalDaSessao), escopo.projetoAtual)
+    const emFoco = (mission) => idEmFoco !== null && mission.id === idEmFoco
+    return { ...local, sessions: missoes.map((mission) => ({ id: mission.id, state: mission.state, updatedAt: mission.updatedAt, objective: mission.objective, currentStep: typeof mission.payload.currentStep === 'string' ? mission.payload.currentStep : null, focused: emFoco(mission) })) }
   } catch (erro) {
     // Banco fora do ar não derruba o contexto: cai para o ciclo local e anota.
     registrarDegradacao(home, 'missoes.listar', erro)
@@ -66,7 +99,13 @@ async function carregarContextoEstruturadoDoTurno(home, { sessionId = null, proj
   const store = await lerPersistenciaContexto(home)
   const escopo = { sessaoAtual: sessionId, projetoAtual: projetoAtualDoTurno(projectId, registroProjetos), projetosSolicitados }
   const { checkpoints, backlog } = escoparContextoEstruturado({ checkpoints: store.checkpoints, backlog: store.backlog }, escopo)
-  return { ...store, checkpoints, backlog }
+  // EN5.5 (foco): o checkpoint da própria sessão no projeto do turno vem marcado; o seletor o põe à frente.
+  const digitalDaSessao = typeof sessionId === 'string' && sessionId ? sha256(sessionId) : null
+  const marcados = checkpoints.map((checkpoint) => ({
+    ...checkpoint,
+    focused: focadoNoTurno(digitalDaSessao, escopo.projetoAtual, { sessionFingerprint: checkpoint?.sessionFingerprint, projectId: checkpoint?.projectId ?? null })
+  }))
+  return { ...store, checkpoints: marcados, backlog }
 }
 
 // G5 gate de recuperação: a memória confirmada que o turno ranqueia já sai sem a lição atribuída de entidade

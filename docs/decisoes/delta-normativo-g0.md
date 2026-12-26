@@ -30,7 +30,7 @@ este arquivo.
 |---|---|---|---|---|---|
 | NM01 | docs/OMNI-ESPECIFICACAO-MESTRE.md §3 | aplicado | EN2.1 (consulta nas três posições); EN1.3, EN1.4, EN5.7 (fila e ponte) | nó "decisão" e fila canônica entram no diagrama; frase "Não existe um segundo ciclo de tarefas escondido na porta" mantida; aponta para `contratos/fundacao/avaliador.json` | este commit |
 | NM04 | mestre §4 | aplicado | EN5.1 (gravação pelo compositor); EN5.2 (dicionário único) | registro único por turno descrito e ligado a `contratos/fundacao/registro-turno.*`; hoje não há registro gravado | este commit |
-| NM06 | mestre §5 | aplicado | EN5.5 | missão com ID, projeto, geração e lease; identidade com geração em `envelope.schema.json`, terminal em `estados.json`; projeto, lease e retomada só na EN5.5 | este commit |
+| NM06 | mestre §5 | aplicado; entregue na EN5.5 | EN5.5 | missão com ID, projeto, geração e lease; identidade com geração em `envelope.schema.json`, terminal em `estados.json`; projeto, lease e retomada por projeto e sessão entregues na EN5.5 (`runtime/missao-projeto.mjs`, aplicação `missao-geracao-e-lease`; a marca saiu da mestre §5) | este commit; EN5.5 |
 | NM11 | mestre §7 | aplicado | EN1.3 (Actions), EN3.1 (retorno delegado), EN4.2 (ativação) | estados comuns e terminal invariante descritos e ligados a `contratos/fundacao/estados.json` | este commit |
 | NM14 | mestre §8 | aplicado | EN3.1; EN3.2 (leitura derivada das 170) | geração e máquina no envelope, retorno com geração certa, "não verificado" sem prova; o esquema da delegação só muda com NM51 | este commit |
 | NM19 | mestre §9 | aplicado | EN1.7 (hooks), EN4.1 (trava), EN4.4 (migração) | manifesto e três classes ligados a `contratos/fundacao/compatibilidade.*`; o parágrafo "pode precisar recarregar o plugin" saiu. Nome da terceira classe segue o contrato do G0 (`exige-reinicio`), não o texto da NM19 ("exige versão válida"): ver lacunas | este commit |
@@ -50,7 +50,7 @@ este arquivo.
 | NM56 | contrato novo (concessões) | entregue no G0 | EN2.1 (registro de revogação vivo); EN4.5 (união de vetos e revogações entre máquinas); EN5.4 e EN5.5 (04 e 05 guardam só referência) | `contratos/fundacao/concessoes.schema.json`, `concessoes-vazio.json`, `avaliador.json` (dono 06, zero concessões); mora em `contratos/fundacao/`, não em `contratos/operacao/` como a NM56 sugeria | be25121 |
 | NM57 | contrato novo (compatibilidade) | entregue no G0 | EN1.7, EN4.1, EN4.4; EN5.2 (hash do dicionário) | `contratos/fundacao/compatibilidade.*` com raiz, esquema por banco, política e modelo, e as três classes; mora em `contratos/fundacao/`. Faltam hash da política e do dicionário e esquema por estado: ver lacunas | 010c79f |
 | NM59 | contrato novo (estados comuns) | entregue no G0 | EN1.3, EN3.1, EN4.2 | `contratos/fundacao/estados.json` com dono, validade, `ativacao-incerta`, `degradado`, `nao-verificado` e terminal invariante | 4754b58 |
-| NM60 | contrato novo (envelope e missão) | entregue no G0 (envelope); missão parcial | EN5.3 (adaptadores pela porta com o envelope); EN5.5 (projeto e lease da missão) | `contratos/fundacao/envelope.schema.json` com máquina, canal, esquema, produtor, versão, referências opacas e identidade com geração (`missao`, `concessao`, `despacho`, `job`). Projeto e lease da missão não têm contrato ainda (`estados.json`, aplicação `missao-geracao-e-lease` → EN5.5) | 863ed0c |
+| NM60 | contrato novo (envelope e missão) | entregue no G0 (envelope); missão entregue na EN5.5 | EN5.3 (adaptadores pela porta com o envelope); EN5.5 (projeto e lease da missão) | `contratos/fundacao/envelope.schema.json` com máquina, canal, esquema, produtor, versão, referências opacas e identidade com geração (`missao`, `concessao`, `despacho`, `job`). Projeto e lease da missão: EN5.5, no corpo da missão durável (`projectId`, `generation`, `lease`) e em `estados.json`, aplicação `missao-geracao-e-lease` → `runtime/missao-projeto.mjs` | 863ed0c; EN5.5 |
 | NM64 | lugar e formato da linha de base e das reproduções | entregue no G0 + norma aplicada | nenhuma | marca e lista no repositório (`testes/fixadores-de-defeito.json`, marcadores `FIXADOR-DE-DEFEITO` e `COBERTURA-FALTANTE`, guarda `testes/fixadores-de-defeito.test.mjs`); reproduções e linha de base numa pasta irmã fora de qualquer repositório (EN0.1, EN0.2), por privacidade (NM23). Mestre §12 diz o lugar e o formato | 859098c + este commit |
 
 ## Proposta de mapa dos estados de melhoria (NM37), para a EN3.1
@@ -123,6 +123,8 @@ missão" exige versão nova de `avaliador.schema.json` na EN2.1, com teste e car
 - **L3.** NM57 pede hash da política e do dicionário e esquema por estado; o manifesto v1 tem raiz,
   esquema por banco, política por regras e modelo. Hash do dicionário depende do dicionário único
   (EN5.2); o resto entra na EN4.1.
-- **L4.** NM60 pede o contrato da missão com projeto e lease; o envelope só traz ID e geração. EN5.5.
+- **L4.** NM60 pede o contrato da missão com projeto e lease; o envelope só traz ID e geração. Fechada
+  na EN5.5: projeto, geração e lease vão no corpo da missão durável, com o aplicador declarado em
+  `estados.json` (`missao-geracao-e-lease` → `runtime/missao-projeto.mjs`).
 - **L5.** Os contratos tocados aqui (`invariantes.json`, `invariantes.md`) estão no payload de
   integridade: o fingerprint da 0.43.0 deixa de bater até o carimbo do coordenador.

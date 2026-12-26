@@ -111,6 +111,7 @@ function parseStructuredContext(value) {
         return {
             id: nonEmptyText(item.id, `checkpoints[${index}].id`),
             createdAt: nonEmptyText(item.createdAt, `checkpoints[${index}].createdAt`),
+            focused: item.focused === true,
             task: {
                 objective: text(task.objective, `checkpoints[${index}].task.objective`),
                 scope: stringArray(task.scope, `checkpoints[${index}].task.scope`)
@@ -143,9 +144,14 @@ function parseLiveSessions(value) {
             state: nonEmptyText(item.state, `sessions[${index}].state`),
             updatedAt: nonEmptyText(item.updatedAt, `sessions[${index}].updatedAt`),
             objective: typeof item.objective === 'string' ? item.objective : null,
-            currentStep: typeof item.currentStep === 'string' ? item.currentStep : null
+            currentStep: typeof item.currentStep === 'string' ? item.currentStep : null,
+            focused: item.focused === true
         };
     });
+}
+// EN5.5 (foco): o item em foco vem antes; o resto segue a ordem de hoje.
+function focusFirst(left, right) {
+    return Number(right.focused) - Number(left.focused);
 }
 function parseMemoryStore(value) {
     return array(object(value, 'Memória').confirmed, 'Memória.confirmed');
@@ -239,7 +245,9 @@ function selectContinuity(store, intent) {
         ].join(' '))
     }))
         .filter((entry) => wantsContinuity || entry.overlap >= 2)
-        .sort((left, right) => right.overlap - left.overlap || Date.parse(right.checkpoint.createdAt) - Date.parse(left.checkpoint.createdAt));
+        // EN5.5 (foco): o checkpoint em foco ordena primeiro, mas não fura o filtro acima.
+        .sort((left, right) => focusFirst(left.checkpoint, right.checkpoint) ||
+        right.overlap - left.overlap || Date.parse(right.checkpoint.createdAt) - Date.parse(left.checkpoint.createdAt));
     const selected = checkpoints[0]?.checkpoint ?? null;
     const fast = selected ? [
         { id: `state:${selected.id}:objective`, text: `Objetivo ativo: ${JSON.stringify(selected.task.objective)}` },
@@ -381,9 +389,10 @@ export function createBuildTurnContext(sources) {
         // EN5.3 (C4): loadOperationalCycle recebeu a sessão e o projeto do turno e devolveu só as sessões do
         // escopo (a própria e as do projeto resolvido pelo registro). A continuidade viva é a mais recente
         // ENTRE ELAS, nunca a mais recente de qualquer projeto.
+        // EN5.5 (foco): a missão em foco (a viva da própria sessão no projeto do turno) vem antes da recência.
         const scopedLiveSessions = liveSessions.filter((item) => item.state !== 'closed');
         const liveSession = [...scopedLiveSessions]
-            .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))[0];
+            .sort((left, right) => focusFirst(left, right) || Date.parse(right.updatedAt) - Date.parse(left.updatedAt))[0];
         if (liveSession?.objective && (CONTINUITY_PATTERN.test(intent) || textOverlap(intent, liveSession.objective) > 0)) {
             const liveItems = [
                 { id: `live:${liveSession.id}:objective`, text: `Objetivo vivo: ${JSON.stringify(liveSession.objective)}` },
