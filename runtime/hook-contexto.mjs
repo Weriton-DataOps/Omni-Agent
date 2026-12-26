@@ -22,6 +22,11 @@ import {
   renderTurnPersonalityAdjustment
 } from '../dist/core/personality/personality.js'
 import { montarContexto } from './contexto.mjs'
+import {
+  gravarRegistroDoTurno,
+  identidadeDoTurnoOuNada,
+  memoriasAplicadas
+} from './compositor-turno.mjs'
 import { contextoFluxosOvercore } from './overcore-task-flow.mjs'
 import { casaDoOmni } from './memoria.mjs'
 import { processarExperiencia } from './pipeline-memoria.mjs'
@@ -31,7 +36,8 @@ import { recibosAtivos, resumoParaRadar } from './recibos-evolucao.mjs'
 import {
   observarFerramenta,
   observarParada,
-  observarPrompt
+  observarPrompt,
+  observarRecusaDePermissao
 } from './observador.mjs'
 import { observarEvento } from './ciclo-operacional.mjs'
 import { registrarCoberturaAoVivo } from './varredura-diaria.mjs'
@@ -256,21 +262,22 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
       )
     ])
     const recibos = await tentarComponente('recibos-evolucao', () => recibosAtivos(casa), falhas)
-    const baseText = buildActivationContext({
+    const modo = ativadaPeloEscopo
+      ? 'activate'
+      : input.source === 'compact' ? 'compact' : 'resume'
+    // EN5.1: o SessionStart que entrega contexto é turno do compositor: hash e registro no omni.db.
+    // Retrovisor de autoevolução (recibo-com-veto): o radar entra no fim, mas nunca derruba a
+    // personalidade; se não couber, o compositor o deixa de fora em silêncio.
+    const montagem = buildActivationContext({
       persona,
-      mode: ativadaPeloEscopo
-        ? 'activate'
-        : input.source === 'compact' ? 'compact' : 'resume',
+      mode: modo,
       degradation: avisoDegradacao(falhas),
-      persistentDirection: renderPersistentPersonalityDirection(feedback)
-    }).text
-    // Retrovisor de autoevolução (recibo-com-veto): o radar entra no SessionStart, mas nunca
-    // derruba a personalidade — se não couber no orçamento do hook, fica de fora silenciosamente.
-    const radar = resumoParaRadar(recibos ?? [])
-    const comRadar = radar && (baseText.length + radar.length + 2) <= 9400
-      ? `${baseText}\n\n${radar}`
-      : baseText
-    return saidaComContexto('SessionStart', comRadar)
+      persistentDirection: renderPersistentPersonalityDirection(feedback),
+      radar: resumoParaRadar(recibos ?? []),
+      record: await identidadeDoTurnoOuNada(casa, { evento: `session-start-${modo}`, sessao: input.session_id }, env)
+    })
+    gravarRegistroDoTurno(casa, montagem.registroDoTurno, env)
+    return saidaComContexto('SessionStart', montagem.text)
   }
 
   if (isOmniActivationCommand(input)) {
@@ -289,15 +296,20 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
         falhas
       )
     ])
-    return saidaComContexto(
-      input.hook_event_name,
-      buildActivationContext({
-        persona,
-        mode: 'activate',
-        degradation: avisoDegradacao(falhas),
-        persistentDirection: renderPersistentPersonalityDirection(feedback)
-      }).text
-    )
+    // EN5.1: a ativação digitada é um turno (UserPromptSubmit) e grava registro; a expansão da skill e o
+    // PreToolUse da Skill pertencem ao mesmo turno ou à mesma chamada e não abrem registro próprio.
+    const turnoDeAtivacao = input.hook_event_name === 'UserPromptSubmit'
+    const montagem = buildActivationContext({
+      persona,
+      mode: 'activate',
+      degradation: avisoDegradacao(falhas),
+      persistentDirection: renderPersistentPersonalityDirection(feedback),
+      record: turnoDeAtivacao
+        ? await identidadeDoTurnoOuNada(casa, { evento: 'user-prompt-activation', sessao: input.session_id }, env)
+        : null
+    })
+    if (turnoDeAtivacao) gravarRegistroDoTurno(casa, montagem.registroDoTurno, env)
+    return saidaComContexto(input.hook_event_name, montagem.text)
   }
 
   // O ciclo do executor e autenticado pela delegacao correlacionada ao
@@ -395,23 +407,27 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
     estadoSessao.falhas.push(...await activationStore.persistActiveSessionScope(input))
   }
 
+  // EN5.10 (V28): a recusa de permissão do host vira item da fila, com o motivo, e nunca pede nova
+  // tentativa: a saída é vazia, sem hookSpecificOutput.retry. Nada de persona, feedback nem registro.
+  if (input.hook_event_name === 'PermissionDenied') {
+    const falhas = [...estadoSessao.falhas]
+    await tentarComponente('observador-recusa', () => observarRecusaDePermissao(casa, input), falhas)
+    return saidaVazia()
+  }
+
   if (input.hook_event_name === 'PostToolUse' || input.hook_event_name === 'PostToolUseFailure') {
     const falhas = [...estadoSessao.falhas]
     const eventoFerramenta = enriquecerEventoFerramentaClaude(input)
-    const [observacao, , , persona, feedback] = await Promise.all([
+    // Efeitos colaterais primeiro (observar a ferramenta, auditoria da ação, cobertura ao vivo): rodam em
+    // todo PostToolUse, com ou sem saída.
+    const [observacao] = await Promise.all([
       tentarComponente('observador-ferramenta', () => observarFerramenta(casa, eventoFerramenta), falhas),
       tentarComponente('auditoria-acao', () => registrarAcaoAuditoria(casa, input), falhas),
       tentarComponente(
         'cobertura-ao-vivo',
         () => registrarCoberturaAoVivo(casa, { toolUseId: input.tool_use_id }),
         falhas
-      ),
-      tentarComponente(
-        'personalidade',
-        () => lerPersonalidadeAtiva({ pluginRoot: raiz }),
-        falhas
-      ),
-      tentarComponente('feedback-personalidade', () => resumirFeedbackPersonalidade(casa), falhas)
+      )
     ])
     let arbitration = null
     if (!input.agent_id && !input.subagent_id && !input.agent_type &&
@@ -434,7 +450,18 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
     // SessionStart, inclusive após compactação, então aqui o PostToolUse só fala quando há
     // sinal NOVO — uma automação pendente (ex.: failure-dispatch) ou um componente degradado.
     // Os efeitos colaterais (observar ferramenta, auditoria, cobertura) já rodaram acima.
+    // EN5.1 · Portão da saída vazia ANTES de qualquer leitura cara: a rota tranquila não lê persona nem
+    // feedback e não abre registro por turno (PostToolUse não é turno). Toda costura de leitura que só
+    // serve à saída (a porta de percepção do EN5.3 incluída) entra DEPOIS desta linha.
     if (!automacao && falhas.length === 0) return saidaVazia()
+    const [persona, feedback] = await Promise.all([
+      tentarComponente(
+        'personalidade',
+        () => lerPersonalidadeAtiva({ pluginRoot: raiz }),
+        falhas
+      ),
+      tentarComponente('feedback-personalidade', () => resumirFeedbackPersonalidade(casa), falhas)
+    ])
     const montagem = await montarComEntrega((automation) => buildCompactEventContext({
       persona,
       persistentDirection: renderPersistentPersonalityDirection(feedback),
@@ -558,9 +585,17 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
       'Responda à intenção literal deste turno sem inventar memória, preferência ou estado ausente.'
     ].join('\n')
   }
+  // EN5.1: identidade do evento para o registro por turno (lida depois de todos os portões de saída
+  // vazia) e os IDs que a rota escolhida aplicou, da mesma fotografia, sem reler a memória.
+  const identidadeDoRegistro = contextOnly
+    ? null
+    : await identidadeDoTurnoOuNada(casa, { evento: 'user-prompt', sessao: input.session_id, idDoEvento: auditoria?.turn?.id ?? null }, env)
+  const injetados = projecao === contexto?.projections?.[rotaDaProjecao]?.text ? memoriasAplicadas(contexto, rotaDaProjecao) : []
   const montagem = await montarComEntrega((automation) => buildHookTurnContext({
     persona,
     projection: projecao,
+    record: identidadeDoRegistro,
+    injected: injetados,
     persistentDirection: renderPersistentPersonalityDirection(observacaoPrompt?.personalityFeedback),
     turnAdjustment: renderTurnPersonalityAdjustment(observacaoPrompt?.personalityFeedback),
     ownerCorrection: contextoCorrecaoImediata(observacaoPrompt?.immediateCorrectionIds),
@@ -571,6 +606,7 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
     degradation: avisoDegradacao(falhas),
     gallerySeed: sementeDaGaleria(input)
   }), automacao, 'turn:automation', falhas)
+  if (!contextOnly) gravarRegistroDoTurno(casa, montagem.registroDoTurno, env)
   return saidaComContexto(
     'UserPromptSubmit',
     montagem.text,
@@ -595,6 +631,9 @@ async function entradaPadrao() {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  // Processo curto do hook: uma conexão por banco no processo inteiro, fechada na saída (ver comBanco).
+  const { ativarConexaoPorProcesso } = await import('./casa/banco.mjs')
+  ativarConexaoPorProcesso()
   try {
     process.stdout.write(`${JSON.stringify(await tratarHook(await entradaPadrao()))}\n`)
   } catch (erro) {

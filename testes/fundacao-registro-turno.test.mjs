@@ -1,7 +1,8 @@
 // EN0.7 · Contrato do registro por turno (um produtor, uma guarda). Verdes: o validador puro aceita o
 // registro válido, reprova o turno sem hash do contexto e confere a regra do só acréscimo; esquema e
-// validador concordam. Todo: o compositor de hoje ainda não entrega o registro do turno.
+// validador concordam. EN5.1: o compositor entrega o registro do turno com o hash do contexto composto.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -23,7 +24,7 @@ import {
 
 const RAIZ_REPO = fileURLToPath(new URL('..', import.meta.url))
 
-// Mensagem exata registrada em contratos/fundacao/g0-todos-falhando.json.
+// Mensagem que o todo registrava em contratos/fundacao/g0-todos-falhando.json até o EN5.1.
 const MSG_EN07_COMPOSITOR = 'EN5.1/AC29: o compositor (buildHookTurnContext) não entrega registro por turno; sem hash do contexto composto o turno reprova no validador'
 
 const lerJson = async (...partes) => JSON.parse(await readFile(join(RAIZ_REPO, ...partes), 'utf8'))
@@ -109,14 +110,22 @@ test('paridade: esquema, política e validador do registro por turno dizem a mes
   assert.equal(politica.guarda, 'omni.db (04)')
   assert.deepEqual(politica.consumidores, ['08', '09'])
   assert.equal(politica.modo, 'so-acrescimo')
-  assert.equal(politica.aplicacao['compositor-grava-registro'].modulo, null)
+  assert.deepEqual(politica.aplicacao['compositor-grava-registro'], {
+    en: 'EN5.1',
+    saida: 'registroDoTurno',
+    modulo: 'runtime/casa/loja-registro-turno.mjs',
+    exportacao: 'gravarRegistroTurno',
+    produtor: 'dist/application/build-turn-context/build-hook-context.js#buildHookTurnContext'
+  })
 })
 
-test('o compositor entrega o registro do turno com o hash do contexto composto', {
-  todo: 'EN5.1 · AC29 — compositor único com hash e registro por turno gravado'
-}, async () => {
+// EN5.1 entregou: o todo saiu e a linha saiu de g0-todos-falhando.json. O compositor não inventa a
+// identidade do evento: o hook a passa em `record` (runtime/compositor-turno.mjs#identidadeDoTurno).
+test('o compositor entrega o registro do turno com o hash do contexto composto', async () => {
   const persona = await lerPersonalidadeAtiva({ pluginRoot: RAIZ_REPO })
-  const montado = buildHookTurnContext({ persona, projection: '' })
+  const record = { eventId: 'claude-code:user-prompt:teste-1', session: 'sessao-teste-1', machine: 'pc-teste-01', root: { version: '0.45.1', fingerprint: 'c'.repeat(64) }, recordedAt: '2026-12-25T12:00:00.000Z' }
+  const montado = buildHookTurnContext({ persona, projection: '', record })
   assert.equal(typeof montado.text, 'string')
   assert.equal(validarRegistroTurno(montado.registroDoTurno).ok, true, MSG_EN07_COMPOSITOR)
+  assert.equal(montado.registroDoTurno.contexto.hash, createHash('sha256').update(montado.text, 'utf8').digest('hex'))
 })

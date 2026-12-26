@@ -271,6 +271,30 @@ CREATE INDEX aprendizado_eventos_por_achado ON aprendizado_eventos (achado_id, e
   CHECK (id = agente || '/' || execucao)
 );
 CREATE INDEX despachos_recebidos ON despachos (recebido_em) WHERE estado = 'recebido';`
+  },
+  // v6 (EN5.1; r34 RI.1 P1-11, A8): o registro por turno do compositor, um por evento, só por acréscimo.
+  // Produtor: o compositor (buildHookTurnContext/buildActivationContext); consumidores: 08 e 09. O corpo
+  // é o registro inteiro no contrato omni-fundacao-registro-turno-v1 (contratos/fundacao), sem conteúdo
+  // de memória, prompt ou resposta. Gatilhos recusam UPDATE e DELETE. Dado operacional desta máquina,
+  // sem diário de sincronização. Sobe só pela migração explícita (porta de ativação, EN4.4).
+  {
+    versao: 6,
+    nome: 'registro por turno do compositor',
+    sql: `CREATE TABLE registro_turnos (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  evento_id TEXT NOT NULL UNIQUE CHECK (length(evento_id) BETWEEN 1 AND 300 AND evento_id NOT GLOB '*[ ' || char(9) || char(10) || char(13) || ']*'),
+  sessao TEXT CHECK (sessao IS NULL OR length(sessao) BETWEEN 1 AND 300),
+  maquina TEXT NOT NULL CHECK (${maquinaValida('maquina')}),
+  raiz_versao TEXT NOT NULL CHECK (length(raiz_versao) BETWEEN 5 AND 64),
+  raiz_fingerprint TEXT NOT NULL CHECK (length(raiz_fingerprint) = 64 AND raiz_fingerprint NOT GLOB '*[^0-9a-f]*'),
+  contexto_hash TEXT NOT NULL CHECK (length(contexto_hash) = 64 AND contexto_hash NOT GLOB '*[^0-9a-f]*'),
+  caracteres INTEGER NOT NULL CHECK (caracteres >= 0),
+  corpo TEXT NOT NULL CHECK (json_valid(corpo)),
+  gravado_em TEXT NOT NULL
+);
+CREATE INDEX registro_turnos_por_sessao ON registro_turnos (sessao, seq);
+CREATE TRIGGER registro_turnos_sem_update BEFORE UPDATE ON registro_turnos BEGIN SELECT RAISE(ABORT, 'registro por turno: só acréscimo'); END;
+CREATE TRIGGER registro_turnos_sem_delete BEFORE DELETE ON registro_turnos BEGIN SELECT RAISE(ABORT, 'registro por turno: só acréscimo'); END;`
   }
 ]
 
