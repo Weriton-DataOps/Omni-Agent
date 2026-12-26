@@ -6,10 +6,9 @@
 // materialização isolada (chave em runs/evolution-isolation.json) até o dono corrigir.
 import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { constants as fsConstants } from 'node:fs'
-import { copyFile, mkdir, readFile, readdir, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 
 export const RAMO_EVOLUCAO = 'refs/heads/omni/evolucao'
 const SHA = /^[a-f0-9]{40,64}$/
@@ -145,23 +144,15 @@ export async function commitarEntradaIsolada({
   const pasta = join(tmpdir(), 'omni-evolucao-isolada')
   await mkdir(pasta, { recursive: true })
   const indiceTemporario = join(pasta, `${randomUUID()}.index`)
-  // EN5.10c: os objetos nascem numa quarentena dentro do próprio diretório de objetos (o repositório só
-  // entra como alternativo). O Git não regrava ali objeto que já existia, então o que migra da quarentena
-  // é exatamente o que este commit criou: é esse conjunto, e só ele, que o veto em voo pode desfazer.
-  const objetos = resolve(root, texto(exigir(git(root, ['rev-parse', '--git-path', 'objects']), 'o diretório de objetos')))
-  const quarentena = join(objetos, `incoming-omni-${randomUUID()}`)
-  await mkdir(quarentena)
-  const ambienteDosObjetos = { GIT_OBJECT_DIRECTORY: quarentena, GIT_ALTERNATE_OBJECT_DIRECTORIES: objetos }
-  const ambienteDoIndice = { GIT_INDEX_FILE: indiceTemporario, ...ambienteDosObjetos }
+  const ambienteDoIndice = { GIT_INDEX_FILE: indiceTemporario }
   let commitSha
   try {
     exigir(git(root, ['read-tree', pai], { env: ambienteDoIndice }), 'a leitura da árvore base')
-    const blobSha = texto(exigir(git(root, ['hash-object', '-w', '--stdin'], { input: conteudo, env: ambienteDosObjetos }), 'o blob'))
+    const blobSha = texto(exigir(git(root, ['hash-object', '-w', '--stdin'], { input: conteudo }), 'o blob'))
     exigir(git(root, ['update-index', '--add', '--cacheinfo', `${modo},${blobSha},${caminho}`], { env: ambienteDoIndice }), 'o índice temporário')
     const arvore = texto(exigir(git(root, ['write-tree'], { env: ambienteDoIndice }), 'a árvore'))
-    commitSha = texto(exigir(git(root, ['commit-tree', arvore, '-p', pai, '-m', mensagem], { env: { ...IDENTIDADE, ...ambienteDosObjetos } }), 'o commit isolado'))
+    commitSha = texto(exigir(git(root, ['commit-tree', arvore, '-p', pai, '-m', mensagem], { env: IDENTIDADE }), 'o commit isolado'))
     if (!SHA.test(commitSha)) throw new Error('Commit isolado sem identidade verificável.')
-    const ownObjects = await migrarQuarentena(quarentena, objetos)
     // CAS: só move a ref se ela ainda estiver onde foi lida (ou se ainda não existir).
     exigir(git(root, ['update-ref', '-m', 'omni: evolucao isolada', RAMO_EVOLUCAO, commitSha, ponta ?? '']), 'a ref do ramo isolado')
     const gravado = lerBlobDoCommit(root, commitSha, caminho, git)
@@ -175,64 +166,27 @@ export async function commitarEntradaIsolada({
       blobSha,
       contentFingerprint: sha256(conteudo),
       entryFingerprint: sha256(JSON.stringify(entrada)),
-      path: caminho,
-      ownObjects,
-      objectsDirectory: objetos
+      path: caminho
     }
   } finally {
     await rm(indiceTemporario, { force: true }).catch(() => undefined)
     await rm(`${indiceTemporario}.lock`, { force: true }).catch(() => undefined)
-    await rm(quarentena, { recursive: true, force: true }).catch(() => undefined)
   }
-}
-
-const caminhoDoObjeto = (objetos, sha) => join(objetos, sha.slice(0, 2), sha.slice(2))
-
-// Copia exclusiva (nunca sobrescreve): objeto que outro processo gravou no meio do caminho não vira próprio.
-async function migrarQuarentena(quarentena, objetos) {
-  const proprios = []
-  for (const pasta of (await readdir(quarentena)).filter((nome) => /^[a-f0-9]{2}$/.test(nome)).sort()) {
-    for (const arquivo of (await readdir(join(quarentena, pasta))).filter((nome) => /^[a-f0-9]{38,62}$/.test(nome)).sort()) {
-      await mkdir(join(objetos, pasta), { recursive: true })
-      try {
-        await copyFile(join(quarentena, pasta, arquivo), join(objetos, pasta, arquivo), fsConstants.COPYFILE_EXCL)
-        proprios.push(`${pasta}${arquivo}`)
-      } catch (erro) {
-        if (erro?.code !== 'EEXIST') throw erro
-      }
-    }
-  }
-  return proprios
 }
 
 /**
- * EN5.10c: desfaz só o efeito próprio de um commit isolado que o dono vetou com o efeito em voo. A ref
- * volta por CAS (se outro a moveu, nada é apagado: o commit pode estar na história dele); o passo próprio
- * sai do reflog quando é o topo dele; e saem só os objetos que este commit criou (ownObjects). Objeto,
- * ref e reflog de outra entidade ou de terceiro ficam como estavam.
+ * EN5.10c: desfaz só o efeito próprio de um commit isolado que o dono vetou com o efeito em voo: a ref, e só
+ * ela, volta por CAS (ou é apagada por CAS, se não existia antes). Se outro a moveu, nada é tocado: o commit
+ * pode estar na história dele. Objeto Git nunca é apagado e o reflog nunca é reescrito (revisão do EN5.10c):
+ * no ODB compartilhado, outro worktree ou ref pode ter passado a usar o commit, a árvore ou o blob desde que
+ * foram gravados, e só o Git sabe disso; o reflog é endereçado por índice móvel (@{0}), e apagar por ele pode
+ * levar o passo de outro. O commit desfeito fica órfão e inerte, para o GC normal do Git; a ida e a volta ficam
+ * no reflog como registro do que aconteceu.
  */
 export async function desfazerEfeitoIsolado(root, commit, git = executarGit) {
-  if (commit?.result !== 'committed') return { state: 'no-own-effect', ref: 'untouched', objectsRemoved: 0 }
-  if (!desfazerRefIsolada(root, commit, git)) return { state: 'kept-foreign-move', ref: 'moved-by-other', objectsRemoved: 0 }
-  if (commit.previousRef) {
-    // O CAS de volta deixou dois passos no reflog (o do commit e o da volta): saem se forem os do topo.
-    const topo = texto(git(root, ['reflog', 'show', '-n', '2', '--format=%H', RAMO_EVOLUCAO]).stdout).split(/\r?\n/)
-    if (topo[0] === commit.previousRef && topo[1] === commit.commitSha) {
-      for (let passo = 0; passo < 2; passo += 1) git(root, ['reflog', 'delete', `${RAMO_EVOLUCAO}@{0}`])
-    }
-  }
-  let objectsRemoved = 0
-  for (const sha of Array.isArray(commit.ownObjects) ? commit.ownObjects : []) {
-    if (!SHA.test(sha) || !isAbsolute(commit.objectsDirectory ?? '')) continue
-    try {
-      await unlink(caminhoDoObjeto(commit.objectsDirectory, sha))
-      objectsRemoved += 1
-    } catch (erro) {
-      if (erro?.code !== 'ENOENT') throw erro
-    }
-    await rmdir(join(commit.objectsDirectory, sha.slice(0, 2))).catch(() => undefined)
-  }
-  return { state: 'undone', ref: commit.previousRef ? 'restored' : 'deleted', objectsRemoved }
+  if (commit?.result !== 'committed') return { state: 'no-own-effect', ref: 'untouched' }
+  if (!desfazerRefIsolada(root, commit, git)) return { state: 'kept-foreign-move', ref: 'moved-by-other' }
+  return { state: 'undone', ref: commit.previousRef ? 'restored' : 'deleted' }
 }
 
 /** Desfaz a ref do ramo isolado (CAS), quando a materialização vazou: o commit fica órfão, inerte. */

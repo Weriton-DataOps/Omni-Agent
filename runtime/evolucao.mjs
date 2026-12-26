@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { readFileSync, renameSync } from 'node:fs'
 import { access, mkdir, open, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 
@@ -10,6 +11,7 @@ import {
 } from './ciclo-operacional.mjs'
 import { verificarIntegridadeRelease } from './integridade-release.mjs'
 import { pareceConterSegredo } from './memoria.mjs'
+import { registrarDegradacao } from './casa/banco.mjs'
 import { resolverImplementacaoOperacionalAuditoria } from './auditoria-autocorrecao.mjs'
 import { validarSuite } from './eval-personalidade.mjs'
 import {
@@ -127,44 +129,42 @@ async function adquirirTravaRepositorio(root) {
   throw new Error('Outra materializacao do Omni esta alterando o repositorio canonico.')
 }
 
-async function gravarAtomico(path, id, texto) {
-  const temporary = `${path}.${process.pid}.${id}.desfaz.novo`
-  await writeFile(temporary, texto, 'utf8')
-  await rename(temporary, path)
-}
-
 /**
- * EN5.10c: desfaz só o efeito próprio no arquivo do checkout. Se ninguém mexeu depois, o arquivo volta byte
- * a byte; se outro mexeu (o dono à mão, por exemplo), sai só a entrada que este efeito escreveu, idêntica
- * ao que foi gravado (a fundida volta ao que era); sem achá-la intacta, nada é tocado e o desfecho diz que
- * ficou por causa da mudança alheia.
+ * EN5.10c: desfaz só o efeito próprio no arquivo do checkout, e só quando ninguém mexeu depois: o conteúdo
+ * atual precisa ser idêntico ao que este efeito escreveu, conferido na leitura e de novo imediatamente antes do
+ * rename, com o temporário já pronto. Em qualquer divergência (outro mexeu, o dono à mão inclusive, na entrada
+ * do Omni ou em outra; arquivo ausente ou ilegível), nada é tocado nem regravado: a recuperação fica pendente
+ * (recovery-pending) e quem chama a registra. Falha de gravação também não toca o arquivo e fica pendente.
+ * Janela residual: entre a segunda leitura e o rename (síncronos, sem nenhum await no meio), uma escrita alheia
+ * ainda pode ser coberta; o sistema de arquivos não oferece troca condicional pelo conteúdo.
  */
-async function desfazerArquivoProprio({ path, id, collection, original, escrito, entrada, anterior }) {
+async function desfazerArquivoProprio({ path, id, original, escrito, aoDesfazer }) {
   let atual
   try {
     atual = await readFile(path, 'utf8')
   } catch {
-    return 'kept-foreign-change'
+    return 'recovery-pending'
   }
-  if (atual === escrito) {
-    await gravarAtomico(path, id, original)
-    return 'undone'
-  }
-  let documento
+  if (atual !== escrito) return 'recovery-pending'
+  const temporary = `${path}.${process.pid}.${id}.desfaz.novo`
   try {
-    documento = JSON.parse(atual)
+    await writeFile(temporary, original, 'utf8')
+    if (aoDesfazer) await aoDesfazer({ path })
+    // Reconferência imediatamente antes do rename: a edição que chegou depois da primeira leitura sobrevive.
+    let antesDoRename = null
+    try {
+      antesDoRename = readFileSync(path, 'utf8')
+    } catch {
+      return 'recovery-pending'
+    }
+    if (antesDoRename !== escrito) return 'recovery-pending'
+    renameSync(temporary, path)
+    return 'undone'
   } catch {
-    return 'kept-foreign-change'
+    return 'recovery-pending'
+  } finally {
+    await unlink(temporary).catch(() => undefined)
   }
-  const lista = documento?.[collection]
-  const indice = Array.isArray(lista)
-    ? lista.findIndex((item) => item?.id === entrada.id && JSON.stringify(item) === JSON.stringify(entrada))
-    : -1
-  if (indice === -1) return 'kept-foreign-change'
-  if (anterior) lista[indice] = anterior
-  else lista.splice(indice, 1)
-  await gravarAtomico(path, id, `${JSON.stringify(documento, null, 2)}\n`)
-  return 'undone'
 }
 
 async function validarRepositorio(repoRoot) {
@@ -324,7 +324,7 @@ async function marcarImplementacaoNecessaria(casa, id, candidate, sourceTarget) 
   }
 }
 
-export async function materializarMelhoriaOperacional(casa, id, repoRoot, { aoEfetuar } = {}) {
+export async function materializarMelhoriaOperacional(casa, id, repoRoot, { aoEfetuar, aoDesfazer } = {}) {
   const root = await validarRepositorio(repoRoot)
   const cycle = await lerCicloOperacional(casa)
   const candidate = cycle.improvementCandidates.find((item) => item.id === id)
@@ -363,11 +363,10 @@ export async function materializarMelhoriaOperacional(casa, id, repoRoot, { aoEf
       document[collection].push(materialized)
       const escrito = `${JSON.stringify(document, null, 2)}\n`
       const temporary = `${path}.${process.pid}.${id}.novo`
-      efeito = { escrito, entrada: structuredClone(materialized), anterior: null }
+      efeito = { escrito, entryId: materialized.id }
       await writeFile(temporary, escrito, 'utf8')
       await rename(temporary, path)
     } else if (existing.id !== candidate.id) {
-      const anterior = structuredClone(existing)
       const references = mergeSourceRefs(existing.evidence?.sourceRefs ?? [], candidate.sourceRefs ?? [])
       existing.evidence = {
         ...existing.evidence,
@@ -390,21 +389,30 @@ export async function materializarMelhoriaOperacional(casa, id, repoRoot, { aoEf
       }
       const escrito = `${JSON.stringify(document, null, 2)}\n`
       const temporary = `${path}.${process.pid}.${id}.novo`
-      efeito = { escrito, entrada: structuredClone(existing), anterior }
+      efeito = { escrito, entryId: existing.id }
       await writeFile(temporary, escrito, 'utf8')
       await rename(temporary, path)
     }
     if (aoEfetuar) await aoEfetuar({ kind: 'working-tree-file', path })
     // EN5.10c: rechecagem compensatória depois do efeito. O veto que chegou depois da rechecagem acima e
-    // durante a gravação (registro ou só ledger) impede a promoção: o Omni desfaz o próprio arquivo e anota.
+    // durante a gravação (registro ou só ledger) impede a promoção: o Omni desfaz o próprio arquivo, só se
+    // ninguém mexeu depois, e anota. Com mudança alheia, nada é regravado: a recuperação fica pendente, com o
+    // caminho e a entrada no registro da entidade e nas degradações da casa (porta que já existe).
     const vetoNoEfeito = await portaoDecisaoDoDono(casa, candidate)
     if (vetoNoEfeito) {
       const undo = efeito
-        ? await desfazerArquivoProprio({ path, id, collection, original, ...efeito })
+        ? await desfazerArquivoProprio({ path, id, original, escrito: efeito.escrito, aoDesfazer })
         : 'no-own-effect'
-      const nota = await registrarEfeitoVetadoDaEntidade(casa, candidate, { kind: 'working-tree-file', path: portablePath, undo })
-        .then(() => true, () => false)
-      return { ...vetoNoEfeito, effect: 'vetoed-during-effect', undo, recorded: nota }
+      const pendente = undo === 'recovery-pending' ? { path: portablePath, entryId: efeito.entryId } : null
+      if (pendente) {
+        registrarDegradacao(casa, 'evolucao.desfazer-pendente', Object.assign(new Error(
+          `Desfazer pendente em ${pendente.path}, entrada ${pendente.entryId}: o arquivo mudou depois do efeito vetado e não foi regravado.`
+        ), { code: 'RECOVERY_PENDING' }))
+      }
+      const nota = await registrarEfeitoVetadoDaEntidade(casa, candidate, {
+        kind: 'working-tree-file', path: portablePath, undo, ...(pendente ? { entryId: pendente.entryId } : {})
+      }).then(() => true, () => false)
+      return { ...vetoNoEfeito, effect: 'vetoed-during-effect', undo, recorded: nota, ...(pendente ? { recovery: pendente } : {}) }
     }
     const reference = referenciaDaEntrada(portablePath, collection, materialized, candidate)
     const marked = await marcarMelhoriaOperacional(casa, id, {
@@ -538,7 +546,7 @@ export async function materializarMelhoriaIsolada(casa, id, { baseline, at, git 
       // EN5.10c: rechecagem compensatória depois do efeito, ainda sob a trava do repositório (ninguém do
       // Omni constrói em cima do commit) e atômica com o registro do artefato: o registro relê a decisão
       // do dono (registro e ledger) sob a trava dele. Com veto, nada é registrado e o Omni desfaz só o
-      // próprio: ref (CAS), passo do reflog e os objetos que este commit criou.
+      // próprio: só a ref, por CAS. Objeto e reflog não são tocados (o commit fica órfão para o GC do Git).
       try {
         registrado = await registrarArtefatoDaEntidade(casa, candidate, {
           path: commit.path,

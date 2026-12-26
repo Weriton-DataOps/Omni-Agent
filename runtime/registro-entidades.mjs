@@ -369,12 +369,16 @@ function artefatoValido(valor) {
 }
 
 const TIPOS_EFEITO_VETADO = new Set(['working-tree-file', 'isolated-branch'])
-const DESFECHOS_EFEITO_VETADO = new Set(['undone', 'no-own-effect', 'kept-foreign-change', 'kept-foreign-move'])
+// recovery-pending (revisão do EN5.10c): outro mexeu no arquivo depois do efeito vetado e o Omni não regravou
+// nada; a recuperação fica pendente, com a entrada (entryId) a recuperar. kept-foreign-change é só leitura do
+// que a primeira versão deste ramo pode ter gravado: o código novo não grava mais esse desfecho.
+const DESFECHOS_EFEITO_VETADO = new Set(['undone', 'no-own-effect', 'recovery-pending', 'kept-foreign-change', 'kept-foreign-move'])
 
 function efeitoVetadoValido(valor) {
   return valor === null || Boolean(
     valor && valor.state === 'vetoed-during-effect' && TIPOS_EFEITO_VETADO.has(valor.kind) &&
-    textoCurtoValido(valor.path, 400) && DESFECHOS_EFEITO_VETADO.has(valor.undo) && dataValida(valor.recordedAt)
+    textoCurtoValido(valor.path, 400) && DESFECHOS_EFEITO_VETADO.has(valor.undo) && dataValida(valor.recordedAt) &&
+    (valor.undo === 'recovery-pending' ? textoCurtoValido(valor.entryId, 200) : valor.entryId === undefined)
   )
 }
 
@@ -625,12 +629,13 @@ export async function registrarArtefatoDaEntidade(casa, candidate, artefato, { a
 
 /**
  * EN5.10c: o dono vetou com o efeito do Omni em voo. Fica anotado na entidade (sem artefato, que nunca é
- * registrado para a entidade vetada): o tipo e o caminho do efeito e o desfecho do desfazer (desfeito, ou
- * mantido porque outro mexeu depois). Campo aditivo: a raiz antiga o preserva ao regravar.
+ * registrado para a entidade vetada): o tipo e o caminho do efeito e o desfecho do desfazer (desfeito; ref
+ * mantida porque outro a moveu; ou recuperação pendente, com a entrada, porque outro mexeu no arquivo e nada
+ * foi regravado). Campo aditivo: a raiz antiga o preserva ao regravar.
  */
-export async function registrarEfeitoVetadoDaEntidade(casa, candidate, { kind, path, undo, at } = {}) {
+export async function registrarEfeitoVetadoDaEntidade(casa, candidate, { kind, path, undo, entryId, at } = {}) {
   const instante = agora(at)
-  const nota = { state: 'vetoed-during-effect', kind, path, undo, recordedAt: instante }
+  const nota = { state: 'vetoed-during-effect', kind, path, undo, ...(entryId !== undefined ? { entryId } : {}), recordedAt: instante }
   if (!efeitoVetadoValido(nota)) throw new Error('Efeito vetado sem tipo, caminho ou desfecho verificáveis.')
   return alterar(casa, (registro) => {
     const entidade = entidadeDoRegistro(registro, candidate, instante)
@@ -765,9 +770,9 @@ function vetoDoLedger(ledger, entityId, entidade, candidate) {
 }
 
 /**
- * Leitor da decisão do dono para várias candidatas (só leitura): o registro é lido uma vez e o ledger só
- * se alguma candidata não estiver decidida no registro. Devolve (candidate) => decisão | null, com a lição
- * já gravada da entidade (lessonMemoryId) para quem precisa retirá-la. Mesma regra do portão (EN5.11).
+ * Fotografia da decisão do dono para várias candidatas (só leitura): o registro é lido uma vez e o ledger só
+ * se alguma candidata não estiver decidida no registro. Devolve (candidate) => decisão | null. É fotografia:
+ * serve para filtrar; quem vai gravar relê a decisão fresca (decisaoDoDonoDaCandidata) no ponto do efeito.
  */
 export async function leitorDecisoesDoDono(casa) {
   const registro = await lerRegistroEntidades(casa)
@@ -776,29 +781,24 @@ export async function leitorDecisoesDoDono(casa) {
   return async (candidate) => {
     const entityId = idDaEntidade(chaveDaCandidata(candidate))
     const entidade = registro.entities.find((item) => item.id === entityId)
-    const lessonMemoryId = entidade?.lesson?.memoryId ?? null
     const doRegistro = decisaoDoRegistro(entidade, entityId)
-    if (doRegistro) return { ...doRegistro, lessonMemoryId }
+    if (doRegistro) return doRegistro
     if (!ledgerLido) {
       ledger = await lerLedgerDaDecisao(casa)
       ledgerLido = true
     }
-    const doLedger = vetoDoLedger(ledger, entityId, entidade, candidate)
-    return doLedger ? { ...doLedger, lessonMemoryId } : null
+    return vetoDoLedger(ledger, entityId, entidade, candidate)
   }
 }
 
 /**
- * Decisão do dono que segura uma melhoria (só leitura): a da entidade no registro ou, para o veto que
- * chegou só pelo ledger (pacote de outra máquina), o recibo vetado da mesma entidade: pelo entityId, pelo
- * apelido de recibo da entidade ou, no recibo sem entityId, pelo sujeito (o ID da candidata). Null sem
- * decisão. Registro ou ledger ilegível lança: quem chama recusa (sem leitura, nada segue).
+ * Decisão do dono que segura uma melhoria (só leitura, fresca a cada chamada): a da entidade no registro ou,
+ * para o veto que chegou só pelo ledger (pacote de outra máquina), o recibo vetado da mesma entidade: pelo
+ * entityId, pelo apelido de recibo da entidade ou, no recibo sem entityId, pelo sujeito (o ID da candidata).
+ * Null sem decisão. Registro ou ledger ilegível lança: quem chama recusa (sem leitura, nada segue).
  */
 export async function decisaoDoDonoDaCandidata(casa, candidate) {
-  const decisao = await (await leitorDecisoesDoDono(casa))(candidate)
-  if (!decisao) return null
-  const { lessonMemoryId, ...semLicao } = decisao
-  return semLicao
+  return (await leitorDecisoesDoDono(casa))(candidate)
 }
 
 function arquivoDaFila(registro) {

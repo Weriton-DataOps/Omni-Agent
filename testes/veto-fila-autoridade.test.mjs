@@ -2,7 +2,7 @@
 // Dados fictícios; tudo em casa temporária.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, rm as removeFixture, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -24,6 +24,8 @@ import {
 } from '../runtime/evolucao.mjs'
 import { RAMO_EVOLUCAO, executarGit } from '../runtime/ramo-isolado.mjs'
 import { lerFalhas } from '../runtime/falhas.mjs'
+import { lerDegradacoes } from '../runtime/casa/degradacoes.mjs'
+import { aprenderMelhoria } from '../runtime/aprendizado-resultados.mjs'
 import { lembrarExplicitamente, lerMemoria } from '../runtime/memoria.mjs'
 import * as observador from '../runtime/observador.mjs'
 import {
@@ -682,7 +684,27 @@ const caminhoDaRegra = (repo) => join(repo, ...ARTEFATO_REGRA)
 const regrasDoArtefato = async (repo) => JSON.parse(await readFile(caminhoDaRegra(repo), 'utf8')).rules
 const recibosDaCandidata = async (casa, id) => (await lerRecibos(casa)).receipts.filter((item) => item.subjectId === id)
 const sobrasTemporarias = async (repo) => (await readdir(join(repo, ...ARTEFATO_REGRA.slice(0, 2)))).filter((nome) => nome.endsWith('.novo'))
-const quarentenasDeObjetos = (repo) => readdirSync(join(repo, '.git', 'objects')).filter((nome) => nome.startsWith('incoming-'))
+// Contrato do desfazer isolado (revisão do EN5.10c): só a ref volta por CAS; objeto Git nunca é apagado nem o
+// reflog reescrito. O objeto do Omni pode seguir como órfão inerte (GC normal); ref e worktree do Omni, nunca.
+const refsEWorktrees = (repo) => { const { refs, worktrees } = fotoDoGit(repo); return { refs, worktrees } }
+const objetoExiste = (repo, sha) => spawnSync('git', ['cat-file', '-e', sha], { cwd: repo, windowsHide: true }).status === 0
+function fsckLimpo(repo) {
+  const fsck = spawnSync('git', ['fsck', '--full', '--no-dangling'], { cwd: repo, encoding: 'utf8', windowsHide: true })
+  assert.equal(fsck.status, 0, `git fsck --full sem erro: ${fsck.stderr || fsck.stdout}`)
+}
+// Recuperação pendente do desfazer configurado: nada foi regravado, e ela fica visível no registro da entidade
+// (caminho e entrada a recuperar) e nas degradações da casa, pela porta que já existe.
+async function recuperacaoPendenteVisivel(casa, candidate, resultado) {
+  assert.equal(resultado.undo, 'recovery-pending', 'o desfecho do desfazer é recuperação pendente')
+  const entidade = await entidades.entidadeDaCandidata(casa, candidate)
+  assert.deepEqual(
+    { undo: entidade?.effectVeto?.undo, path: entidade?.effectVeto?.path, entryId: entidade?.effectVeto?.entryId },
+    { undo: 'recovery-pending', path: ARTEFATO_REGRA.join('/'), entryId: candidate.id },
+    'o registro da entidade guarda a recuperação pendente, com o caminho e a entrada')
+  const degradacoes = await lerDegradacoes(casa)
+  assert.ok(degradacoes.operacoes.some((item) => item.operacao === 'evolucao.desfazer-pendente'),
+    'a recuperação pendente aparece nas degradações da casa')
+}
 const pontaDoRamo = (repo) => spawnSync('git', ['rev-parse', '--verify', '-q', RAMO_EVOLUCAO], { cwd: repo, encoding: 'utf8', windowsHide: true }).stdout.trim()
 const reflogDoRamo = (repo) => spawnSync('git', ['reflog', 'show', '--format=%H %gs', RAMO_EVOLUCAO], { cwd: repo, encoding: 'utf8', windowsHide: true }).stdout.trim()
 
@@ -751,7 +773,7 @@ test('EN5.10c: veto so no ledger durante o rename (configurado) tambem desfaz e 
   }
 })
 
-test('EN5.10c: veto durante o commitarEntradaIsolada nao deixa ref, objeto nem worktree do Omni e nao registra o artefato', async () => {
+test('EN5.10c: veto durante o commitarEntradaIsolada nao deixa ref nem worktree do Omni e nao registra o artefato', async () => {
   const base = await casaTemp('janela-isolada')
   const casa = join(base, 'home')
   try {
@@ -772,9 +794,9 @@ test('EN5.10c: veto durante o commitarEntradaIsolada nao deixa ref, objeto nem w
     }
     const resultado = await materializarMelhoriaIsolada(casa, candidate.id, { baseline: { commitSha }, git })
     assert.match(durante?.ponta ?? '', /^[a-f0-9]{40}$/, 'o veto chegou com a ref do Omni já criada')
-    assert.deepEqual(fotoDoGit(repo), antes.git, 'não sobra ref, objeto nem worktree do Omni')
-    assert.deepEqual(quarentenasDeObjetos(repo), [], 'nenhuma quarentena de objetos fica para trás')
-    gitDoTeste(repo, ['fsck', '--full', '--no-dangling'])
+    assert.deepEqual(refsEWorktrees(repo), { refs: antes.git.refs, worktrees: antes.git.worktrees }, 'não sobra ref nem worktree do Omni')
+    assert.equal(pontaDoRamo(repo), '', 'o ramo do Omni, que não existia, foi apagado por CAS')
+    fsckLimpo(repo)
     const entidade = await entidades.entidadeDaCandidata(casa, candidate)
     assert.equal(entidade.artifact, null, 'o artefato da entidade vetada não é registrado')
     assert.equal(entidade.effectVeto?.state, 'vetoed-during-effect', 'o registro diz vetado-durante-o-efeito (caminho isolado)')
@@ -803,7 +825,8 @@ test('EN5.10c: na manutencao, veto durante o efeito desfaz a ref e tira o job da
       }
     })
     assert.equal(durante?.ponta, durante?.esperado, 'o veto chegou com a ref do Omni já movida')
-    assert.deepEqual(fotoDoGit(repo), antes, 'ref e objetos do Omni desfeitos')
+    assert.deepEqual(refsEWorktrees(repo), { refs: antes.refs, worktrees: antes.worktrees }, 'a ref do Omni desfeita, sem worktree')
+    fsckLimpo(repo)
     assert.equal((await entidades.entidadeDaCandidata(casa, candidate)).artifact, null)
     const job = (await lerAutomacaoMelhorias(casa)).jobs.find((item) => item.candidateId === candidate.id)
     assert.equal(job?.state, 'prepared-awaiting-owner', 'o job sai da fila serial esperando o dono, sem nova tentativa')
@@ -863,9 +886,11 @@ test('EN5.10c: desfazer no caminho isolado nao toca ramo, ref nem objeto de outr
       artefatoDaOutra: (await entidades.entidadeDaCandidata(casa, outra)).artifact
     }
     let blobDuranteOEfeito = null
+    let doOmni = null
     const resultado = await materializarMelhoriaIsolada(casa, candidate.id, {
       baseline: { commitSha },
       aoEfetuar: async ({ commit }) => {
+        doOmni = commit
         assert.equal(commit.previousRef, antes.ponta, 'o commit do Omni foi em cima do da outra entidade')
         // Um terceiro grava um objeto com o efeito do Omni em voo; o desfazer não pode levá-lo junto.
         await writeFile(join(base, 'terceiro-em-voo.txt'), 'objeto de terceiro gravado durante o efeito (fixture)\n', 'utf8')
@@ -876,12 +901,15 @@ test('EN5.10c: desfazer no caminho isolado nao toca ramo, ref nem objeto de outr
     assert.equal(pontaDoRamo(repo), antes.ponta, 'o ramo volta ao commit da outra entidade (CAS), não é apagado')
     const depois = fotoDoGit(repo)
     assert.deepEqual({ refs: depois.refs, worktrees: depois.worktrees }, { refs: antes.git.refs, worktrees: antes.git.worktrees }, 'refs (a do terceiro inclusive) e worktrees como antes')
-    const soltos = (foto) => Number(/count: (\d+)/.exec(foto.objetos)[1])
-    assert.equal(soltos(depois), soltos(antes.git) + 1, 'saem só os objetos do Omni: fica o que o terceiro gravou em voo')
-    assert.equal(reflogDoRamo(repo), antes.reflog, 'o reflog do ramo não guarda o passo desfeito')
-    gitDoTeste(repo, ['cat-file', '-e', blobDuranteOEfeito])
-    gitDoTeste(repo, ['cat-file', '-e', blobDoTerceiro])
-    gitDoTeste(repo, ['fsck', '--full', '--no-dangling'])
+    // O reflog não é reescrito: os passos anteriores ficam intactos e os dois do Omni (o commit e a volta por
+    // CAS) ficam no topo, como registro do que aconteceu.
+    const reflog = reflogDoRamo(repo)
+    assert.ok(reflog.endsWith(antes.reflog), 'os passos anteriores do reflog ficam como estavam')
+    const [volta, ida] = reflog.split(/\r?\n/)
+    assert.deepEqual([volta?.split(' ')[0], ida?.split(' ')[0]], [antes.ponta, doOmni.commitSha], 'nenhum passo do reflog é apagado: a ida e a volta do Omni ficam no topo')
+    assert.equal(objetoExiste(repo, blobDuranteOEfeito), true, 'o objeto que o terceiro gravou em voo fica')
+    assert.equal(objetoExiste(repo, blobDoTerceiro), true, 'o objeto anterior do terceiro fica')
+    fsckLimpo(repo)
     assert.deepEqual((await entidades.entidadeDaCandidata(casa, outra)).artifact, antes.artefatoDaOutra, 'o artefato da outra entidade fica intacto')
     assert.equal((await entidades.entidadeDaCandidata(casa, candidate)).artifact, null)
     assert.equal(resultado.result, 'owner-decision')
@@ -891,7 +919,69 @@ test('EN5.10c: desfazer no caminho isolado nao toca ramo, ref nem objeto de outr
   }
 })
 
-test('EN5.10c: desfazer no caminho configurado tira so a entrada do Omni e preserva a de outra entidade e a edicao do dono', async () => {
+test('EN5.10c: ref de terceiro criada em voo para o commit do Omni continua integra depois do veto', async () => {
+  const base = await casaTemp('janela-ref-terceiro')
+  const casa = join(base, 'home')
+  try {
+    const repo = await repoCanonico(base, { git: true })
+    await configurarRepositorioCanonico(casa, repo)
+    const candidate = await candidataPronta(casa)
+    const commitSha = gitDoTeste(repo, ['rev-parse', 'HEAD']).trim()
+    const worktreesAntes = fotoDoGit(repo).worktrees
+    let doOmni = null
+    const resultado = await materializarMelhoriaIsolada(casa, candidate.id, {
+      baseline: { commitSha },
+      aoEfetuar: async ({ commit }) => {
+        // Com o efeito em voo, um terceiro passa a referenciar o commit do Omni (sem tocar o ramo do Omni) e o
+        // veto chega pelo pacote. A cópia exclusiva dos objetos não enxerga esse uso: só o Git sabe dele.
+        doOmni = { commitSha: commit.commitSha, tree: gitDoTeste(repo, ['rev-parse', `${commit.commitSha}^{tree}`]).trim(), blob: commit.blobSha }
+        gitDoTeste(repo, ['update-ref', 'refs/heads/terceiro', commit.commitSha])
+        acrescentarVetoNoLedgerSync(casa, candidate, { comEntidade: false })
+      }
+    })
+    assert.equal(resultado.effect, 'vetoed-during-effect')
+    assert.equal(objetoExiste(repo, doOmni.commitSha), true, 'o commit que a ref do terceiro aponta continua no repositório')
+    assert.equal(objetoExiste(repo, doOmni.tree), true, 'a árvore do commit do terceiro continua no repositório')
+    assert.equal(objetoExiste(repo, doOmni.blob), true, 'o blob do commit do terceiro continua no repositório')
+    fsckLimpo(repo)
+    assert.equal(gitDoTeste(repo, ['rev-parse', 'refs/heads/terceiro']).trim(), doOmni.commitSha, 'a ref do terceiro segue onde ele a pôs')
+    assert.equal(pontaDoRamo(repo), '', 'o ramo do Omni, que não existia, foi apagado por CAS')
+    assert.equal(fotoDoGit(repo).worktrees, worktreesAntes, 'nenhuma worktree do Omni')
+    assert.equal((await entidades.entidadeDaCandidata(casa, candidate)).artifact, null, 'o artefato da entidade vetada não é registrado')
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('EN5.10c: terceiro que move o proprio ramo do Omni com o efeito em voo nao e atropelado pelo desfazer (CAS)', async () => {
+  const base = await casaTemp('janela-ramo-movido')
+  const casa = join(base, 'home')
+  try {
+    const repo = await repoCanonico(base, { git: true })
+    await configurarRepositorioCanonico(casa, repo)
+    const candidate = await candidataPronta(casa)
+    const commitSha = gitDoTeste(repo, ['rev-parse', 'HEAD']).trim()
+    // O ramo do Omni já existe (aponta para a base): o desfazer teria um "anterior" para onde voltar.
+    gitDoTeste(repo, ['update-ref', RAMO_EVOLUCAO, commitSha])
+    const doTerceiro = gitDoTeste(repo, ['commit-tree', `${commitSha}^{tree}`, '-p', commitSha, '-m', 'commit de terceiro (fixture)']).trim()
+    const resultado = await materializarMelhoriaIsolada(casa, candidate.id, {
+      baseline: { commitSha },
+      aoEfetuar: async () => {
+        // Com o efeito em voo, um terceiro move o próprio ramo do Omni para um commit dele, e o veto chega.
+        gitDoTeste(repo, ['update-ref', RAMO_EVOLUCAO, doTerceiro])
+        acrescentarVetoNoLedgerSync(casa, candidate, { comEntidade: false })
+      }
+    })
+    assert.equal(resultado.effect, 'vetoed-during-effect')
+    assert.equal(pontaDoRamo(repo), doTerceiro, 'o ramo fica onde o terceiro o pôs: o desfazer não volta por cima dele')
+    assert.equal(resultado.undo, 'kept-foreign-move', 'o desfecho diz que a ref foi movida por outro')
+    fsckLimpo(repo)
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('EN5.10c: dono edita o mesmo arquivo com o efeito em voo: nada e regravado e a recuperacao fica pendente e visivel', async () => {
   const base = await casaTemp('janela-terceiro-config')
   const casa = join(base, 'home')
   try {
@@ -902,22 +992,54 @@ test('EN5.10c: desfazer no caminho configurado tira so a entrada do Omni e prese
     const [regraDaOutra] = await regrasDoArtefato(repo)
     const candidate = await candidataPronta(casa)
     const regraDoDono = { id: 'regra-do-dono-ficticia', destination: 'operational-rule', text: 'Regra que o dono escreveu a mao (fixture).', status: 'active' }
+    let deixado = null
     const resultado = await materializarMelhoriaConfigurada(casa, candidate.id, {
       aoEfetuar: async () => {
         // O dono edita o mesmo arquivo à mão com o efeito em voo, e o veto chega pelo ledger.
         const documento = JSON.parse(await readFile(caminhoDaRegra(repo), 'utf8'))
         documento.rules.push(regraDoDono)
-        await writeFile(caminhoDaRegra(repo), `${JSON.stringify(documento, null, 2)}\n`, 'utf8')
+        deixado = `${JSON.stringify(documento, null, 2)}\n`
+        await writeFile(caminhoDaRegra(repo), deixado, 'utf8')
         acrescentarVetoNoLedgerSync(casa, candidate, { comEntidade: true })
       }
     })
+    assert.equal(await readFile(caminhoDaRegra(repo), 'utf8'), deixado, 'o arquivo fica exatamente como o dono deixou: nada é regravado')
     const regras = await regrasDoArtefato(repo)
-    assert.deepEqual(regras.map((item) => item.id), [outra.id, regraDoDono.id], 'sai só a entrada do Omni')
     assert.deepEqual(regras[0], regraDaOutra, 'a entrada da outra entidade fica intacta')
-    assert.deepEqual(regras[1], regraDoDono, 'a edição do dono fica intacta')
+    assert.deepEqual(await sobrasTemporarias(repo), [], 'nenhum temporário do Omni fica para trás')
     assert.equal((await lerCicloOperacional(casa)).improvementCandidates.find((item) => item.id === outra.id).status, 'materialized-pending-release')
     assert.equal(resultado.result, 'owner-decision')
     assert.equal(resultado.effect, 'vetoed-during-effect')
+    await recuperacaoPendenteVisivel(casa, candidate, resultado)
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('EN5.10c: edicao concorrente entre a leitura e o rename do desfazer sobrevive e a recuperacao fica pendente', async () => {
+  const base = await casaTemp('janela-edicao-no-desfazer')
+  const casa = join(base, 'home')
+  try {
+    const repo = await repoCanonico(base)
+    await configurarRepositorioCanonico(casa, repo)
+    const candidate = await candidataPronta(casa)
+    const regraDoDono = { id: 'regra-do-dono-no-desfazer', destination: 'operational-rule', text: 'Edicao do dono no meio do desfazer (fixture).', status: 'active' }
+    let deixado = null
+    const resultado = await materializarMelhoriaConfigurada(casa, candidate.id, {
+      aoEfetuar: () => vetarSoNoRegistro(casa, candidate),
+      // O gancho roda depois que o desfazer leu o arquivo (idêntico ao que o Omni escreveu) e antes do rename.
+      aoDesfazer: async () => {
+        const documento = JSON.parse(await readFile(caminhoDaRegra(repo), 'utf8'))
+        documento.rules.push(regraDoDono)
+        deixado = `${JSON.stringify(documento, null, 2)}\n`
+        await writeFile(caminhoDaRegra(repo), deixado, 'utf8')
+      }
+    })
+    assert.ok(deixado, 'o gancho do desfazer rodou')
+    assert.equal(await readFile(caminhoDaRegra(repo), 'utf8'), deixado, 'a edição concorrente do dono sobrevive ao desfazer')
+    assert.deepEqual(await sobrasTemporarias(repo), [], 'nenhum temporário do Omni fica para trás')
+    assert.equal(resultado.result, 'owner-decision')
+    await recuperacaoPendenteVisivel(casa, candidate, resultado)
   } finally {
     await rm(base, { recursive: true, force: true })
   }
@@ -945,9 +1067,7 @@ test('EN5.10c: se o dono editou a propria entrada do Omni com o efeito em voo, o
     const regras = await regrasDoArtefato(repo)
     assert.deepEqual(regras, [editada], 'a entrada que o dono editou fica como ele deixou')
     assert.equal(resultado.result, 'owner-decision')
-    assert.equal(resultado.undo, 'kept-foreign-change', 'o desfecho diz que ficou por causa da mudança alheia')
-    const entidade = await entidades.entidadeDaCandidata(casa, candidate)
-    assert.equal(entidade.effectVeto?.undo, 'kept-foreign-change')
+    await recuperacaoPendenteVisivel(casa, candidate, resultado)
   } finally {
     await rm(base, { recursive: true, force: true })
   }
@@ -1013,6 +1133,178 @@ test('EN5.11: o veto nao retira a memoria do dono que coincide com o texto da li
     await ativarAprendizadosOperacionais(casa, { at: '2031-04-04T00:05:00.000Z' })
     const memoria = await lerMemoria(casa)
     assert.equal(licaoAtiva(memoria, PROCEDIMENTO.statement)?.id, doDono.memory.id, 'a memória do dono continua ativa')
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+// ===== EN5.11 (revisão): veto concorrente com a ativação da lição =====
+// O gancho `aoAtivar` roda nos pontos exatos (antes do efeito, depois do efeito e depois do job e do registro da
+// lição); o veto é gravado ali, sem sleep. A retirada que falha não pode sumir num catch.
+
+const AT_LICAO = '2031-04-04T00:00:00.000Z'
+const LOTE = Object.freeze([
+  'Conferir o recibo instalado antes de anunciar a entrega ao dono (fixture EN5.11 lote A).',
+  'Rodar a bateria focal depois de mexer no registro de entidades (fixture EN5.11 lote B).',
+  'Guardar copia datada do arquivo de ambiente antes de editar (fixture EN5.11 lote C).'
+])
+const VETOS_DA_LICAO = Object.freeze({
+  registro: (casa, candidate) => vetarSoNoRegistro(casa, candidate),
+  ledger: async (casa, candidate) => acrescentarVetoNoLedgerSync(casa, candidate, { comEntidade: false })
+})
+const jobDaCandidata = async (casa, candidate) => (await lerAutomacaoMelhorias(casa)).jobs.find((job) => job.candidateId === candidate.id) ?? null
+const licaoNoArquivo = (memoria, statement) => memoria.archive.some((item) => item.snapshot?.text?.includes(statement))
+const falhaDeRetirada = async () => { throw new Error('trava da memoria ocupada (fixture)') }
+const retiradaNaoEngolida = (erro) => {
+  assert.equal(erro?.code, 'lesson-retirement-failed', 'a falha da retirada vira erro visível com código próprio')
+  assert.match(erro.message, /retirada da lição vetada falhou/i)
+  return true
+}
+
+for (const [origem, vetar] of Object.entries(VETOS_DA_LICAO)) {
+  test(`EN5.11: veto (${origem}) entre a leitura da decisao e a ativacao nao deixa licao nem job ativos`, async () => {
+    const casa = await casaTemp(`licao-concorrente-${origem}`)
+    try {
+      const candidate = await candidataPronta(casa, PROCEDIMENTO)
+      let vetou = false
+      const ativacao = await ativarAprendizadosOperacionais(casa, {
+        at: AT_LICAO,
+        aoAtivar: async ({ stage }) => {
+          if (stage !== 'before-effect' || vetou) return
+          await vetar(casa, candidate)
+          vetou = true
+        }
+      })
+      assert.equal(vetou, true, 'o veto chegou entre a leitura da decisão e o efeito')
+      const memoria = await lerMemoria(casa)
+      assert.equal(licaoAtiva(memoria, PROCEDIMENTO.statement), null, 'a lição da candidata vetada não fica ativa')
+      assert.deepEqual(ativacao.memoryIds, [], 'nenhuma lição é anunciada como aprendida')
+      assert.equal(await jobDaCandidata(casa, candidate), null, 'nenhum job fica para a candidata vetada')
+      assert.equal((await entidades.entidadeDaCandidata(casa, candidate))?.lesson ?? null, null,
+        'a lição da vetada nem chega a ser anotada na entidade: a rechecagem logo depois do efeito a segura')
+    } finally {
+      await rm(casa, { recursive: true, force: true })
+    }
+  })
+
+  test(`EN5.11: veto (${origem}) no meio de varias candidatas: anteriores e seguintes seguem, a vetada nunca liga`, async () => {
+    const casa = await casaTemp(`licao-lote-${origem}`)
+    try {
+      const criadas = []
+      for (const statement of LOTE) criadas.push(await candidataPronta(casa, { ...PROCEDIMENTO, statement }))
+      const ordem = (await lerCicloOperacional(casa)).improvementCandidates
+        .map((item) => criadas.find((criada) => criada.id === item.id)).filter(Boolean)
+      assert.equal(ordem.length, 3)
+      const [primeira, meio, ultima] = ordem
+      let vetou = false
+      const ativacao = await ativarAprendizadosOperacionais(casa, {
+        at: AT_LICAO,
+        // O veto da do meio chega com a primeira já gravada (depois do efeito dela), antes de a do meio ser lida.
+        aoAtivar: async ({ stage, candidate }) => {
+          if (stage !== 'after-effect' || candidate?.id !== primeira.id || vetou) return
+          await vetar(casa, meio)
+          vetou = true
+        }
+      })
+      assert.equal(vetou, true)
+      const memoria = await lerMemoria(casa)
+      assert.equal(licaoAtiva(memoria, meio.statement), null, 'a lição da vetada não fica ativa')
+      assert.equal(licaoNoArquivo(memoria, meio.statement), false,
+        'a lição da vetada nunca chega a ser gravada: a decisão é relida fresca imediatamente antes do efeito')
+      assert.ok(licaoAtiva(memoria, primeira.statement), 'a anterior segue aprendida')
+      assert.ok(licaoAtiva(memoria, ultima.statement), 'a seguinte segue aprendida')
+      assert.deepEqual(ativacao.memoryIds, [licaoAtiva(memoria, primeira.statement).id, licaoAtiva(memoria, ultima.statement).id])
+      assert.ok(await jobDaCandidata(casa, primeira), 'a anterior ganha o job')
+      assert.ok(await jobDaCandidata(casa, ultima), 'a seguinte ganha o job')
+      assert.equal(await jobDaCandidata(casa, meio), null, 'a vetada não ganha job')
+    } finally {
+      await rm(casa, { recursive: true, force: true })
+    }
+  })
+}
+
+test('EN5.11: veto depois do job e do registro da licao retira a licao e o job criado para a vetada', async () => {
+  const casa = await casaTemp('licao-pos-registro')
+  try {
+    const candidate = await candidataPronta(casa, PROCEDIMENTO)
+    let vetou = false
+    const ativacao = await ativarAprendizadosOperacionais(casa, {
+      at: AT_LICAO,
+      aoAtivar: async ({ stage }) => {
+        if (stage !== 'after-record' || vetou) return
+        assert.ok(await jobDaCandidata(casa, candidate), 'o job já estava gravado quando o veto chegou')
+        await vetarSoNoRegistro(casa, candidate)
+        vetou = true
+      }
+    })
+    assert.equal(vetou, true)
+    const memoria = await lerMemoria(casa)
+    assert.equal(licaoAtiva(memoria, PROCEDIMENTO.statement), null, 'a lição gravada antes do veto sai de uso')
+    assert.ok(memoria.archive.some((item) => item.action === 'obsolete' && item.snapshot?.text?.includes(PROCEDIMENTO.statement)), 'com trilha no arquivo')
+    assert.equal(await jobDaCandidata(casa, candidate), null, 'o job criado para a candidata vetada é retirado')
+    assert.deepEqual(ativacao.memoryIds, [], 'a lição retirada não é anunciada como aprendida')
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('EN5.11: licao gravada sem lessonMemoryId na entidade sai de uso pela referencia da licao', async () => {
+  const casa = await casaTemp('licao-sem-id')
+  try {
+    const candidate = await candidataPronta(casa, PROCEDIMENTO)
+    // A lição foi gravada sem passar pela ativação (ou a anotação na entidade se perdeu): a entidade não sabe o id.
+    const recibo = await aprenderMelhoria(casa, candidate)
+    assert.ok(recibo?.memoryId)
+    await vetarSoNoRegistro(casa, candidate)
+    assert.equal((await entidades.entidadeDaCandidata(casa, candidate)).lesson ?? null, null, 'a entidade não guarda a lição')
+    await ativarAprendizadosOperacionais(casa, { at: AT_LICAO })
+    const memoria = await lerMemoria(casa)
+    assert.equal(licaoAtiva(memoria, PROCEDIMENTO.statement), null, 'a lição achada pela fonte atribuída e pela referência sai de uso')
+    assert.ok(memoria.archive.some((item) => item.memoryId === recibo.memoryId && item.action === 'obsolete'))
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('EN5.11: retirada que falha depois do efeito nao fica engolida: erro visivel, degradacao e nenhum job da vetada', async () => {
+  const casa = await casaTemp('licao-retirada-falha')
+  try {
+    const candidate = await candidataPronta(casa, PROCEDIMENTO)
+    let vetou = false
+    await assert.rejects(ativarAprendizadosOperacionais(casa, {
+      at: AT_LICAO,
+      aoAtivar: async ({ stage }) => {
+        if (stage !== 'after-effect' || vetou) return
+        await vetarSoNoRegistro(casa, candidate)
+        vetou = true
+      },
+      retirarLicao: falhaDeRetirada
+    }), retiradaNaoEngolida)
+    assert.equal(vetou, true)
+    const degradacoes = await lerDegradacoes(casa)
+    assert.ok(degradacoes.operacoes.some((item) => item.operacao === 'aprendizado.retirada-licao-vetada'),
+      'a falha da retirada fica registrada nas degradações da casa')
+    assert.equal(await jobDaCandidata(casa, candidate), null, 'a vetada não ganha job, mesmo com a retirada falhando')
+    // Com a porta de volta, a próxima ativação retira a lição que ficou.
+    await ativarAprendizadosOperacionais(casa, { at: '2031-04-04T00:05:00.000Z' })
+    assert.equal(licaoAtiva(await lerMemoria(casa), PROCEDIMENTO.statement), null, 'a próxima ativação completa a retirada')
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('EN5.11: retirada que falha da licao ja ativa antes do veto nao fica engolida', async () => {
+  const casa = await casaTemp('licao-antiga-retirada-falha')
+  try {
+    const candidate = await candidataPronta(casa, PROCEDIMENTO)
+    assert.equal((await ativarAprendizadosOperacionais(casa, { at: AT_LICAO })).memoryIds.length, 1)
+    await vetarSoNoRegistro(casa, candidate)
+    await assert.rejects(ativarAprendizadosOperacionais(casa, { at: '2031-04-04T00:05:00.000Z', retirarLicao: falhaDeRetirada }), retiradaNaoEngolida)
+    const degradacoes = await lerDegradacoes(casa)
+    assert.ok(degradacoes.operacoes.some((item) => item.operacao === 'aprendizado.retirada-licao-vetada'),
+      'a falha da retirada fica registrada nas degradações da casa')
+    await ativarAprendizadosOperacionais(casa, { at: '2031-04-04T00:10:00.000Z' })
+    assert.equal(licaoAtiva(await lerMemoria(casa), PROCEDIMENTO.statement), null, 'a próxima ativação completa a retirada')
   } finally {
     await rm(casa, { recursive: true, force: true })
   }

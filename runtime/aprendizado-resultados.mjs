@@ -37,12 +37,19 @@ export async function aprenderResultado(casa, input) {
 /** Referência da lição de uma candidata na evidência da memória (EN5.11: quem a retira confere a autoria). */
 export const referenciaDaLicao = candidate => hash([candidate.id, candidate.fingerprint])
 
-export async function aprenderMelhoria(casa, candidate) {
+/** O enunciado que vira lição, ou null se a candidata não grava lição (EN5.11: quem ativa só relê a decisão do dono das que gravam). */
+export function enunciadoDaLicao(candidate) {
   if (!['personality', 'procedure', 'eval'].includes(candidate?.destination)
     || !['ready', 'materialized-pending-release', 'installed-verified', 'loaded-verified'].includes(candidate.status)
     || !(candidate.occurrences >= 2) || (candidate.artifactRef && candidate.artifactRef.kind !== 'portable-entry')) return null
   const statement = compact(candidate.statement)
   if (statement.length < 25 || statement.length > 900 || authority.test(statement) || pareceConterSegredo(statement)) return null
+  return statement
+}
+
+export async function aprenderMelhoria(casa, candidate) {
+  const statement = enunciadoDaLicao(candidate)
+  if (!statement) return null
   const result = await registrarAprendizado(casa, {
     text: `Lição operacional observada: ${statement} Aplicar conforme a tarefa e as preferências atuais do proprietário; não amplia autorização.`,
     type: 'procedural', scope: { type: 'user' }, reference: referenciaDaLicao(candidate),
