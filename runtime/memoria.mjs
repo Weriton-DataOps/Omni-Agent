@@ -1015,6 +1015,43 @@ export async function marcarMemoriaObsoleta(casa, id, reason = 'explicit-owner-o
   }
 }
 
+/**
+ * EN5.11: tira de uso só o aprendizado que o próprio runtime gravou (fonte atribuída, com a referência dele
+ * na evidência). Memória do dono que coincidiu com o texto, ou de outra fonte, nunca é retirada por aqui.
+ * A lição é achada pela referência (references: uma ou várias, numa trava só), com ou sem o id: a entidade
+ * pode não ter anotado o lessonMemoryId. memoryId, quando vem, é só conferido: se for de outra fonte, not-own.
+ * Falha de trava ou de gravação lança: quem chama não pode tratar a lição como retirada.
+ */
+export async function retirarAprendizadoAtribuido(casa, { memoryId = null, reference, references, reason } = {}) {
+  const referencias = [...new Set(references ?? [reference])]
+  if ((memoryId !== null && (typeof memoryId !== 'string' || !memoryId)) || !referencias.length ||
+    referencias.some((item) => !/^[a-f0-9]{64}$/.test(item || ''))) {
+    throw new Error('Retirada de aprendizado sem referência verificável.')
+  }
+  const propria = (item) => item.source === 'runtime-attributed-learning-v1' &&
+    (item.evidence ?? []).some((evidencia) => referencias.includes(evidencia?.reference))
+  const liberar = await adquirirTrava(casa)
+  try {
+    const carregada = await carregarSemTrava(casa)
+    const memoria = carregada.memory
+    const ativas = [...memoria.confirmed, ...memoria.candidates]
+    const proprias = ativas.filter(propria)
+    if (!proprias.length) {
+      const indicada = memoryId ? ativas.find((item) => item.id === memoryId) : null
+      return { result: indicada ? 'not-own' : 'not-found', memory: null, retired: [] }
+    }
+    const agora = new Date().toISOString()
+    for (const item of proprias) {
+      arquivar(memoria, item, 'obsolete', reason, agora)
+      retirarAtiva(memoria, item.id)
+    }
+    await gravar(casa, memoria)
+    return { result: 'retired', memory: proprias[0], retired: proprias.map((item) => item.id), archived: true }
+  } finally {
+    await liberar()
+  }
+}
+
 export async function consolidarMemorias(casa, ids, text, type = 'semantic') {
   const uniqueIds = [...new Set(Array.isArray(ids) ? ids : [])]
   const normalizedText = typeof text === 'string' ? text.trim() : ''

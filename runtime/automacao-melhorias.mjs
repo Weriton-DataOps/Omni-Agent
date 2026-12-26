@@ -20,11 +20,19 @@ import {
 } from './evolucao.mjs'
 import { RESULTADO_RECUSADO } from './conferencia-raiz.mjs'
 import { lerChaveIsolamento } from './ramo-isolado.mjs'
-import { marcarArtefatoAusente, registrarLicoesDasEntidades } from './registro-entidades.mjs'
+import {
+  MOTIVO_RECUPERACAO_PENDENTE,
+  decisaoDoDonoDaCandidata,
+  leitorDecisoesDoDono,
+  marcarArtefatoAusente,
+  registrarLicoesDasEntidades
+} from './registro-entidades.mjs'
 import { verificarIntegridadeRelease } from './integridade-release.mjs'
 import { criarSolicitacaoDelegacao } from './porta-delegacao.mjs'
 import { cancelamentosSemLeituraDeVolta } from './leitura-delegacoes.mjs'
-import { aprenderMelhoria } from './aprendizado-resultados.mjs'
+import { aprenderMelhoria, enunciadoDaLicao, referenciaDaLicao } from './aprendizado-resultados.mjs'
+import { retirarAprendizadoAtribuido } from './memoria.mjs'
+import { registrarDegradacao } from './casa/banco.mjs'
 import {
   capturarBaselineReleaseOperacional,
   confirmarRuntimeCarregado,
@@ -450,10 +458,13 @@ export async function sincronizarAutomacaoMelhorias(casa, { at } = {}) {
 
 // EN3.5: resultados da materialização isolada que deixam o job em preparado, esperando o dono:
 // vazamento no checkout (a materialização isolada se desliga), chave desligada e entidade ambígua.
+// EN5.10c: a decisão do dono que chega com o job já na série (inclusive com o efeito em voo, desfeito)
+// também tira o job da fila serial, sem nova tentativa: quem decidiu foi o dono.
 const MATERIALIZACAO_AGUARDA_DONO = new Set([
   'isolated-tree-leaked',
   'isolated-materialization-disabled',
-  'ambiguous-entity'
+  'ambiguous-entity',
+  'owner-decision'
 ])
 // Preparado que a chave do isolamento explica: com a chave religada pelo dono, a causa deixou de
 // valer e o job retoma a materialização. Entidade ambígua não retoma sozinha: espera o dono (V2).
@@ -474,7 +485,8 @@ function proximaEspera(policy, tentativas, timestamp) {
 export async function materializarMelhoriaComBaselineConfigurada(casa, candidateId, {
   at,
   captureBaseline = capturarBaselineReleaseOperacional,
-  materialize = materializarMelhoriaIsolada
+  materialize = materializarMelhoriaIsolada,
+  aoEfetuar
 } = {}) {
   const timestamp = agora(at)
   const cycle = await lerCicloOperacional(casa)
@@ -567,7 +579,11 @@ export async function materializarMelhoriaComBaselineConfigurada(casa, candidate
   }
   let result
   try {
-    result = await materialize(casa, candidateId, { baseline: captured.baseline, at: timestamp })
+    result = await materialize(casa, candidateId, {
+      baseline: captured.baseline,
+      at: timestamp,
+      ...(aoEfetuar ? { aoEfetuar } : {})
+    })
   } catch (error) {
     result = {
       result: 'materialization-failed',
@@ -581,7 +597,7 @@ export async function materializarMelhoriaComBaselineConfigurada(casa, candidate
       const job = store.jobs.find((item) => item.candidateId === candidateId && item.state === 'baseline-captured')
       if (!job) return null
       job.state = PREPARED_STATE
-      job.reasonFingerprint = hash(`${PREPARED_STATE}:${result.result}`)
+      job.reasonFingerprint = hash(`${PREPARED_STATE}:${result.result}${result.effect ? `:${result.effect}` : ''}`)
       job.retryAt = null
       job.releaseRetryAt = null
       job.updatedAt = timestamp
@@ -645,45 +661,144 @@ function novoJob(candidate, state, timestamp) {
  * V3 (EN3.8): virar lição (09) não tira o artefato da fila do 10. O recibo da lição é anexado ao
  * job sem trocar o estado dele; candidata pronta sem job ganha um job esperando a materialização.
  * O registro canônico (EN3.3) guarda a lição separada do artefato.
+ * EN5.11: a lição segue a mesma decisão do dono do portão do artefato (registro e ledger), relida fresca por
+ * candidata imediatamente antes e depois do efeito (a lição na memória) e de novo depois do job e do registro
+ * da lição. Candidata vetada não liga lição; a lição que ela já tinha, ou que gravou com o veto em voo, sai de
+ * uso pela referência exata da lição (só a gravada pelo runtime), e o job criado para ela é retirado. Sem
+ * conseguir ler a decisão, nada mais é ligado e a lição em voo sai. Falha da retirada nunca é engolida: vai às
+ * degradações da casa e a ativação lança no fim, sem anunciar a lição como aprendida (as outras candidatas
+ * seguem). Janela residual: o veto que chega depois da última releitura é retirado na próxima ativação (a cada
+ * prompt), pela mesma referência.
  */
-export async function ativarAprendizadosOperacionais(casa, { candidateId, at } = {}) {
+export async function ativarAprendizadosOperacionais(casa, {
+  candidateId,
+  at,
+  aoAtivar,
+  retirarLicao = retirarAprendizadoAtribuido
+} = {}) {
   // Ler não grava (EN3.2): as candidatas só são lidas aqui, a cada UserPromptSubmit. A trava do ciclo fica
   // para quem grava; um gravador ocupado não soma espera ao turno (limite de 10 s do host).
   const { store: cycle } = await lerCicloOperacionalSemGravar(casa)
   const timestamp = agora(at)
   const receipts = []
+  const falhasDeRetirada = []
+  const jaDecididas = []
+  let naoVerificada = false
+  const SEM_LEITURA = Symbol('owner-decision-unreadable')
+  const decisaoFresca = (candidate) => decisaoDoDonoDaCandidata(casa, candidate).catch(() => SEM_LEITURA)
+  const retirar = async (candidatas, reason) => {
+    if (!candidatas.length) return
+    try {
+      await retirarLicao(casa, { references: candidatas.map(referenciaDaLicao), reason })
+    } catch (erro) {
+      registrarDegradacao(casa, 'aprendizado.retirada-licao-vetada', erro)
+      falhasDeRetirada.push(...candidatas.map((candidate) => candidate.id))
+    }
+  }
+  // A fotografia (uma leitura do registro por ativação, só se houver candidata) filtra; a releitura fresca,
+  // imediatamente antes do efeito, fica para as candidatas que de fato gravam lição (custo do hook por prompt).
+  let fotografia = null
   for (const candidate of cycle.improvementCandidates) {
     if (candidateId && candidate.id !== candidateId) continue
-    const receipt = await aprenderMelhoria(casa, candidate)
-    if (receipt) receipts.push({ candidate, receipt })
-  }
-  if (!receipts.length) return { result: 'idle', memoryIds: [] }
-  // Só a transição grava (V30, EN1.6): job com o mesmo recibo não é regravado a cada prompt. Job
-  // existente nunca muda de estado aqui; MPR e instalada sem job ganham o job pela sincronização.
-  const mesmoRecibo = (job, receipt) => job?.learningReceipt?.memoryId === receipt.memoryId &&
-    job.learningReceipt?.candidateFingerprint === receipt.candidateFingerprint
-  const precisaGravar = (job, candidate, receipt) => job ? !mesmoRecibo(job, receipt) : candidate.status === 'ready'
-  const jobVivo = (jobs, candidate) => jobs.find((item) => item.candidateId === candidate.id && item.state !== 'completed')
-  const atual = await ler(casa)
-  const transicoes = receipts.filter(({ candidate, receipt }) => precisaGravar(jobVivo(atual.jobs, candidate), candidate, receipt))
-  if (transicoes.length) await alterar(casa, (store) => {
-    for (const { candidate, receipt } of transicoes) {
-      let job = jobVivo(store.jobs, candidate)
-      if (!precisaGravar(job, candidate, receipt)) continue
-      if (!job) {
-        job = novoJob(candidate, AWAITING_MATERIALIZATION_STATE, timestamp)
-        store.jobs.push(job)
-      }
-      job.learningReceipt = {
-        memoryId: receipt.memoryId,
-        candidateFingerprint: receipt.candidateFingerprint,
-        recordedAt: timestamp
-      }
-      job.updatedAt = timestamp
+    let antes
+    try {
+      fotografia ??= await leitorDecisoesDoDono(casa)
+      antes = await fotografia(candidate)
+    } catch {
+      antes = SEM_LEITURA
     }
-  })
-  await registrarLicoesDasEntidades(casa, receipts, { at: timestamp })
-  return { result: 'learned', memoryIds: receipts.map((item) => item.receipt.memoryId) }
+    if (!antes && enunciadoDaLicao(candidate)) antes = await decisaoFresca(candidate)
+    if (antes === SEM_LEITURA) {
+      naoVerificada = true
+      break
+    }
+    if (antes) {
+      jaDecididas.push(candidate)
+      continue
+    }
+    if (aoAtivar) await aoAtivar({ stage: 'before-effect', candidate })
+    const receipt = await aprenderMelhoria(casa, candidate)
+    if (!receipt) continue
+    if (aoAtivar) await aoAtivar({ stage: 'after-effect', candidate, receipt })
+    // Rechecagem compensatória: o veto (ou a decisão ilegível) que chegou com o efeito em voo tira a lição.
+    const depois = await decisaoFresca(candidate)
+    if (depois) {
+      await retirar([candidate], depois === SEM_LEITURA ? 'owner-decision-unverified' : 'owner-decision-during-effect')
+      if (depois === SEM_LEITURA) {
+        naoVerificada = true
+        break
+      }
+      continue
+    }
+    receipts.push({ candidate, receipt })
+  }
+  await retirar(jaDecididas, 'owner-decision-of-entity')
+  let vetadasNoFim = []
+  if (receipts.length) {
+    // Só a transição grava (V30, EN1.6): job com o mesmo recibo não é regravado a cada prompt. Job
+    // existente nunca muda de estado aqui; MPR e instalada sem job ganham o job pela sincronização.
+    const mesmoRecibo = (job, receipt) => job?.learningReceipt?.memoryId === receipt.memoryId &&
+      job.learningReceipt?.candidateFingerprint === receipt.candidateFingerprint
+    const precisaGravar = (job, candidate, receipt) => job ? !mesmoRecibo(job, receipt) : candidate.status === 'ready'
+    const jobVivo = (jobs, candidate) => jobs.find((item) => item.candidateId === candidate.id && item.state !== 'completed')
+    // O que esta ativação mudou em cada job, para desfazer só o próprio se o dono vetar depois.
+    const proprios = new Map()
+    const atual = await ler(casa)
+    const transicoes = receipts.filter(({ candidate, receipt }) => precisaGravar(jobVivo(atual.jobs, candidate), candidate, receipt))
+    if (transicoes.length) await alterar(casa, (store) => {
+      for (const { candidate, receipt } of transicoes) {
+        let job = jobVivo(store.jobs, candidate)
+        if (!precisaGravar(job, candidate, receipt)) continue
+        const criado = !job
+        if (criado) {
+          job = novoJob(candidate, AWAITING_MATERIALIZATION_STATE, timestamp)
+          store.jobs.push(job)
+        }
+        proprios.set(candidate.id, { jobId: job.id, criado, reciboAnterior: job.learningReceipt ?? null })
+        job.learningReceipt = {
+          memoryId: receipt.memoryId,
+          candidateFingerprint: receipt.candidateFingerprint,
+          recordedAt: timestamp
+        }
+        job.updatedAt = timestamp
+      }
+    })
+    await registrarLicoesDasEntidades(casa, receipts, { at: timestamp })
+    if (aoAtivar) await aoAtivar({ stage: 'after-record' })
+    // Releitura depois do job e do registro: o veto que chegou nesse meio tira a lição e o job próprio.
+    for (const item of receipts) {
+      if (await decisaoFresca(item.candidate)) vetadasNoFim.push(item)
+    }
+    if (vetadasNoFim.length) {
+      await retirar(vetadasNoFim.map((item) => item.candidate), 'owner-decision-during-effect')
+      const comJob = vetadasNoFim.filter(({ candidate }) => proprios.has(candidate.id))
+      if (comJob.length) await alterar(casa, (store) => {
+        for (const { candidate, receipt } of comJob) {
+          const { jobId, criado, reciboAnterior } = proprios.get(candidate.id)
+          const job = store.jobs.find((item) => item.id === jobId)
+          // Job que outro já mudou depois daqui (outro recibo) não é deste efeito: fica como está.
+          if (!job || job.learningReceipt?.memoryId !== receipt.memoryId) continue
+          if (criado && job.state === AWAITING_MATERIALIZATION_STATE) {
+            store.jobs = store.jobs.filter((item) => item.id !== jobId)
+            continue
+          }
+          if (reciboAnterior) job.learningReceipt = reciboAnterior
+          else delete job.learningReceipt
+          job.updatedAt = timestamp
+        }
+      })
+    }
+  }
+  if (falhasDeRetirada.length) {
+    const erro = new Error(`A retirada da lição vetada falhou (${[...new Set(falhasDeRetirada)].join(', ')}): ` +
+      'a lição não é tratada como aprendida e a próxima ativação tenta de novo.')
+    erro.code = 'lesson-retirement-failed'
+    throw erro
+  }
+  const memoryIds = receipts.filter((item) => !vetadasNoFim.includes(item)).map((item) => item.receipt.memoryId)
+  if (naoVerificada) return { result: 'owner-decision-unverified', memoryIds }
+  if (!memoryIds.length) return { result: 'idle', memoryIds: [] }
+  return { result: 'learned', memoryIds }
 }
 
 function promptExecucao(candidate, marker) {
@@ -1304,6 +1419,11 @@ export async function processarReleasePendenteMelhoria(casa, {
     // EN4.1: a raiz instalada mudou no meio e a trava da release recusou. Não é falha da release: sem
     // tentativa gasta nem espera, a próxima varredura na raiz certa retoma.
     return { result: release.result, releaseResult: release.result, job }
+  }
+  if (release.result === MOTIVO_RECUPERACAO_PENDENTE) {
+    // G5 (revisão do EN5.10c): a entrada de um efeito vetado segue no repositório canônico. Não é falha da
+    // release: sem tentativa gasta nem espera (o teto não leva o job a terminal); resolvida, a varredura retoma.
+    return { result: release.result, releaseResult: release.result, reason: release.reason ?? null, recovery: release.recovery ?? null, job }
   }
   await sincronizarAutomacaoMelhorias(casa, { at: timestamp })
   const currentCycle = await lerCicloOperacional(casa)
