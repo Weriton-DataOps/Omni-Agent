@@ -382,6 +382,7 @@ export async function avaliarRodadaPersonalidade({
     HASH_SHA256.test(item.receiptFingerprint ?? '') && HASH_SHA256.test(item.bindingFingerprint ?? '')
   ) && new Set(receiptClaims.map((item) => item.receiptFingerprint)).size === receiptClaims.length &&
     new Set(receiptClaims.map((item) => item.bindingFingerprint)).size === receiptClaims.length
+  const lacunasAvaliacao = lacunasDaAvaliacao(avaliacao, { revisor: review.reviewer, ajustes: normalizedAdjustments })
   const caseResults = plan.cases.map((item, index) => ({
     id: item.id,
     weight: item.peso,
@@ -404,7 +405,8 @@ export async function avaliarRodadaPersonalidade({
       passed: captureReceiptClaims.every((item) => item.internallyVerified === true)
     },
     { id: 'review-produced-by-verifiable-local-authority', passed: review.verified },
-    ...portoesDaAvaliacao(avaliacao)
+    ...portoesDaAvaliacao(avaliacao),
+    { id: PORTAO_AVALIACAO_COMPLETA, passed: lacunasAvaliacao.length === 0 }
   ]
   const evaluatedAt = agora(at)
   const gatesPassed = gates.every((gate) => gate.passed)
@@ -439,9 +441,13 @@ export async function avaliarRodadaPersonalidade({
       callerSuppliedClaimsAreProof: false,
       decisionAuthority: review.claim?.authority ?? null,
       promotable: gatesPassed,
+      // Pendência com motivo: o que falta da avaliação 105.3 para a rodada poder ser promovida.
+      evaluationGaps: lacunasAvaliacao,
       reason: gatesPassed
         ? 'Capturas e decisao foram produzidas pelo executor local controlado e vinculadas por fingerprint.'
-        : 'Um ou mais gates da rodada nao foram comprovados.'
+        : lacunasAvaliacao.length > 0
+          ? `Promocao pendente: avaliacao 105.3 incompleta (${lacunasAvaliacao.join(', ')}).`
+          : 'Um ou mais gates da rodada nao foram comprovados.'
     },
     caseResults,
     ...(avaliacao ? { evaluation: avaliacao } : {}),
@@ -461,9 +467,12 @@ function numeroOuNulo(value) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
 }
 
+const ESTADOS_DO_TETO = ['within', 'over', 'unknown', 'no-limit']
+
 // EN5.8 (V11, V12, V15; 105.3): o executor controlado informa o holdout lido no fim, a rubrica fixada antes,
 // o contexto composto pelo compositor real e a medição da rodada. Só IDs, hashes e números: nada de texto.
-// Quem chama sem `evaluation` (registro manual, testes de promoção) segue com os portões de antes.
+// Desde o EN5.8b, quem chama sem `evaluation` (registro manual) fica com a rodada não promovível e a
+// lacuna registrada em trust.evaluationGaps (portão evaluation-105.3-complete).
 function normalizarAvaliacao(value) {
   if (!value || typeof value !== 'object') return null
   const holdout = value.holdout && typeof value.holdout === 'object'
@@ -493,7 +502,22 @@ function normalizarAvaliacao(value) {
         inputTokens: numeroOuNulo(value.metering.inputTokens),
         outputTokens: numeroOuNulo(value.metering.outputTokens),
         budgetUsd: numeroOuNulo(value.metering.budgetUsd),
-        withinBudget: value.metering.withinBudget !== false,
+        regime: typeof value.metering.regime === 'string' ? value.metering.regime.slice(0, 40) : null,
+        budgetState: ['within', 'over', 'unknown'].includes(value.metering.budgetState) ? value.metering.budgetState : 'unknown',
+        usdState: ESTADOS_DO_TETO.includes(value.metering.usdState) ? value.metering.usdState : 'unknown',
+        callsState: ESTADOS_DO_TETO.includes(value.metering.callsState) ? value.metering.callsState : 'unknown',
+        maxCallsPerRound: Number.isInteger(value.metering.maxCallsPerRound) ? value.metering.maxCallsPerRound : null,
+        maxUsdPerCall: numeroOuNulo(value.metering.maxUsdPerCall),
+        cycle: value.metering.cycle && typeof value.metering.cycle === 'object'
+          ? {
+              calls: Number.isInteger(value.metering.cycle.calls) ? value.metering.cycle.calls : 0,
+              costUsd: numeroOuNulo(value.metering.cycle.costUsd),
+              unknownCostCalls: Number.isInteger(value.metering.cycle.unknownCostCalls) ? value.metering.cycle.unknownCostCalls : 0,
+              carriedCalls: Number.isInteger(value.metering.cycle.carriedCalls) ? value.metering.cycle.carriedCalls : 0
+            }
+          : null,
+        // EN5.8b (V15): só o 'sim' explícito conta; ausente ou desconhecido nunca é dentro do orçamento.
+        withinBudget: value.metering.withinBudget === true,
         byPhase: value.metering.byPhase && typeof value.metering.byPhase === 'object' ? value.metering.byPhase : {}
       }
     : null
@@ -515,8 +539,26 @@ function normalizarAvaliacao(value) {
     context,
     holdout,
     discrimination: value.discrimination && typeof value.discrimination === 'object' ? value.discrimination : null,
+    discriminationRequired: value.discriminationRequired === true,
     metering
   }
+}
+
+// EN5.8b (gate manual): toda rodada promovível precisa da avaliação 105.3 registrada, com holdout lido,
+// rubrica fixada, medição e, quando exigida, discriminação comprovada. A aprovação manual (revisão do
+// dono) não dispensa nada disso; se promove ajustes, a discriminação é exigida.
+export const PORTAO_AVALIACAO_COMPLETA = 'evaluation-105.3-complete'
+
+function lacunasDaAvaliacao(avaliacao, { revisor, ajustes }) {
+  if (!avaliacao) return ['evaluation-missing']
+  const lacunas = []
+  if (!avaliacao.holdout) lacunas.push('holdout-missing')
+  if (!avaliacao.rubricFingerprint) lacunas.push('rubric-missing')
+  if (!avaliacao.metering) lacunas.push('metering-missing')
+  const exigeDiscriminacao = avaliacao.discriminationRequired ||
+    (revisor !== 'automatic-judge' && ajustes.directiveIds.length > 0)
+  if (exigeDiscriminacao && avaliacao.discrimination?.comprovada !== true) lacunas.push('discrimination-not-proven')
+  return lacunas
 }
 
 function idsDeBloco(value) {
@@ -539,6 +581,12 @@ export function criarEvidenciaPromocao(run) {
   if (run?.status !== 'passed' || run?.trust?.promotable !== true ||
     !Array.isArray(run?.gates) || run.gates.some((gate) => gate.passed !== true)) {
     throw new Error('Promocao bloqueada: a rodada nao passou por todos os gates confiaveis.')
+  }
+  // EN5.8b: rodada decidida pela revisão manual do dono (inclusive gravada antes deste portão) só promove
+  // com a avaliação 105.3 completa registrada nos próprios gates.
+  if (run.trust.decisionAuthority === 'owner-live-hook-v1' &&
+    !run.gates.some((gate) => gate.id === PORTAO_AVALIACAO_COMPLETA && gate.passed === true)) {
+    throw new Error('Promocao bloqueada: aprovacao manual sem avaliacao 105.3 completa (holdout e discriminacao).')
   }
   return {
     schemaVersion: 1,
