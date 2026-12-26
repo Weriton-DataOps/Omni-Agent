@@ -19,7 +19,7 @@
   ],
   "identity": {
     "version": "0.46.0",
-    "releaseFingerprint": "270789bcf8bb15e7b65746fd5d7300ab10994413d5bb0dca557e52c659993ea0",
+    "releaseFingerprint": "d9a8bf8701d83edf05dad5871f256245d9292eefb399f9ecc8cc018d63559194",
     "releaseAuditScopeStartedAt": "2026-09-09T00:00:00.000Z",
     "required": [
       "version",

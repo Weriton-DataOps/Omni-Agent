@@ -1,9 +1,24 @@
+import { createHash } from 'node:crypto'
+
 import { pareceConterSegredo, registrarMemoriaAnalisada } from './memoria.mjs'
 import { registrarRecibo } from './recibos-evolucao.mjs'
 import { ownerStatement } from '../dist/core/personality/owner-feedback.js'
 import { declaredProjectFact, isTransientMemory } from '../dist/core/memory/extraction-signals.js'
 
 export const MEMORY_WRITE_PIPELINE_VERSION = 2
+
+/**
+ * EN5.4 (04·M1) · ID de ocorrência de um prompt: sessão + impressão do prompt, o mesmo para o hook (ao
+ * vivo) e para a varredura diária (relendo a transcrição). Reenvio do mesmo evento dá o mesmo ID e não
+ * conta como ocorrência nova. Sem sessão não há como afirmar a identidade do evento: null.
+ */
+export function idDeOcorrenciaDoPrompt(sessionId, prompt) {
+  const sessao = typeof sessionId === 'string' ? sessionId.trim() : ''
+  const texto = typeof prompt === 'string' ? prompt.trim() : ''
+  if (!sessao || !texto) return null
+  const impressao = createHash('sha256').update(texto, 'utf8').digest('hex')
+  return `occ-${createHash('sha256').update(`prompt:${sessao}:${impressao}`, 'utf8').digest('hex').slice(0, 32)}`
+}
 
 const SINAIS = [
   {
@@ -139,7 +154,8 @@ export async function processarExperiencia(casa, texto, options = {}) {
   }
 
   const stored = []
-  for (const analysis of valid) stored.push(await registrarMemoriaAnalisada(casa, analysis))
+  const occurrenceId = typeof options.occurrenceId === 'string' && options.occurrenceId ? options.occurrenceId : null
+  for (const analysis of valid) stored.push(await registrarMemoriaAnalisada(casa, { ...analysis, occurrenceId }))
   // Recibo-com-veto (10/10/2026): toda confirmação feita pelo pipeline — seja na primeira captura
   // de uma declaração persistente, seja por evidência repetida de um candidato — entra no ledger de
   // autoevolução para o dono ver no radar e vetar. O filtro de segredo já rodou antes; aqui nada

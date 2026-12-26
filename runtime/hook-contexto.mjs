@@ -32,7 +32,7 @@ import { casaDoOmni } from './memoria.mjs'
 import { registrarDegradacao } from './casa/banco.mjs'
 import { maquinaDoContrato } from './percepcao/normalizar.mjs'
 import { leitorDoRegistroProjetos, resolverProjeto } from './percepcao/projetos.mjs'
-import { processarExperiencia } from './pipeline-memoria.mjs'
+import { idDeOcorrenciaDoPrompt, processarExperiencia } from './pipeline-memoria.mjs'
 import { lerPersonalidadeAtiva } from './personalidade.mjs'
 import { resumirFeedbackPersonalidade } from './feedback-personalidade.mjs'
 import { recibosAtivos, resumoParaRadar } from './recibos-evolucao.mjs'
@@ -531,7 +531,7 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
 
   const falhas = [...estadoSessao.falhas]
   const [experiencia, observacaoPrompt, auditoria] = contextOnly ? [] : await Promise.all([
-    tentarComponente(casa, 'memoria-experiencia', () => processarExperiencia(casa, intencao), falhas),
+    tentarComponente(casa, 'memoria-experiencia', () => processarExperiencia(casa, intencao, { occurrenceId: idDeOcorrenciaDoPrompt(input.session_id, intencao) }), falhas),
     tentarComponente(casa, 'observador-prompt', () => observarPrompt(casa, input), falhas),
     tentarComponente(casa, 'auditoria-turno', () => abrirTurnoAuditoria(casa, input), falhas)
   ])

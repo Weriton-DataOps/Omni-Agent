@@ -1,14 +1,26 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { basename, isAbsolute, join, resolve } from 'node:path'
 
 import { acquireLocalFileLock } from '../dist/adapters/local-json/node-local-file-lock.js'
-import { arquivoDoBanco, comBancoDaCasa, registrarDegradacao, sha256, sqliteDisponivel } from './casa/banco.mjs'
+import {
+  arquivoDoBanco,
+  carregarSqlite,
+  comBancoDaCasa,
+  fotografarBanco,
+  pastaDoBanco,
+  registrarDegradacao,
+  sha256,
+  sqliteDisponivel
+} from './casa/banco.mjs'
 import {
   ARQUIVO_MEMORIA,
+  idsDeLapidesDaMemoria,
   ingerirMemoria,
   lerMemoriaDoBanco,
+  restaurarMemoriaNoBanco,
   salvarMemoria,
   shaDaMemoriaNoBanco,
   textoDaMemoria
@@ -32,6 +44,22 @@ const ARCHIVE_ACTIONS = new Set([
   'consolidated'
 ])
 const GC_CONTRACT = new URL('../contratos/memoria/garbage-collection.json', import.meta.url)
+
+// EN5.4 (04 §45, M1) · Confirmação por tipo, nunca uma regra universal de duas ocorrências. Só preferência
+// se reforça por ocorrências independentes até confirmar; fato repetido sem fonte segue não verificado,
+// procedimento exige resultado com evidência, e os demais tipos pedem confirmação explícita.
+const CONFIRMA_POR_REPETICAO = new Set(['preference'])
+
+// EN5.4 (04 §45) · Identidade: unitId é a unidade de conhecimento (estável através das versões), id é a
+// versão e evidence[].occurrence é a ocorrência (sessão + evento). Registro anterior a isto não tem
+// unitId: a unidade dele é o próprio id.
+export function unidadeDaMemoria(item) {
+  return typeof item?.unitId === 'string' && item.unitId ? item.unitId : item?.id ?? null
+}
+
+function novaUnidade() {
+  return `unit-${randomUUID()}`
+}
 
 function memoriaVazia(agora = new Date().toISOString()) {
   return {
@@ -424,8 +452,8 @@ function carimbo() {
   return new Date().toISOString().replace(/[^0-9]/g, '')
 }
 
-function carregamento(memory, result, { migratedFrom = null, migrationBackup = null, changed = false } = {}) {
-  return { memory, result, migratedFrom, migrationBackup, changed }
+function carregamento(memory, result, { migratedFrom = null, migrationBackup = null, changed = false, reconciliacao = null, backupDoBanco = null } = {}) {
+  return { memory, result, migratedFrom, migrationBackup, changed, reconciliacao, backupDoBanco }
 }
 
 // Interpreta o arquivo sem decidir nada: o erro volta junto, e quem decide é a reconciliação.
@@ -467,6 +495,91 @@ function projetar(casa, arquivo, texto) {
   }
 }
 
+const RAIAS_DA_MEMORIA = ['confirmed', 'candidates', 'archive']
+const instanteDoRegistro = (item) => item?.updatedAt ?? item?.archivedAt ?? ''
+
+/**
+ * EN5.4 (04·M15, §46 Reconciliação) · JSON externo (hash nunca visto) entra em quarentena e é mesclado
+ * registro a registro contra o banco; ele não substitui o banco. Regras, por id de registro:
+ *   - novo (o banco nunca teve): entra; é para isso que a ingestão existe (plugin antigo, banco fora do ar);
+ *   - igual ao do banco: nada muda;
+ *   - diferente: só vale se o arquivo parte da versão corrente do banco ou de depois dela (store.updatedAt
+ *     do arquivo >= o do banco) e o registro do arquivo não é mais velho que o do banco; senão é conflito:
+ *     o banco fica e a versão do arquivo vai para a quarentena;
+ *   - lápide do banco que o arquivo traz de volta: nunca ressuscita sozinha (quarentena);
+ *   - ausente do arquivo: fica (0 lápide por ausência). Só sai do ativo se o arquivo traz o registro de
+ *     arquivamento dele (o merge explícito) e parte da versão corrente.
+ * Data, contagem e hash não dão autoridade ao arquivo: no máximo deixam de bloquear a mudança unilateral.
+ */
+export function mesclarMemoriaExterna(banco, externa, lapides = new Set()) {
+  const relatorio = { novas: 0, aplicadas: [], retiradas: [], conflitos: [], lapidesMantidas: [], ausentesMantidas: 0 }
+  if (!banco) {
+    relatorio.novas = RAIAS_DA_MEMORIA.reduce((soma, raia) => soma + (externa[raia]?.length ?? 0), 0)
+    return { memoria: externa, relatorio, quarentena: [] }
+  }
+  const baseCorrente = String(externa.store?.updatedAt ?? '') >= String(banco.store?.updatedAt ?? '')
+  const doBanco = new Map()
+  for (const raia of RAIAS_DA_MEMORIA) for (const item of banco[raia] ?? []) doBanco.set(item.id, { raia, item })
+  const ativaNoBanco = (id) => doBanco.has(id) && doBanco.get(id).raia !== 'archive'
+  const arquivadasNoArquivo = new Set((externa.archive ?? []).map((registro) => registro.memoryId))
+  const saida = Object.fromEntries(RAIAS_DA_MEMORIA.map((raia) => [raia, []]))
+  const quarentena = []
+  const vistos = new Set()
+  const separar = (motivo, raia, item, lista) => {
+    lista.push(item.id)
+    quarentena.push({ motivo, raia, id: item.id, item })
+  }
+  for (const raia of RAIAS_DA_MEMORIA) {
+    for (const item of externa[raia] ?? []) {
+      if (vistos.has(item.id)) continue
+      vistos.add(item.id)
+      const atual = doBanco.get(item.id)
+      if (!atual) {
+        if (lapides.has(item.id)) separar('lapide', raia, item, relatorio.lapidesMantidas)
+        else if (raia === 'archive' && !baseCorrente && ativaNoBanco(item.memoryId)) separar('conflito', raia, item, relatorio.conflitos)
+        else {
+          saida[raia].push(item)
+          relatorio.novas += 1
+        }
+        continue
+      }
+      if (atual.raia === raia && JSON.stringify(atual.item) === JSON.stringify(item)) {
+        saida[raia].push(atual.item)
+        continue
+      }
+      if (baseCorrente && instanteDoRegistro(item) >= instanteDoRegistro(atual.item)) {
+        saida[raia].push(item)
+        relatorio.aplicadas.push(item.id)
+        continue
+      }
+      saida[atual.raia].push(atual.item)
+      separar('conflito', raia, item, relatorio.conflitos)
+    }
+  }
+  for (const [id, { raia, item }] of doBanco) {
+    if (vistos.has(id)) continue
+    if (baseCorrente && raia !== 'archive' && arquivadasNoArquivo.has(id)) {
+      relatorio.retiradas.push(id)
+      continue
+    }
+    saida[raia].push(item)
+    relatorio.ausentesMantidas += 1
+  }
+  const esqueleto = baseCorrente ? externa : banco
+  const memoria = {}
+  for (const [chave, valor] of Object.entries(esqueleto)) memoria[chave] = RAIAS_DA_MEMORIA.includes(chave) ? saida[chave] : valor
+  return { memoria, relatorio, quarentena }
+}
+
+const resumoDoRelatorio = (relatorio) => ({
+  novas: relatorio.novas,
+  aplicadas: relatorio.aplicadas.length,
+  retiradas: relatorio.retiradas.length,
+  conflitos: relatorio.conflitos.length,
+  lapidesMantidas: relatorio.lapidesMantidas.length,
+  ausentesMantidas: relatorio.ausentesMantidas
+})
+
 async function carregarSemTrava(casa) {
   const arquivo = caminhoDaMemoria(casa)
   const fonte = lerSeExistir(arquivo)
@@ -480,7 +593,14 @@ async function carregarSemTrava(casa) {
       const shaNoBanco = shaDaMemoriaNoBanco(db)
       const situacao = situacaoDaProjecao(db, ARQUIVO_MEMORIA, fonteSha, shaNoBanco)
       const vence = situacao === 'defasada' || situacao === 'sem-arquivo' || (situacao === 'externa' && lida.erro)
-      return { situacao, bancoVazio: shaNoBanco === null, doBanco: vence ? lerMemoriaDoBanco(db) : null }
+      // EN5.4 (M15): a externa válida é mesclada contra o banco, então ele é lido também nesse caso.
+      const mescla = situacao === 'externa' && !lida.erro && shaNoBanco !== null
+      return {
+        situacao,
+        bancoVazio: shaNoBanco === null,
+        doBanco: vence || mescla ? lerMemoriaDoBanco(db) : null,
+        lapides: mescla ? idsDeLapidesDaMemoria(db) : new Set()
+      }
     })
   } catch (erro) {
     registrarDegradacao(casa, 'memoria.carregar', erro)
@@ -511,19 +631,41 @@ async function carregarSemTrava(casa) {
     return carregamento(memory, 'ready')
   }
 
-  // Externa e válida: o arquivo traz o que o banco ainda não viu e é ingerido.
+  // Externa e válida: em quarentena, mesclada registro a registro contra o banco (EN5.4, M15). O que é
+  // novo entra; divergência que não parte da versão corrente fica no banco e a cópia vai para o lado.
   const migrationBackup = await guardarBackupDeMigracao(arquivo, fonte, lida.migratedFrom)
-  const opcoes = { migratedFrom: lida.migratedFrom, migrationBackup, changed: lida.migratedFrom !== null }
   const result = lida.migratedFrom === null ? 'ready' : 'migrated'
-  const texto = textoDaMemoria(lida.memory)
+  const doBanco = estado.bancoVazio ? null : migrarMemoria(estado.doBanco, arquivoDoBanco(casa, 'omni')).memory
+  const { memoria, relatorio, quarentena } = mesclarMemoriaExterna(doBanco, lida.memory, estado.lapides)
+  validarMemoria(memoria, arquivo)
+  const resumo = resumoDoRelatorio(relatorio)
+  const opcoes = { migratedFrom: lida.migratedFrom, migrationBackup, changed: lida.migratedFrom !== null, reconciliacao: resumo }
+  if (quarentena.length) {
+    await writeFile(`${arquivo}.quarentena.${carimbo()}.${randomUUID().slice(0, 8)}`, `${JSON.stringify({
+      schemaVersion: 1, fonteSha256: fonteSha, relatorio: resumo, registros: quarentena
+    }, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' })
+    registrarDegradacao(casa, 'memoria.quarentena', new Error(
+      `Cópia externa da memória divergente: ${resumo.conflitos} conflito(s) e ${resumo.lapidesMantidas} lápide(s) ficaram em quarentena; o banco foi mantido.`))
+  }
+  // Mudança em registro que o banco já tinha passa antes por uma foto consistente do banco, com recibo de
+  // hash (EN5.4, M16): a mescla é reversível pela restauração, não só pela transação.
+  if (doBanco && (relatorio.aplicadas.length || relatorio.retiradas.length)) {
+    try {
+      opcoes.backupDoBanco = fotografarMemoria(casa, { motivo: 'antes-da-mescla' }).recibo.arquivo
+    } catch (erro) {
+      registrarDegradacao(casa, 'memoria.backup', erro)
+      return carregamento(doBanco, 'ready', { ...opcoes, changed: false })
+    }
+  }
+  const texto = textoDaMemoria(memoria)
   try {
-    comBancoDaCasa(casa, 'omni', (db) => ingerirMemoria(db, lida.memory, { texto, fonteSha }))
+    comBancoDaCasa(casa, 'omni', (db) => ingerirMemoria(db, memoria, { texto, fonteSha, relatorio: resumo }))
   } catch (erro) {
     registrarDegradacao(casa, 'memoria.ingerir', erro)
-    return carregamento(lida.memory, result, opcoes)
+    return carregamento(memoria, result, opcoes)
   }
   if (texto !== fonte) projetar(casa, arquivo, texto)
-  return carregamento(lida.memory, result, opcoes)
+  return carregamento(memoria, result, opcoes)
 }
 
 // Escritores do mesmo processo fazem fila antes da trava de arquivo. A gravação abre o omni.db de
@@ -608,6 +750,8 @@ export async function prepararMemoria(casa) {
       result: carregada.result,
       migratedFrom: carregada.migratedFrom,
       migrationBackupCreated: carregada.migrationBackup !== null,
+      reconciliation: carregada.reconciliacao,
+      databaseBackup: carregada.backupDoBanco,
       schemaVersion: carregada.memory.schemaVersion,
       maintenance: {
         policy: policy.policy,
@@ -691,6 +835,8 @@ function abrirEspacoParaCandidata(memoria, agora) {
 // obsoleta no passado não deve voltar a se autoconfirmar sozinha só porque reapareceu. Comparar
 // por escopo+texto normalizado contra o arquivo garante que o veto do dono continua pesando.
 function temContraevidencia(memoria, item) {
+  // EN5.4 (M2): a frase de uma versão já substituída é conflito com a vigente, nunca confirmação.
+  if (item.conflict) return true
   const chave = `${item.scope.type}:${item.scope.id ?? ''}:${normalizar(item.text)}`
   return memoria.archive.some((registro) => {
     if (registro.action !== 'discarded' && registro.action !== 'obsolete') return false
@@ -700,23 +846,61 @@ function temContraevidencia(memoria, item) {
   })
 }
 
+const chaveDaMemoria = (item) => `${item.scope?.type}:${item.scope?.id ?? ''}:${normalizar(String(item.text ?? ''))}`
+
+/**
+ * EN5.4 (04·M2) · Se a frase é a de uma versão que o dono já substituiu (arquivo morto com action
+ * 'updated'), devolve a versão vigente que a substitui, seguindo o vínculo até uma ativa com outro texto.
+ * Reverter de propósito é atualização explícita (atualizarMemoria), não a frase velha de novo.
+ */
+function versaoVigenteQueSubstitui(memoria, chave) {
+  const ativas = new Map([...memoria.confirmed, ...memoria.candidates].map((item) => [item.id, item]))
+  const substituicao = new Map()
+  for (const registro of memoria.archive) {
+    if (registro.action === 'updated' && registro.replacementId) substituicao.set(registro.memoryId, registro.replacementId)
+  }
+  for (const registro of memoria.archive) {
+    if (registro.action !== 'updated' || !registro.snapshot || chaveDaMemoria(registro.snapshot) !== chave) continue
+    const vistos = new Set()
+    for (let id = registro.replacementId; id && !vistos.has(id); id = substituicao.get(id)) {
+      vistos.add(id)
+      const vigente = ativas.get(id)
+      if (vigente) {
+        if (!vigente.conflict && chaveDaMemoria(vigente) !== chave) return vigente
+        break
+      }
+    }
+  }
+  return null
+}
+
 async function registrar(casa, entrada) {
   const text = entrada.text.trim()
   if (!text) return { result: 'ignored', memory: null }
   if (pareceConterSegredo(text)) {
     return { result: 'refused', memory: null, reason: 'possible-secret' }
   }
+  // EN5.4 (M1): ID de ocorrência (sessão + evento), distinto do hash do texto. O mesmo evento reenviado
+  // (hook e varredura sobre o mesmo prompt, replay) é idempotente: não soma ocorrência nem confirma.
+  const ocorrencia = typeof entrada.occurrenceId === 'string' && entrada.occurrenceId ? entrada.occurrenceId : null
+  const evidencia = (recordedAt) => ({
+    kind: entrada.evidenceKind,
+    recordedAt,
+    ...(entrada.evidenceRef ? { reference: entrada.evidenceRef } : {}),
+    ...(ocorrencia ? { occurrence: ocorrencia } : {})
+  })
 
   const liberar = await adquirirTrava(casa)
   try {
     const carregada = await carregarSemTrava(casa)
     const memoria = carregada.memory
     const key = `${entrada.scope.type}:${entrada.scope.id ?? ''}:${normalizar(text)}`
-    const existente = [...memoria.confirmed, ...memoria.candidates].find(
-      (item) => `${item.scope.type}:${item.scope.id ?? ''}:${normalizar(item.text)}` === key
-    )
+    const existente = [...memoria.confirmed, ...memoria.candidates].find((item) => chaveDaMemoria(item) === key)
     if (existente) {
-      if (entrada.evidenceRef && existente.evidence.some(item => item.reference === entrada.evidenceRef)) {
+      if (
+        (entrada.evidenceRef && existente.evidence.some(item => item.reference === entrada.evidenceRef)) ||
+        (ocorrencia && existente.evidence.some((item) => item.occurrence === ocorrencia))
+      ) {
         return { result: 'already-recorded', memory: existente }
       }
       const agora = new Date().toISOString()
@@ -724,10 +908,13 @@ async function registrar(casa, entrada) {
       existente.updatedAt = agora
       existente.confidence = Math.min(1, Math.max(existente.confidence, entrada.confidence) + 0.03)
       existente.importance = Math.max(existente.importance, entrada.importance ?? 0.5)
-      existente.evidence = [
-        ...existente.evidence,
-        { kind: entrada.evidenceKind, recordedAt: agora, ...(entrada.evidenceRef ? { reference: entrada.evidenceRef } : {}) }
-      ].slice(-20)
+      existente.evidence = [...existente.evidence, evidencia(agora)].slice(-20)
+
+      if (existente.conflict) {
+        // Conflito reforçado continua conflito: nem declaração explícita nem repetição o confirmam.
+        await gravar(casa, memoria)
+        return { result: 'conflict', memory: existente, currentId: existente.conflict.currentId ?? null }
+      }
 
       if (entrada.status === 'confirmed' && existente.status === 'candidate') {
         memoria.candidates = memoria.candidates.filter((item) => item.id !== existente.id)
@@ -747,8 +934,10 @@ async function registrar(casa, entrada) {
       // pipeline que reaparece (>= 2 ocorrências) sem contraevidência passa a confirmado e, assim,
       // a ser injetado no modelo. Antes só o comando explícito do dono confirmava um candidato;
       // agora o pipeline confirma sozinho e o chamador registra um recibo que o dono vê e pode vetar.
+      // EN5.4 (M1): só o tipo cuja política aceita ocorrências independentes se confirma por repetição.
       if (
         entrada.autoConfirmOnReinforce === true &&
+        CONFIRMA_POR_REPETICAO.has(existente.type) &&
         existente.status === 'candidate' &&
         existente.occurrences >= 2 &&
         !temContraevidencia(memoria, existente)
@@ -771,27 +960,41 @@ async function registrar(casa, entrada) {
     }
 
     const agora = new Date().toISOString()
+    const vigente = versaoVigenteQueSubstitui(memoria, key)
     const item = {
       id: `mem-${randomUUID()}`,
+      unitId: vigente ? unidadeDaMemoria(vigente) : novaUnidade(),
+      ...(vigente ? {} : { version: 1 }),
       type: entrada.type,
       scope: entrada.scope,
       text,
       source: entrada.source,
-      status: entrada.status,
+      status: vigente ? 'candidate' : entrada.status,
       confidence: entrada.confidence,
       importance: entrada.importance ?? importanciaPadrao(entrada.type),
       occurrences: 1,
       projectId: entrada.scope.type === 'project' ? (entrada.scope.id ?? null) : null,
-      validation: entrada.validation ?? {
-        status: entrada.status === 'confirmed' ? 'confirmed' : 'validated',
-        reasons: []
-      },
-      evidence: [{ kind: entrada.evidenceKind, recordedAt: agora, ...(entrada.evidenceRef ? { reference: entrada.evidenceRef } : {}) }],
+      validation: vigente
+        ? { status: 'pending', reasons: [...(entrada.validation?.reasons ?? []), 'conflict-with-current-version'] }
+        : entrada.validation ?? {
+          status: entrada.status === 'confirmed' ? 'confirmed' : 'validated',
+          reasons: []
+        },
+      evidence: [evidencia(agora)],
       createdAt: agora,
       updatedAt: agora,
-      lastValidatedAt: entrada.status === 'confirmed' ? agora : null,
+      lastValidatedAt: !vigente && entrada.status === 'confirmed' ? agora : null,
       usageCount: 0,
-      expiresAt: entrada.expiresAt ?? null
+      expiresAt: entrada.expiresAt ?? null,
+      // EN5.4 (M2, M9): a frase antiga que volta depois da correção é conflito sinalizado com a versão
+      // vigente, nunca uma confirmação; a vigente segue intocada.
+      ...(vigente ? { conflict: { currentId: vigente.id, unitId: unidadeDaMemoria(vigente), reason: 'superseded-version-reappeared', detectedAt: agora } } : {})
+    }
+    if (vigente) {
+      abrirEspacoParaCandidata(memoria, agora)
+      memoria.candidates = [...memoria.candidates, item]
+      await gravar(casa, memoria)
+      return { result: 'conflict', memory: item, currentId: vigente.id }
     }
     if (item.status === 'confirmed') {
       memoria.confirmed = [...memoria.confirmed, item]
@@ -879,7 +1082,10 @@ export function registrarCandidataAnalisada(casa, analise) {
 }
 
 export function registrarMemoriaAnalisada(casa, analise) {
-  const confirmada = analise.autoConfirm === true
+  // EN5.4 (M10): fonte não verificada (a varredura que relê transcrições, documento de terceiro) nunca
+  // confirma, nem na primeira vez nem por repetição: fica "não verificada" (pending) até uma fonte do dono.
+  const naoVerificada = analise.unverifiedSource === true
+  const confirmada = analise.autoConfirm === true && !naoVerificada
   return registrar(casa, {
     text: analise.text,
     type: analise.type,
@@ -889,13 +1095,14 @@ export function registrarMemoriaAnalisada(casa, analise) {
     confidence: confirmada ? Math.max(0.95, analise.confidence) : analise.confidence,
     importance: analise.importance,
     validation: {
-      status: confirmada ? 'confirmed' : 'validated',
-      reasons: analise.validationReasons
+      status: confirmada ? 'confirmed' : naoVerificada ? 'pending' : 'validated',
+      reasons: [...(analise.validationReasons ?? []), ...(naoVerificada ? ['external-source-unverified'] : [])]
     },
     evidenceKind: analise.evidenceKind,
-    // Candidato do pipeline pode se autoconfirmar ao reaparecer (>= 2 ocorrências) sem
-    // contraevidência; o recibo-com-veto deixa isso visível e reversível para o dono.
-    autoConfirmOnReinforce: true
+    occurrenceId: analise.occurrenceId ?? null,
+    // Candidato do pipeline pode se autoconfirmar ao reaparecer (>= 2 ocorrências independentes) sem
+    // contraevidência, se o tipo permite; o recibo-com-veto deixa isso visível e reversível para o dono.
+    autoConfirmOnReinforce: !naoVerificada
   })
 }
 
@@ -962,9 +1169,14 @@ export async function atualizarMemoria(casa, id, text) {
     const previous = [...memoria.confirmed, ...memoria.candidates].find((item) => item.id === id)
     if (!previous) return { result: 'not-found', memory: null }
     const agora = new Date().toISOString()
+    // EN5.4 (04 §45): a nova versão mantém a unidade, sobe a versão e aponta a que ela substitui.
+    const { conflict: _conflitoAnterior, ...anterior } = previous
     const replacement = {
-      ...previous,
+      ...anterior,
       id: `mem-${randomUUID()}`,
+      unitId: unidadeDaMemoria(previous),
+      version: (Number.isInteger(previous.version) ? previous.version : 1) + 1,
+      supersedes: previous.id,
       text: normalizedText,
       source: 'explicit-memory-update',
       confidence: previous.status === 'confirmed' ? 1 : previous.confidence,
@@ -1079,6 +1291,8 @@ export async function consolidarMemorias(casa, ids, text, type = 'semantic') {
     const scope = structuredClone(sources[0].scope)
     const consolidated = {
       id: `mem-${randomUUID()}`,
+      unitId: novaUnidade(),
+      version: 1,
       type,
       scope,
       projectId: scope.type === 'project' ? scope.id : null,
@@ -1103,6 +1317,117 @@ export async function consolidarMemorias(casa, ids, text, type = 'semantic') {
     memoria.confirmed.push(consolidated)
     await gravar(casa, memoria)
     return { result: 'consolidated', sourceIds: uniqueIds, memory: consolidated }
+  } finally {
+    await liberar()
+  }
+}
+
+// EN5.4 (04·M16, M22) · Backup e restauração da memória pelo pacote consistente do omni.db.
+const PASTA_DE_BACKUPS = 'backups-memoria'
+const BACKUPS_GUARDADOS = 10
+const TIPO_DO_RECIBO = 'omni-memoria-backup'
+
+function erroDeRestauracao(code, mensagem) {
+  const erro = new Error(mensagem)
+  erro.code = code
+  return erro
+}
+
+/**
+ * Foto consistente do omni.db pela API do SQLite (VACUUM INTO, conferida por integrity_check: um arquivo
+ * só, sem -wal) e recibo com o sha256 dela ao lado (<foto>.recibo.json). Guarda as 10 mais novas.
+ * Devolve { arquivo, recibo }. Não toma a trava da memória: quem chama decide (a mescla já a tem).
+ */
+export function fotografarMemoria(casa, { motivo = 'manual' } = {}) {
+  const pasta = join(pastaDoBanco(casa), PASTA_DE_BACKUPS)
+  const rotulo = String(motivo).replace(/[^a-z0-9-]/gi, '-').slice(0, 40) || 'manual'
+  const nome = `omni-${carimbo()}-${randomUUID().slice(0, 8)}-${rotulo}.db`
+  const destino = join(pasta, nome)
+  fotografarBanco(arquivoDoBanco(casa, 'omni'), destino)
+  const bytes = readFileSync(destino)
+  const recibo = {
+    schemaVersion: 1,
+    tipo: TIPO_DO_RECIBO,
+    arquivo: nome,
+    sha256: sha256(bytes),
+    bytes: bytes.length,
+    metodo: 'sqlite-vacuum-into',
+    motivo: rotulo,
+    feitoEm: new Date().toISOString()
+  }
+  escreverAtomico(`${destino}.recibo.json`, `${JSON.stringify(recibo, null, 2)}\n`)
+  podarBackups(pasta)
+  return { arquivo: destino, recibo }
+}
+
+function podarBackups(pasta) {
+  try {
+    const fotos = readdirSync(pasta).filter((nome) => /^omni-.*\.db$/.test(nome))
+      .map((nome) => ({ nome, em: statSync(join(pasta, nome)).mtimeMs }))
+      .sort((a, b) => b.em - a.em || b.nome.localeCompare(a.nome))
+    for (const { nome } of fotos.slice(BACKUPS_GUARDADOS)) {
+      rmSync(join(pasta, nome), { force: true })
+      rmSync(join(pasta, `${nome}.recibo.json`), { force: true })
+    }
+  } catch {
+    // Poda é faxina: falhar aqui não pode derrubar o backup que acabou de sair.
+  }
+}
+
+/**
+ * Confere o pacote antes de qualquer restauração e devolve a memória dele. Recusa, sem tocar em nada:
+ * pacote sem recibo, recibo de outro tipo ou com hash diferente do arquivo, e a cópia crua de um banco
+ * aberto em WAL (cabeçalho em modo WAL ou -wal ao lado: o que estava só no -wal não está ali), e o banco
+ * que não passa no integrity_check ou não traz memória.
+ */
+export function conferirPacoteDeMemoria(pacote) {
+  const caminho = resolve(pacote)
+  const textoDoRecibo = lerSeExistir(`${caminho}.recibo.json`)
+  if (textoDoRecibo === null) throw erroDeRestauracao('OMNI_MEMORIA_PACOTE_SEM_RECIBO', `O pacote ${basename(caminho)} não tem recibo de hash; só a foto consistente com recibo restaura.`)
+  let recibo
+  try {
+    recibo = JSON.parse(textoDoRecibo)
+  } catch {
+    throw erroDeRestauracao('OMNI_MEMORIA_PACOTE_SEM_RECIBO', `O recibo de ${basename(caminho)} não é JSON.`)
+  }
+  const bytes = readFileSync(caminho)
+  if (recibo?.tipo !== TIPO_DO_RECIBO || recibo.arquivo !== basename(caminho) || recibo.sha256 !== sha256(bytes) || recibo.bytes !== bytes.length) {
+    throw erroDeRestauracao('OMNI_MEMORIA_PACOTE_HASH', `O pacote ${basename(caminho)} não confere com o recibo de hash.`)
+  }
+  if (bytes.length < 100 || bytes[18] !== 1 || bytes[19] !== 1 || existsSync(`${caminho}-wal`)) {
+    throw erroDeRestauracao('OMNI_MEMORIA_COPIA_CRUA', `O pacote ${basename(caminho)} é cópia crua de banco em WAL; só a foto consistente restaura.`)
+  }
+  const { DatabaseSync } = carregarSqlite()
+  const db = new DatabaseSync(caminho, { readOnly: true })
+  let doPacote
+  try {
+    const integridade = db.prepare('PRAGMA integrity_check').all().map((linha) => Object.values(linha)[0]).join('; ')
+    if (integridade !== 'ok') throw erroDeRestauracao('OMNI_MEMORIA_PACOTE_CORROMPIDO', `O pacote ${basename(caminho)} não passa no integrity_check.`)
+    doPacote = lerMemoriaDoBanco(db)
+  } finally {
+    db.close()
+  }
+  if (!doPacote) throw erroDeRestauracao('OMNI_MEMORIA_PACOTE_VAZIO', `O pacote ${basename(caminho)} não traz memória.`)
+  return { memoria: migrarMemoria(doPacote, caminho).memory, recibo, caminho }
+}
+
+/**
+ * Restauração explícita da memória a partir do pacote conferido, numa transação só (banco e recibo da
+ * restauração juntos; falha no meio desfaz tudo e a projeção não muda), depois a projeção. Só a memória é
+ * restaurada: as outras tabelas do omni.db ficam como estão. Antes, uma foto do estado atual, para a
+ * própria restauração ter volta. Devolve { result: 'restored', backupAntes, contagens }.
+ */
+export async function restaurarMemoria(casa, pacote) {
+  const { memoria, recibo, caminho } = conferirPacoteDeMemoria(pacote)
+  const liberar = await adquirirTrava(casa)
+  try {
+    const backupAntes = fotografarMemoria(casa, { motivo: 'antes-da-restauracao' }).recibo.arquivo
+    const texto = textoDaMemoria(memoria)
+    const gravada = comBancoDaCasa(casa, 'omni', (db) => restaurarMemoriaNoBanco(db, memoria, {
+      texto, fonte: basename(caminho), fonteSha: recibo.sha256
+    }))
+    projetar(casa, caminhoDaMemoria(casa), texto)
+    return { result: 'restored', backupAntes, contagens: gravada.contagens }
   } finally {
     await liberar()
   }

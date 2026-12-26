@@ -9,7 +9,7 @@ import { lerCicloOperacional, proporMelhoriaOperacional } from './ciclo-operacio
 import { lerFalhas } from './falhas.mjs'
 import { lerMemoria, pareceConterSegredo, registrarMemoriaAnalisada } from './memoria.mjs'
 import { assinaturaDiagnosticaFalha, observarFerramenta, observarPrompt, textoEhNaoDono } from './observador.mjs'
-import { analisarExperiencias } from './pipeline-memoria.mjs'
+import { analisarExperiencias, idDeOcorrenciaDoPrompt } from './pipeline-memoria.mjs'
 import { materializarMelhoriaComBaselineConfigurada } from './automacao-melhorias.mjs'
 import { fingerprintObjetivo } from './passe.mjs'
 import { auditarDesktop } from './auditoria-desktop.mjs'
@@ -1136,11 +1136,15 @@ async function processarAtividade(casa, activity, cobertura) {
       const scope = useProject ? { type: 'project', id: activity.projectId } : { type: 'user' }
       const memory = await lerMemoria(casa)
       if (memoriaJaCapturadaNoDia(memory, analysis, scope, dataLocal(activity.startedAt))) continue
+      // EN5.4 (M1, M10): a varredura relê a transcrição; é fonte não verificada e nunca confirma. O ID de
+      // ocorrência é o mesmo do hook para o mesmo prompt, então o evento que o hook já gravou não soma.
       const stored = await registrarMemoriaAnalisada(casa, {
         ...analysis,
         scope,
         source: 'daily-activity-scan-v1',
-        evidenceKind: 'daily-scan-evidence'
+        evidenceKind: 'daily-scan-evidence',
+        unverifiedSource: true,
+        occurrenceId: idDeOcorrenciaDoPrompt(activity.sessionId, activity.prompt)
       })
       if (stored.memory) results.memories += 1
     }

@@ -140,7 +140,9 @@ export function salvarMemoria(db, memoria, texto = textoDaMemoria(memoria)) {
 // Arquivo escrito por fora (versão antiga do plugin, mão humana, gravação feita com o banco fora
 // do ar): o que ele traz vira a versão corrente. O hash da origem entra como ingerido antes do
 // hash canônico, para a mesma cópia voltando depois ser reconhecida como defasada e não reentrar.
-export function ingerirMemoria(db, memoria, { texto = textoDaMemoria(memoria), fonteSha }) {
+// EN5.4 (M15): `relatorio` é o recibo da mescla registro a registro (novas, aplicadas, conflitos, lápides
+// mantidas, ausentes mantidas); vai junto das contagens na linha de _importacoes.
+export function ingerirMemoria(db, memoria, { texto = textoDaMemoria(memoria), fonteSha, relatorio = null }) {
   return transacao(db, () => {
     const gravada = gravarMemoriaNoBanco(db, memoria, { texto })
     registrarProjecao(db, ARQUIVO_MEMORIA, fonteSha, 'ingerida')
@@ -149,6 +151,28 @@ export function ingerirMemoria(db, memoria, { texto = textoDaMemoria(memoria), f
     db.prepare(`INSERT INTO _importacoes (id, tipo, fonte, fonte_sha256, contagens, origem_maquina, feita_em)
       VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
       uuidv7(), 'memoria', ARQUIVO_MEMORIA, fonteSha,
+      JSON.stringify({ ...raias, ...gravada.contagens, ...(relatorio ? { mescla: relatorio } : {}) }), maquinaAtual(), agoraIso()
+    )
+    return gravada
+  })
+}
+
+// EN5.4 (M15, M23): ids que o banco tem como lápide. A mescla de um arquivo externo nunca os ressuscita.
+export function idsDeLapidesDaMemoria(db) {
+  return new Set(db.prepare('SELECT id FROM memorias WHERE apagado_em IS NOT NULL').all().map((linha) => linha.id))
+}
+
+// EN5.4 (M16): restauração explícita a partir de um pacote conferido. Na mesma transação: a memória do
+// pacote vira a versão corrente, o hash dela fica conhecido como projeção escrita e o recibo da
+// restauração (com o hash do pacote) entra em _importacoes. Falha em qualquer passo desfaz os três.
+export function restaurarMemoriaNoBanco(db, memoria, { texto = textoDaMemoria(memoria), fonte, fonteSha }) {
+  return transacao(db, () => {
+    const gravada = gravarMemoriaNoBanco(db, memoria, { texto })
+    registrarProjecao(db, ARQUIVO_MEMORIA, gravada.sha, 'escrita')
+    const raias = Object.fromEntries(RAIAS.map((raia) => [raia, Array.isArray(memoria[raia]) ? memoria[raia].length : 0]))
+    db.prepare(`INSERT INTO _importacoes (id, tipo, fonte, fonte_sha256, contagens, origem_maquina, feita_em)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
+      uuidv7(), 'memoria-restauracao', String(fonte), String(fonteSha),
       JSON.stringify({ ...raias, ...gravada.contagens }), maquinaAtual(), agoraIso()
     )
     return gravada

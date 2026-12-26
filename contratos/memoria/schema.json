@@ -47,7 +47,9 @@
       "required": ["kind", "recordedAt"],
       "properties": {
         "kind": { "type": "string", "minLength": 1 },
-        "recordedAt": { "type": "string", "format": "date-time" }
+        "recordedAt": { "type": "string", "format": "date-time" },
+        "reference": { "type": "string", "minLength": 1 },
+        "occurrence": { "type": "string", "minLength": 1 }
       },
       "additionalProperties": false
     },
@@ -60,6 +62,20 @@
       ],
       "properties": {
         "id": { "type": "string", "pattern": "^mem-" },
+        "unitId": { "type": "string", "minLength": 1 },
+        "version": { "type": "integer", "minimum": 1 },
+        "supersedes": { "type": "string", "pattern": "^mem-" },
+        "conflict": {
+          "type": "object",
+          "required": ["currentId", "reason", "detectedAt"],
+          "properties": {
+            "currentId": { "type": "string", "pattern": "^mem-" },
+            "unitId": { "type": "string", "minLength": 1 },
+            "reason": { "type": "string", "minLength": 1 },
+            "detectedAt": { "type": "string", "format": "date-time" }
+          },
+          "additionalProperties": false
+        },
         "type": { "enum": ["preference", "episodic", "semantic", "procedural", "objective", "capability"] },
         "scope": { "$ref": "#/$defs/scope" },
         "projectId": { "type": ["string", "null"], "minLength": 1 },

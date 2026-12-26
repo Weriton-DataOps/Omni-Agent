@@ -225,17 +225,26 @@ test('importarDoPostgres: missão local mais nova não é sobrescrita pelo dump'
   })
 })
 
-test('verificarImportacao: zero faltando depois de importar; apagar uma linha acusa', () => {
+// EN5.4 (04·M20): fixador invertido neste commit. Antes afirmava ok verde com uma memória do dump faltando
+// (memoriasSoNoPostgres = 1, ok = true); agora a memória faltando reprova a verificação, sem reimportar, e o
+// verde só volta quando a memória está aqui.
+test('verificarImportacao: zero faltando depois de importar; memoria faltando reprova; apagar uma linha acusa', () => {
   comCasa((db) => {
     db.prepare(`INSERT INTO memorias (id, raia, ordem, corpo, origem_maquina, criado_em, atualizado_em) VALUES ('mem-1', 'confirmed', 0, '{}', 'm', 't', 't')`).run()
     importarDoPostgres(db, dump(), { fonte: 'dump.json', fonteSha256: h('dump'), maquina: MAQ })
+    const faltando = verificarImportacao(db, dump())
+    assert.equal(faltando.memoriasSoNoPostgres, 1)
+    assert.equal(faltando.ok, false, 'memória do dump faltando não dá verde')
+    assert.equal(db.prepare('SELECT count(*) AS n FROM memorias').get().n, 1, 'a verificação não reimporta')
+
+    db.prepare(`INSERT INTO memorias (id, raia, ordem, corpo, origem_maquina, criado_em, atualizado_em) VALUES ('mem-2', 'confirmed', 1, '{}', 'm', 't', 't')`).run()
     const ok = verificarImportacao(db, dump())
     assert.equal(ok.ok, true)
     assert.deepEqual(ok.tabelas.missoes, { esperadas: 2, faltando: 0, atrasadas: 0 })
     assert.deepEqual(ok.tabelas.missaoEventos, { esperadas: 3, faltando: 0, atrasadas: 0 })
     assert.deepEqual(ok.tabelas.achados, { esperadas: 1, faltando: 0, atrasadas: 0 })
     assert.deepEqual(ok.tabelas.achadoEventos, { esperadas: 1, faltando: 0, atrasadas: 0 })
-    assert.equal(ok.memoriasSoNoPostgres, 1)
+    assert.equal(ok.memoriasSoNoPostgres, 0)
 
     db.prepare("DELETE FROM missao_eventos WHERE id = 'mission-event-3'").run()
     db.prepare("UPDATE aprendizado_achados SET ultimo_visto_em = '2026-10-15T00:00:00.000Z' WHERE id = 'improvement-pg'").run()
