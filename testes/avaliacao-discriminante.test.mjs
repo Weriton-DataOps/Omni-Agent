@@ -16,6 +16,8 @@ import {
   selecionarHoldout,
   validarHoldout
 } from '../runtime/avaliacao-discriminante.mjs'
+// EN5.8b: o que nasce agora entra pelo namespace, para a base sem a função falhar por asserção, não na carga.
+import * as avaliacao from '../runtime/avaliacao-discriminante.mjs'
 import { TEXTO_DIRETIVA_PERSONALIDADE } from '../runtime/ajustes-personalidade.mjs'
 import { avaliarResposta } from '../runtime/eval-personalidade.mjs'
 import { medicaoDoEnvelope } from '../runtime/executor-eval-personalidade.mjs'
@@ -131,10 +133,82 @@ test('V15: medição por rodada soma custo e tokens só quando conhecidos e conf
   const semCusto = resumirMedicao([{ ...chamadas[0], costUsd: null }], 0.01)
   assert.equal(semCusto.costKnown, false)
   assert.equal(semCusto.costUsd, null)
-  assert.equal(semCusto.withinBudget, true, 'custo desconhecido não é inventado nem estoura')
+  // EN5.8b (V15; fixador do EN5.8 invertido): custo desconhecido não é inventado e também não alega
+  // conformidade com o teto em dólar; o estado é explícito e não conta como dentro do orçamento.
+  assert.equal(semCusto.withinBudget, false, 'custo desconhecido nunca conta como dentro do teto em dólar')
+  assert.equal(semCusto.budgetState, 'unknown')
+  assert.equal(semCusto.usdState, 'unknown')
   assert.deepEqual(medicaoDoEnvelope({ total_cost_usd: 0.031, usage: { input_tokens: 1200, output_tokens: 300 } }),
     { costUsd: 0.031, inputTokens: 1200, outputTokens: 300 })
   assert.deepEqual(medicaoDoEnvelope({}), { costUsd: null, inputTokens: null, outputTokens: null })
+})
+
+test('EN5.8b (V15): custo desconhecido fica unknown no regime em dólar; na cota confere o limite equivalente de chamadas', () => {
+  const semCusto = (n) => Array.from({ length: n }, () => ({ kind: 'judge', phase: 'training', latencyMs: 1, costUsd: null, inputTokens: null, outputTokens: null }))
+  const emDolar = resumirMedicao(semCusto(2), { regime: 'usd-metered', maxUsdPerRound: 6, maxUsdPerCall: 0.75, maxCallsPerRound: 30 })
+  assert.equal(emDolar.regime, 'usd-metered')
+  assert.equal(emDolar.usdState, 'unknown')
+  assert.equal(emDolar.budgetState, 'unknown')
+  assert.equal(emDolar.withinBudget, false, 'no regime em dólar, custo desconhecido nunca é conformidade')
+  const cota = { regime: 'subscription-quota', maxUsdPerRound: 6, maxUsdPerCall: 0.75, maxCallsPerRound: 2 }
+  const naCota = resumirMedicao(semCusto(2), cota)
+  assert.equal(naCota.regime, 'subscription-quota')
+  assert.equal(naCota.usdState, 'unknown', 'o USD desconhecido fica registrado como desconhecido')
+  assert.equal(naCota.callsState, 'within')
+  assert.equal(naCota.budgetState, 'within')
+  assert.equal(naCota.withinBudget, true)
+  const estourou = resumirMedicao(semCusto(3), cota)
+  assert.equal(estourou.callsState, 'over')
+  assert.equal(estourou.withinBudget, false)
+  const cotaSemLimite = resumirMedicao(semCusto(1), { regime: 'subscription-quota', maxUsdPerRound: 6 })
+  assert.equal(cotaSemLimite.budgetState, 'unknown', 'cota sem limite equivalente não alega conformidade')
+  assert.equal(cotaSemLimite.withinBudget, false)
+})
+
+test('EN5.8b (V15): o freio decide antes da chamada, pelo acumulado do ciclo mais o limite da próxima invocação', async () => {
+  assert.equal(typeof avaliacao.decidirProximaChamada, 'function', 'freio antes da chamada exportado')
+  const pagas = (n, custo) => Array.from({ length: n }, () => ({ costUsd: custo }))
+  const orcamento = { regime: 'usd-metered', maxUsdPerRound: 6, maxUsdPerCall: 0.75, maxCallsPerRound: 30 }
+  assert.equal(avaliacao.decidirProximaChamada(pagas(5, 1), orcamento), null, '5 + 0,75 cabe em 6')
+  assert.equal(avaliacao.decidirProximaChamada(pagas(6, 1), orcamento).reason, 'usd-ceiling-reached', '6 + 0,75 passaria de 6')
+  // Gasto da rodada reprovada do mesmo ciclo entra no acumulado do reteste.
+  const comAnterior = { ...orcamento, carried: { calls: 6, costUsd: 1.5, unknownCostCalls: 0 } }
+  assert.equal(avaliacao.decidirProximaChamada(pagas(15, 0.25), comAnterior), null)
+  assert.equal(avaliacao.decidirProximaChamada(pagas(16, 0.25), comAnterior).reason, 'usd-ceiling-reached')
+  // Regime em dólar: cada chamada de custo desconhecido conta como a pior possível.
+  assert.equal(avaliacao.decidirProximaChamada(pagas(18, 0.25), orcamento), null, '4,5 + 0,75 cabe')
+  assert.equal(avaliacao.decidirProximaChamada([...pagas(16, 0.25), { costUsd: null }, { costUsd: null }], orcamento).reason,
+    'usd-ceiling-reached', '4 + 2 x 0,75 (pior caso) + 0,75 passaria de 6')
+  // Regime de cota: o limite equivalente é o número de chamadas.
+  const cota = { regime: 'subscription-quota', maxUsdPerRound: 6, maxUsdPerCall: 0.75, maxCallsPerRound: 3 }
+  assert.equal(avaliacao.decidirProximaChamada([{ costUsd: null }, { costUsd: null }], cota), null)
+  assert.equal(avaliacao.decidirProximaChamada([{ costUsd: null }, { costUsd: null }, { costUsd: null }], cota).reason, 'call-limit-reached')
+  // O medidor não faz a chamada barrada.
+  const medidor = avaliacao.criarMedidor({ orcamento: { ...cota, maxCallsPerRound: 1 } })
+  let feitas = 0
+  const invoke = async () => { feitas += 1; return {} }
+  await medidor.chamar(invoke, { kind: 'baseline' }, {})
+  await assert.rejects(medidor.chamar(invoke, { kind: 'judge' }, {}), (error) => error.code === 'BUDGET_STOP')
+  assert.equal(feitas, 1, 'a chamada barrada não acontece')
+  assert.deepEqual(medidor.resumo().budgetStop.next, { kind: 'judge', phase: 'training' })
+})
+
+test('EN5.8b (V11): impressão da rubrica cobre o holdout, mas o juiz antes do fim só consulta o treino; a guarda barra conteúdo do holdout no fio', () => {
+  const inteira = criarRubrica([...suite.cases, ...holdout.cases])
+  const reservada = criarRubrica(suite.cases, { reservados: holdout.cases })
+  assert.equal(reservada.fingerprint, inteira.fingerprint, 'integridade: mesma impressão fixada antes da rodada')
+  assert.ok(holdout.cases.every((caso) => !reservada.casos.has(caso.id)), 'critérios do holdout fechados antes do fim')
+  assert.equal(typeof reservada.abrirReservados, 'function')
+  assert.ok(holdout.cases.every((caso) => reservada.abrirReservados().casos.has(caso.id)), 'abertos na fase final')
+  assert.equal(typeof avaliacao.criarGuardaDoHoldout, 'function', 'guarda do holdout exportada')
+  const guarda = avaliacao.criarGuardaDoHoldout(holdout)
+  const [caso] = holdout.cases
+  assert.throws(() => guarda({ kind: 'candidate', prompt: JSON.stringify({ cases: [{ id: 'x', input: caso.entrada }] }) }),
+    (error) => error.code === 'HOLDOUT_CONTENT_BEFORE_END')
+  assert.throws(() => guarda({ kind: 'judge', phase: 'discrimination', systemPrompt: caso.esperado }),
+    (error) => error.code === 'HOLDOUT_CONTENT_BEFORE_END')
+  assert.doesNotThrow(() => guarda({ kind: 'candidate', phase: 'holdout', prompt: caso.entrada }))
+  assert.doesNotThrow(() => guarda({ kind: 'candidate', prompt: JSON.stringify({ cases: suite.cases.map((item) => ({ id: item.id, input: item.entrada })) }) }))
 })
 
 test('V33: melhoria contínua só conta pareada, repetida, com qualidade estável e protocolo intocado', () => {

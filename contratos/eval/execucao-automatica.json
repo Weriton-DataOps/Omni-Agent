@@ -47,7 +47,19 @@
     },
     "context": "real-turn-compositor",
     "budget": {
+      "regime": "subscription-quota",
+      "regimeEvidence": "o executor usa o login Claude do dono (OAuth da assinatura); o total_cost_usd do CLI e estimativa nocional, nao prova de cobranca adicional",
       "maxUsdPerRound": 6,
+      "maxCallsPerRound": 30,
+      "scope": "round-plus-its-correction-retest",
+      "perInvocation": {
+        "usd-metered": "runner.maxBudgetUsdPerCall",
+        "subscription-quota": "one-call-against-maxCallsPerRound"
+      },
+      "brake": "before-each-call",
+      "unknownCost": "never-within-usd-ceiling",
+      "ceilingIsSpendAuthorization": false,
+      "note": "O teto e freio, nao autorizacao de despesa: nenhuma chamada fica autorizada por caber nele. Antes de cada chamada, o acumulado do ciclo (rodada reprovada mais o reteste da correcao) somado ao limite da proxima invocacao nao pode passar de maxUsdPerRound, nem a proxima chamada pode passar de maxCallsPerRound; se passaria, a rodada para e registra budget-stopped sem fazer a chamada. Custo desconhecido fica unknown e nunca conta como dentro do teto em dolar; no regime de cota a conformidade e conferida contra maxCallsPerRound.",
       "latencyCountsAsQuality": false
     },
     "continuousImprovement": {
@@ -61,6 +73,7 @@
       "prepared-awaiting-owner",
       "not-auto-correctable",
       "insufficient-evidence",
+      "budget-stopped",
       "correction-exhausted"
     ]
   },

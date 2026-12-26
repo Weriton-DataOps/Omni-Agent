@@ -203,6 +203,65 @@ test('historico passed de personalidade e rebaixado sem revalidacao interna', as
   }
 })
 
+// EN5.8b (gate manual): a revisão do dono verificada, com capturas controladas, não promove sem a
+// avaliação 105.3 registrada; com holdout, rubrica, medição e discriminação comprovada, promove.
+test('EN5.8b: aprovacao manual sem avaliacao registrada fica pendente com motivo; com avaliacao completa passa', async () => {
+  const plan = await criarPlanoRodadaPersonalidade()
+  const decisions = Object.fromEntries(plan.cases.map((item) => [item.id, true]))
+  const entrada = (evaluation) => ({
+    roundId: 'personality-run-manual',
+    baselineResponses: Object.fromEntries(plan.cases.map((item) => [item.id, 'x'])),
+    candidateResponses: Object.fromEntries(plan.cases.map((item) => [item.id, responseFor(item)])),
+    humanReview: {
+      reviewer: 'owner',
+      source: 'owner-live-hook-v1',
+      verified: true,
+      decisions,
+      attestationFingerprint: HASH_A,
+      attestedAt: '2026-12-26T11:59:00.000Z'
+    },
+    provenance: { ...provenance(), trustMode: 'local-controlled-runner-v1', captureVerified: true },
+    adjustments: { directiveIds: ['increase-distinctive-voice'], candidateIds: [] },
+    ...(evaluation ? { evaluation } : {}),
+    at: '2026-12-26T12:00:00.000Z'
+  })
+  const semAvaliacao = await avaliarRodadaPersonalidade(entrada(null))
+  assert.equal(semAvaliacao.trust.promotable, false, 'manual sem avaliação não promove')
+  assert.notEqual(semAvaliacao.status, 'passed')
+  assert.equal(semAvaliacao.gates.find((gate) => gate.id === 'evaluation-105.3-complete')?.passed, false)
+  assert.deepEqual(semAvaliacao.trust.evaluationGaps, ['evaluation-missing'])
+  assert.match(semAvaliacao.trust.reason, /pendente/)
+  assert.throws(() => criarEvidenciaPromocao(semAvaliacao), /Promocao bloqueada/)
+
+  const completa = {
+    rubricFingerprint: HASH_B,
+    inputFingerprint: HASH_C,
+    holdout: { version: '2026-12-26.2', read: true, evaluated: ['holdout-segredo-no-log'], failed: [], leaked: [], altered: [] },
+    discrimination: { comprovada: true, discriminantes: ['voz-perceptivel-sem-piada'], pioras: [] },
+    metering: { calls: 20, latencyMs: 1, costUsd: null, costKnown: false, regime: 'subscription-quota', budgetState: 'within', withinBudget: true }
+  }
+  // Promove ajuste sem discriminação comprovada: também fica pendente.
+  const semDiscriminacao = await avaliarRodadaPersonalidade(entrada({ ...completa, discrimination: null }))
+  assert.equal(semDiscriminacao.trust.promotable, false)
+  assert.deepEqual(semDiscriminacao.trust.evaluationGaps, ['discrimination-not-proven'])
+  const semHoldout = await avaliarRodadaPersonalidade(entrada({ ...completa, holdout: undefined }))
+  assert.equal(semHoldout.trust.promotable, false)
+  assert.deepEqual(semHoldout.trust.evaluationGaps, ['holdout-missing'])
+
+  const aprovada = await avaliarRodadaPersonalidade(entrada(completa))
+  assert.equal(aprovada.status, 'passed')
+  assert.equal(aprovada.trust.promotable, true)
+  assert.deepEqual(aprovada.trust.evaluationGaps, [])
+  assert.equal(criarEvidenciaPromocao(aprovada).decidedBy, 'owner-live-hook-v1')
+
+  // Rodada manual gravada sem o portão (ou montada à mão) não promove pelo caminho da evidência.
+  const forjada = {
+    ...aprovada,
+    gates: aprovada.gates.filter((gate) => gate.id !== 'evaluation-105.3-complete')
+  }
+  assert.throws(() => criarEvidenciaPromocao(forjada), /aprovacao manual sem avaliacao/)
+})
+
 test('promocao e recusada com revisao parcial e sem prova externa', async () => {
   const plan = await criarPlanoRodadaPersonalidade()
   const responses = Object.fromEntries(plan.cases.map((item) => [item.id, responseFor(item)]))

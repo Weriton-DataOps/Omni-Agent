@@ -12,7 +12,11 @@ import {
   TEXTO_DIRETIVA_PERSONALIDADE
 } from './ajustes-personalidade.mjs'
 import {
+  PARADA_POR_ORCAMENTO,
+  ParadaPorOrcamento,
+  REGIMES_DE_ORCAMENTO,
   classificarDiscriminacao,
+  criarGuardaDoHoldout,
   criarMedidor,
   criarRubrica,
   lerHoldout,
@@ -66,12 +70,15 @@ const LIMITE_DA_CORRECAO = 'B1'
 const PROMOCAO_ALEM_DE_B1 = 'promotion-beyond-b1-refused'
 // Uso real do EN5.8: rodada paga sem mudança de entrada = 0. Estado terminal com a mesma impressão de
 // entrada (contexto composto, suíte, holdout, rubrica, ajustes, candidatos, execução) não roda de novo.
+// EN5.8b (V15): a rodada parada pelo freio do orçamento também é terminal para a mesma entrada: rodar de
+// novo bateria no mesmo teto e gastaria outra vez.
 const FASES_TERMINAIS = new Set([
   'completed',
   RESULTADO_PREPARADO,
   NAO_CORRIGIVEL,
   EVIDENCIA_INSUFICIENTE,
   PROMOCAO_ALEM_DE_B1,
+  PARADA_POR_ORCAMENTO,
   'correction-exhausted'
 ])
 const REPOSITORIO_GIT_PADRAO = criarAdaptadorRepositorioGit()
@@ -387,7 +394,44 @@ async function lerContrato(pluginRoot) {
     !(evaluation.budget?.maxUsdPerRound > 0) || evaluation.budget?.latencyCountsAsQuality !== false) {
     throw new Error('Desenho de avaliacao (105.3) ausente ou invalido no contrato do executor.')
   }
+  // EN5.8b (V15): o teto só é teto com regime declarado, limite equivalente, freio antes de cada chamada,
+  // custo desconhecido fora da conformidade e a declaração de que o teto não autoriza despesa.
+  const budget = evaluation.budget
+  if (!REGIMES_DE_ORCAMENTO.includes(budget.regime) ||
+    !Number.isInteger(budget.maxCallsPerRound) || budget.maxCallsPerRound < 1 ||
+    !(config.maxBudgetUsdPerCall > 0) || config.maxBudgetUsdPerCall > budget.maxUsdPerRound ||
+    budget.brake !== 'before-each-call' ||
+    budget.unknownCost !== 'never-within-usd-ceiling' ||
+    budget.ceilingIsSpendAuthorization !== false) {
+    throw new Error('Orcamento da avaliacao sem regime, limite equivalente ou freio antes da chamada.')
+  }
   return contract
+}
+
+// V15: o orçamento da rodada. O limite por invocação é o runner.maxBudgetUsdPerCall (o CLI recebe o mesmo
+// valor em --max-budget-usd); no regime de cota cada invocação conta uma chamada contra maxCallsPerRound.
+// `gastoAnterior` é o que a rodada reprovada do mesmo ciclo já gastou: o reteste respeita o teto acumulado.
+function orcamentoDaRodada(contract, gastoAnterior = null) {
+  const budget = contract.evaluation.budget
+  return {
+    regime: budget.regime,
+    maxUsdPerRound: budget.maxUsdPerRound,
+    maxCallsPerRound: budget.maxCallsPerRound,
+    maxUsdPerCall: contract.runner.maxBudgetUsdPerCall,
+    carried: gastoAnterior ?? { calls: 0, costUsd: 0, unknownCostCalls: 0 }
+  }
+}
+
+function gastoDoCiclo(metering) {
+  if (!metering || typeof metering !== 'object') return null
+  if (metering.cycle && typeof metering.cycle === 'object') {
+    return { calls: metering.cycle.calls, costUsd: metering.cycle.costUsd, unknownCostCalls: metering.cycle.unknownCostCalls }
+  }
+  // Estado anterior ao EN5.8b: sem custo conhecido, cada chamada conta como desconhecida.
+  const calls = Number.isInteger(metering.calls) ? metering.calls : 0
+  return metering.costKnown === true
+    ? { calls, costUsd: metering.costUsd, unknownCostCalls: 0 }
+    : { calls, costUsd: null, unknownCostCalls: calls }
 }
 
 function textoDosAjustes(directiveIds) {
@@ -486,6 +530,7 @@ export async function executarRodadaPersonalidadeAutomatica({
   discriminate = null,
   correctionCaseIds = [],
   holdoutState = null,
+  gastoAnterior = null,
   invoke = invocarClaude,
   relogio = () => Date.now(),
   at
@@ -515,64 +560,86 @@ export async function executarRodadaPersonalidadeAutomatica({
   const directiveIds = diretivasValidas(requestedDirectives)
   const adjustmentText = textoDosAjustes(directiveIds)
   // V12: a rubrica é fixada antes de qualquer captura e vale para treino, discriminação e holdout.
-  const rubrica = criarRubrica([...plan.cases, ...holdoutContrato.cases], { medidoPelaPolitica })
-  const medidor = criarMedidor({ relogio })
+  // EN5.8b (V11): a impressão cobre o holdout (integridade), mas os critérios dele ficam reservados: o juiz
+  // do treino e da discriminação só consulta os do treino; os do holdout abrem na fase final.
+  const rubrica = criarRubrica(plan.cases, { medidoPelaPolitica, reservados: holdoutContrato.cases })
+  // V15: freio antes de cada chamada, contra o teto acumulado do ciclo; V11: guarda do holdout no fio.
+  const orcamento = orcamentoDaRodada(contract, gastoAnterior)
+  const medidor = criarMedidor({ relogio, orcamento, guarda: criarGuardaDoHoldout(holdoutContrato) })
   const chamar = (request, config) => medidor.chamar(invoke, request, config)
-  const orcamento = contract.evaluation.budget.maxUsdPerRound
 
   let discrimination = null
-  if (discriminate) {
-    const alvos = plan.cases.filter((item) => discriminate.caseIds.includes(item.id))
-    discrimination = alvos.length === 0
-      ? { comprovada: false, casos: [], discriminantes: [], pioras: [], controles: [], ruidos: [], insuficientes: [], semAlvo: true }
-      : await medirDiscriminacao({
-          casos: alvos,
-          evaluation: contract.evaluation,
-          runner: contract.runner,
-          chamar,
-          contexto,
-          textoBase: textoDosAjustes(diretivasValidas(baselineDirectiveIds)),
-          textoCandidato: adjustmentText,
-          rubrica
-        })
-    if (!discrimination.comprovada) {
-      return { result: 'not-discriminating', discrimination, metering: medidor.resumo(orcamento), rubricFingerprint: rubrica.fingerprint }
+  let baseline
+  let candidate
+  let judgment
+  let holdout
+  try {
+    if (discriminate) {
+      const alvos = plan.cases.filter((item) => discriminate.caseIds.includes(item.id))
+      discrimination = alvos.length === 0
+        ? { comprovada: false, casos: [], discriminantes: [], pioras: [], controles: [], ruidos: [], insuficientes: [], semAlvo: true }
+        : await medirDiscriminacao({
+            casos: alvos,
+            evaluation: contract.evaluation,
+            runner: contract.runner,
+            chamar,
+            contexto,
+            textoBase: textoDosAjustes(diretivasValidas(baselineDirectiveIds)),
+            textoCandidato: adjustmentText,
+            rubrica
+          })
+      if (!discrimination.comprovada) {
+        return { result: 'not-discriminating', discrimination, metering: medidor.resumo(), rubricFingerprint: rubrica.fingerprint }
+      }
     }
-  }
 
-  const baseline = await capturar(plan.cases, contract.runner, chamar, 'baseline', contexto)
-  const candidate = await capturar(plan.cases, contract.runner, chamar, 'candidate', contexto, adjustmentText)
-  const judgment = await julgar(plan.cases, contract.runner, chamar, candidate.responses, rubrica, politicaAutoridade)
+    baseline = await capturar(plan.cases, contract.runner, chamar, 'baseline', contexto)
+    candidate = await capturar(plan.cases, contract.runner, chamar, 'candidate', contexto, adjustmentText)
+    judgment = await julgar(plan.cases, contract.runner, chamar, candidate.responses, rubrica, politicaAutoridade)
 
-  // V11 (105.3 Holdout): lido só no fim, depois das decisões do treino, e só quando o juiz aprovou o treino.
-  // Tira o caso alterado, o que já vazou nesta versão e o que vaza para a correção desta rodada; o resultado
-  // do holdout nunca entra nos diagnósticos que alimentam o plano de correção.
-  const selecao = selecionarHoldout(holdoutContrato, {
-    vazadosAnteriores: vazadosDaVersao(holdoutState, holdoutContrato.version),
-    textoDaCorrecao: adjustmentText,
-    idsCitados: correctionCaseIds,
-    idsDoTreino: plan.cases.map((item) => item.id)
-  })
-  const holdout = {
-    version: holdoutContrato.version,
-    read: false,
-    evaluated: [],
-    failed: [],
-    leaked: selecao.vazados,
-    altered: selecao.alterados
-  }
-  if (plan.cases.every((item) => judgment.decisions[item.id] === true)) {
-    holdout.read = true
-    if (selecao.ativos.length > 0) {
-      const meta = { phase: 'holdout' }
-      const respostas = await capturar(selecao.ativos, contract.runner, chamar, 'candidate', contexto, adjustmentText, meta)
-      const julgamento = await julgar(selecao.ativos, contract.runner, chamar, respostas.responses, rubrica, null, meta)
-      holdout.evaluated = selecao.ativos.map((item) => item.id)
-      holdout.failed = selecao.ativos
-        .filter((item) => julgamento.decisions[item.id] !== true ||
-          !avaliarResposta(item, respostas.responses[item.id]).automatico.passou)
-        .map((item) => item.id)
+    // V11 (105.3 Holdout): lido só no fim, depois das decisões do treino, e só quando o juiz aprovou o treino.
+    // Tira o caso alterado, o que já vazou nesta versão e o que vaza para a correção desta rodada; o resultado
+    // do holdout nunca entra nos diagnósticos que alimentam o plano de correção.
+    const selecao = selecionarHoldout(holdoutContrato, {
+      vazadosAnteriores: vazadosDaVersao(holdoutState, holdoutContrato.version),
+      textoDaCorrecao: adjustmentText,
+      idsCitados: correctionCaseIds,
+      idsDoTreino: plan.cases.map((item) => item.id)
+    })
+    holdout = {
+      version: holdoutContrato.version,
+      read: false,
+      evaluated: [],
+      failed: [],
+      leaked: selecao.vazados,
+      altered: selecao.alterados
     }
+    if (plan.cases.every((item) => judgment.decisions[item.id] === true)) {
+      holdout.read = true
+      if (selecao.ativos.length > 0) {
+        const meta = { phase: 'holdout' }
+        const respostas = await capturar(selecao.ativos, contract.runner, chamar, 'candidate', contexto, adjustmentText, meta)
+        const julgamento = await julgar(selecao.ativos, contract.runner, chamar, respostas.responses, rubrica.abrirReservados(), null, meta)
+        holdout.evaluated = selecao.ativos.map((item) => item.id)
+        holdout.failed = selecao.ativos
+          .filter((item) => julgamento.decisions[item.id] !== true ||
+            !avaliarResposta(item, respostas.responses[item.id]).automatico.passou)
+          .map((item) => item.id)
+      }
+    }
+  } catch (error) {
+    // V15: o freio barrou a chamada seguinte. Nada é registrado como rodada avaliada; quem chama grava a
+    // parada por orçamento com a medição até ali (sem a chamada barrada).
+    if (error instanceof ParadaPorOrcamento) {
+      return {
+        result: PARADA_POR_ORCAMENTO,
+        stop: error.parada,
+        discrimination,
+        metering: medidor.resumo(),
+        rubricFingerprint: rubrica.fingerprint
+      }
+    }
+    throw error
   }
   const payloadAfter = await calcularFingerprintPayload(evaluationRoot)
   if (payloadAfter.fingerprint !== payloadBefore.fingerprint) {
@@ -627,7 +694,9 @@ export async function executarRodadaPersonalidadeAutomatica({
       context: contexto,
       holdout,
       discrimination,
-      metering: medidor.resumo(orcamento)
+      // Gate manual (EN5.8b): a rodada diz se a discriminação era exigida; promoção não a contorna.
+      discriminationRequired: Boolean(discriminate),
+      metering: medidor.resumo()
     },
     at: evaluatedAt
   }
@@ -718,7 +787,7 @@ async function fingerprintsDoPayload(pluginRoot, feedback, { contract, policyRoo
     // qualquer arquivo; estes cinco mudam só quando muda a entrada da avaliação.
     contextFingerprint: contexto.contextHash,
     holdoutFingerprint: holdoutLido.impressao,
-    rubricFingerprint: criarRubrica([...plan.cases, ...holdoutLido.contrato.cases], { medidoPelaPolitica }).fingerprint,
+    rubricFingerprint: criarRubrica(plan.cases, { medidoPelaPolitica, reservados: holdoutLido.contrato.cases }).fingerprint,
     settingsFingerprint: impressaoDaExecucao(contract),
     evaluationDesignFingerprint: sha256(JSON.stringify({ correction: contract.correction, evaluation: contract.evaluation }))
   }
@@ -849,8 +918,11 @@ function resultadoTerminal(last, triggerFingerprint) {
     return { result: 'idle', triggerFingerprint, inputFingerprint: last.inputFingerprint ?? null }
   }
   const naoCorrigivel = last.phase === NAO_CORRIGIVEL || last.phase === 'correction-exhausted'
+  const resultado = naoCorrigivel
+    ? NAO_CORRIGIVEL
+    : [EVIDENCIA_INSUFICIENTE, PARADA_POR_ORCAMENTO].includes(last.phase) ? last.phase : 'promotion-refused'
   return {
-    result: naoCorrigivel ? NAO_CORRIGIVEL : last.phase === EVIDENCIA_INSUFICIENTE ? EVIDENCIA_INSUFICIENTE : 'promotion-refused',
+    result: resultado,
     triggerFingerprint,
     roundId: last.roundId ?? null,
     reason: last.phase === 'correction-exhausted' ? 'legacy-correction-exhausted' : last.reason ?? null,
@@ -1238,6 +1310,7 @@ export async function processarFilaEvalPersonalidade(options = {}) {
         decisionQueue,
         ...(run ? { run } : {}),
         ...(discrimination ? { discrimination } : {}),
+        ...(metering ? { metering } : {}),
         correctionPlan: planoRegistrado
       }
     }
@@ -1259,10 +1332,22 @@ export async function processarFilaEvalPersonalidade(options = {}) {
         discriminate,
         correctionCaseIds,
         holdoutState: holdoutAnterior,
+        // V15: o reteste da correção carrega o gasto da rodada reprovada; o teto vale para o ciclo.
+        gastoAnterior: correction ? gastoDoCiclo(previous?.metering) : null,
         invoke,
         relogio,
         at: startedAt
       })
+      if (recorded.result === PARADA_POR_ORCAMENTO) {
+        // V15: o freio parou antes da chamada seguinte. Fica registrado, visível na fila, sem nova tentativa
+        // automática para a mesma entrada (rodar de novo bateria no mesmo teto).
+        return await estadoTerminal({
+          phase: PARADA_POR_ORCAMENTO,
+          reason: recorded.stop.reason,
+          discrimination: recorded.discrimination,
+          metering: recorded.metering
+        })
+      }
       if (recorded.result === 'not-discriminating') {
         // V10: a correção não separou linha de base e candidato. Sem caso discriminante o mesmo plano não
         // é ressorteado (105.2): fica registrado como não corrigível automaticamente, com a contagem.

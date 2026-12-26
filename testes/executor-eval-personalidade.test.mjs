@@ -1121,18 +1121,42 @@ test('EN5.8 (V15): custo e latencia gravados por rodada, com orcamento; tempo ga
     assert.equal(metering.inputTokens, 100 * metering.calls)
     assert.equal(metering.budgetUsd, contratoExecucao.evaluation.budget.maxUsdPerRound)
     assert.equal(metering.withinBudget, true)
+    assert.equal(metering.usdState, 'within')
     assert.ok(metering.byPhase.holdout.calls > 0)
     const state = await lerEstadoDaFila(casaBarata)
     assert.deepEqual(state.last.metering, metering)
     assert.equal(state.last.promotionMetering.latencyMs, 7_000)
 
+    // EN5.8b (V15; fixador do EN5.8 invertido): antes a rodada fazia todas as chamadas e só no fim reprovava
+    // por orçamento (not-auto-correctable, over-budget). Agora o freio para ANTES da chamada que passaria
+    // do teto: 6 chamadas de US$ 1 (o treino inteiro) e a do holdout, que levaria a 6 + 0,75, não acontece.
+    const pedidosCaros = []
     const cara = await processarFilaEvalPersonalidade({
-      casa: casaCara, pluginRoot: rootPath, invoke: comCusto(1), prepareRelease: releasePreparada()
+      casa: casaCara,
+      pluginRoot: rootPath,
+      invoke: async (request, config, medir) => { pedidosCaros.push(request); return comCusto(1)(request, config, medir) },
+      prepareRelease: async () => { throw new Error('rodada parada por orcamento nao promove') }
     })
-    assert.equal(cara.result, 'not-auto-correctable')
-    assert.equal(cara.reason, 'over-budget')
-    assert.deepEqual(cara.failedGates, ['round-within-budget'])
-    assert.equal(cara.run.trust.promotable, false)
+    assert.equal(cara.result, 'budget-stopped')
+    assert.equal(cara.reason, 'usd-ceiling-reached')
+    assert.equal(cara.run, undefined, 'nada registrado como rodada avaliada')
+    assert.equal(pedidosCaros.length, 6, 'a sétima chamada não acontece')
+    assert.equal(pedidosCaros.some((request) => request.phase === 'holdout'), false)
+    assert.equal(cara.metering.calls, 6)
+    assert.equal(cara.metering.costUsd, 6)
+    assert.ok(cara.metering.costUsd <= contratoExecucao.evaluation.budget.maxUsdPerRound, 'o teto nunca é ultrapassado')
+    assert.equal(cara.metering.budgetStop.reason, 'usd-ceiling-reached')
+    assert.deepEqual(cara.metering.budgetStop.next, { kind: 'candidate', phase: 'holdout' })
+    assert.equal(cara.metering.budgetStop.projectedUsd, 6.75)
+    const estadoCaro = await lerEstadoDaFila(casaCara)
+    assert.equal(estadoCaro.last.phase, 'budget-stopped')
+    assert.equal(estadoCaro.last.automaticRetry, false)
+    assert.equal(estadoCaro.last.retryAt, null)
+    // Mesma entrada: terminal, sem nova chamada paga.
+    const denovo = await processarFilaEvalPersonalidade({
+      casa: casaCara, pluginRoot: rootPath, invoke: async () => { throw new Error('nao pode chamar de novo') }, prepareRelease: releasePreparada()
+    })
+    assert.equal(denovo.result, 'budget-stopped')
   } finally {
     await rm(casaBarata, { recursive: true, force: true })
     await rm(casaCara, { recursive: true, force: true })
@@ -1168,5 +1192,105 @@ test('EN5.8 (uso real): estado terminal nao roda de novo sem mudanca de entrada,
   } finally {
     await rm(casa, { recursive: true, force: true })
     await rm(fixture, { recursive: true, force: true })
+  }
+})
+
+test('EN5.8b (V15): custo desconhecido no executor fica unknown em dolar e a cota confere o limite de chamadas', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-auto-personality-unknown-cost-'))
+  try {
+    // O dublê não informa custo: o executor não inventa valor nem alega o teto em dólar.
+    const result = await executarRodadaPersonalidadeAutomatica({
+      casa, pluginRoot: rootPath, triggerFingerprint: 'a'.repeat(64), invoke: respostaControlada, at: '2026-12-26T12:00:00.000Z'
+    })
+    const metering = result.run.evaluation.metering
+    const budget = contratoExecucao.evaluation.budget
+    assert.equal(metering.costKnown, false)
+    assert.equal(metering.costUsd, null)
+    assert.equal(metering.regime, budget.regime)
+    assert.equal(metering.usdState, 'unknown', 'custo desconhecido nunca vira conformidade com o teto em dólar')
+    assert.equal(metering.maxCallsPerRound, budget.maxCallsPerRound)
+    assert.equal(metering.callsState, 'within')
+    assert.equal(metering.budgetState, budget.regime === 'subscription-quota' ? 'within' : 'unknown')
+    assert.equal(budget.ceilingIsSpendAuthorization, false, 'o contrato diz que o teto não autoriza despesa')
+    assert.equal(budget.brake, 'before-each-call')
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('EN5.8b (V15): falha seguida de reteste respeita o teto acumulado e para antes da chamada que passaria', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-auto-personality-retest-budget-'))
+  const t0 = Date.parse('2026-12-26T12:00:00.000Z')
+  const pedidos = []
+  const duble = dubleCorrigivel({ corrige: CORRIGE_VOZ })
+  const invoke = async (request, config, medir) => {
+    pedidos.push(request)
+    medir({ costUsd: 0.25, inputTokens: 10, outputTokens: 5 })
+    return duble(request, config, medir)
+  }
+  try {
+    const first = await processarFilaEvalPersonalidade({ casa, pluginRoot: rootPath, invoke, now: t0, prepareRelease: releaseB1() })
+    assert.equal(first.result, 'retry-scheduled')
+    const reprovada = await lerEstadoDaFila(casa)
+    assert.equal(reprovada.last.phase, 'correction-retry')
+    const primeira = pedidos.length
+    assert.equal(primeira, 6)
+    const retest = await processarFilaEvalPersonalidade({
+      casa, pluginRoot: rootPath, invoke, now: t0 + HOUR + 1,
+      prepareRelease: async () => { throw new Error('reteste parado por orcamento nao promove') }
+    })
+    // Sozinho o reteste caberia (20 chamadas x US$ 0,25 = 5). Com os US$ 1,50 da rodada reprovada, a 17ª
+    // chamada levaria o ciclo a 1,50 + 4,00 + 0,75 = 6,25 e não acontece.
+    assert.equal(retest.result, 'budget-stopped')
+    assert.equal(retest.reason, 'usd-ceiling-reached')
+    assert.equal(pedidos.length - primeira, 16, 'a chamada que passaria do teto acumulado não acontece')
+    assert.equal(pedidos.slice(primeira).some((request) => request.phase === 'holdout'), false)
+    assert.equal(retest.metering.calls, 16)
+    assert.deepEqual(retest.metering.cycle, { calls: 22, costUsd: 5.5, unknownCostCalls: 0, carriedCalls: 6 })
+    assert.ok(retest.metering.cycle.costUsd <= contratoExecucao.evaluation.budget.maxUsdPerRound)
+    assert.equal(retest.metering.budgetStop.projectedUsd, 6.25)
+    assert.deepEqual(retest.metering.budgetStop.next, { kind: 'judge', phase: 'training' })
+    const parada = await lerEstadoDaFila(casa)
+    assert.equal(parada.last.phase, 'budget-stopped')
+    assert.equal(parada.last.correction.attempts, 1)
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('EN5.8b (V11): nenhum texto do holdout chega ao candidato, ao corretor ou ao juiz antes da fase final', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-auto-personality-holdout-wire-'))
+  const t0 = Date.parse('2026-12-26T12:00:00.000Z')
+  const pedidos = []
+  const invoke = dubleCorrigivel({ corrige: CORRIGE_VOZ, pedidos })
+  // Tudo que identifica o holdout: id, entrada, esperado, critérios da rubrica e itens proibidos, fora o
+  // que também está no treino (texto compartilhado não é do holdout).
+  const treino = JSON.stringify(suiteCanonica)
+  const textosDoHoldout = holdoutCanonico.cases
+    .flatMap((caso) => [caso.id, caso.entrada, caso.esperado, ...caso.criterios.humano, ...(caso.proibido ?? [])])
+    .filter((texto) => typeof texto === 'string' && texto.trim().length >= 8 && !treino.includes(texto))
+  assert.ok(textosDoHoldout.length >= holdoutCanonico.cases.length * 4)
+  const vazamentos = (request) => {
+    const enviado = `${request.systemPrompt ?? ''}\n${request.prompt ?? ''}`
+    return textosDoHoldout.filter((texto) => enviado.includes(texto) || enviado.includes(JSON.stringify(texto).slice(1, -1)))
+  }
+  try {
+    const first = await processarFilaEvalPersonalidade({ casa, pluginRoot: rootPath, invoke, now: t0, prepareRelease: releaseB1() })
+    assert.equal(first.result, 'retry-scheduled')
+    const reprovada = await lerEstadoDaFila(casa)
+    assert.equal(reprovada.last.phase, 'correction-retry')
+    // O corretor (plano de correção) só vê o treino.
+    const plano = JSON.stringify(reprovada.last.correction.plan)
+    assert.deepEqual(textosDoHoldout.filter((texto) => plano.includes(texto)), [])
+    const corrected = await processarFilaEvalPersonalidade({ casa, pluginRoot: rootPath, invoke, now: t0 + HOUR + 1, prepareRelease: releaseB1() })
+    assert.equal(corrected.result, RESULTADO_PREPARADO)
+    const inicioDoFim = pedidos.findIndex((request) => request.phase === 'holdout')
+    assert.ok(inicioDoFim > 0, 'a fase final aconteceu')
+    assert.deepEqual(pedidos.slice(0, inicioDoFim).flatMap(vazamentos), [], 'nada do holdout antes da fase final')
+    assert.ok(pedidos.slice(inicioDoFim).every((request) => request.phase === 'holdout'))
+    // Controle positivo: o mesmo detector acha o holdout quando ele chega, na fase final.
+    assert.ok(pedidos.slice(inicioDoFim).some((request) => vazamentos(request).length > 0))
+  } finally {
+    await rm(casa, { recursive: true, force: true })
   }
 })
