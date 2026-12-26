@@ -16,6 +16,8 @@ interface BuildTurnContextOptions {
   readonly projectId?: string
   readonly taskId?: string
   readonly environmentId?: string
+  // EN5.3 (C4): a sessão do host do turno; o carregador do ciclo escopa a continuidade por ela e pelo projeto.
+  readonly sessionId?: string
 }
 
 interface MemoryRecord {
@@ -336,6 +338,9 @@ function selectLearnedProcedures(
     .map(({ item }) => item)
 }
 
+// EN5.3 (C4): `store` já chega escopado por loadStructuredContext (própria sessão ou projeto do turno
+// resolvido pelo registro). A sobreposição de palavras e a recência só ORDENAM dentro desse conjunto;
+// nunca tornam elegível um checkpoint ou uma descoberta de outro projeto.
 function selectContinuity(store: StructuredContext, intent: string): {
   fast: ProjectedItem[]
   deep: ProjectedItem[]
@@ -467,8 +472,8 @@ export function createBuildTurnContext(sources: TurnContextSources) {
       sources.loadPersonality(),
       sources.loadBudgetPolicy(),
       sources.loadArchitecture(),
-      sources.loadStructuredContext(home),
-      sources.loadOperationalCycle(home),
+      sources.loadStructuredContext(home, options),
+      sources.loadOperationalCycle(home, options),
       sources.loadShortcuts(home),
       sources.loadLearnedRules(),
       sources.loadLearnedProcedures()
@@ -510,8 +515,11 @@ export function createBuildTurnContext(sources: TurnContextSources) {
       ...architecture.rules.map((item, index) => ({ id: `operational-role:${index}`, text: item }))
     ])
     const continuity = selectContinuity(structuredContext, intent)
-    const liveSession = [...liveSessions]
-      .filter((item) => item.state !== 'closed')
+    // EN5.3 (C4): loadOperationalCycle recebeu a sessão e o projeto do turno e devolveu só as sessões do
+    // escopo (a própria e as do projeto resolvido pelo registro). A continuidade viva é a mais recente
+    // ENTRE ELAS, nunca a mais recente de qualquer projeto.
+    const scopedLiveSessions = liveSessions.filter((item) => item.state !== 'closed')
+    const liveSession = [...scopedLiveSessions]
       .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))[0]
     if (liveSession?.objective && (CONTINUITY_PATTERN.test(intent) || textOverlap(intent, liveSession.objective) > 0)) {
       const liveItems: ProjectedItem[] = [

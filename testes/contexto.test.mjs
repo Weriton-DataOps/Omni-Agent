@@ -102,17 +102,18 @@ test('retomada recupera checkpoint e backlog apenas quando relevantes', async ()
         openTasks: ['validar o comportamento conversando'],
         eventRefs: [], artifactRefs: [], memoryRefs: []
       }
-    })
+      // EN5.3 (C4): checkpoint e descoberta entram só no turno da própria sessão ou do projeto vinculado.
+    }, { vinculo: { sessionId: 'sessao-contexto-1' } })
     await registrarDescoberta(casa, {
       title: 'interface futura', reason: 'fora do objetivo atual', source: 'conversa'
-    })
+    }, { vinculo: { sessionId: 'sessao-contexto-1' } })
 
-    const unrelated = await montarContexto(casa, { intent: 'explique gravidade' })
+    const unrelated = await montarContexto(casa, { intent: 'explique gravidade', sessionId: 'sessao-contexto-1' })
     assert.equal(unrelated.continuity.checkpointId, null)
     assert.equal(unrelated.continuity.backlogItems, 0)
     assert.doesNotMatch(unrelated.projections.deep.text, /interface futura/)
 
-    const resumed = await montarContexto(casa, { intent: 'onde paramos e o que ficou pendente?' })
+    const resumed = await montarContexto(casa, { intent: 'onde paramos e o que ficou pendente?', sessionId: 'sessao-contexto-1' })
     assert.equal(resumed.routing.selected, 'deep')
     assert.equal(resumed.continuity.checkpointId, recorded.checkpoint.id)
     assert.equal(resumed.continuity.backlogItems, 1)

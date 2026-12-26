@@ -148,7 +148,9 @@ test('custo (2): o registro por turno não acrescenta leitura nem escrita à rot
     for (let n = 1; n <= 2; n += 1) {
       const medida = hookNoProcesso(ferramentaTranquila(session_id, raiz, n), env, raiz)
       assert.equal(medida.stdout, '{"suppressOutput":true}')
-      assert.deepEqual(lidas(medida, IDENTIDADE_DA_RAIZ).map((l) => l.caminho), [], 'a rota tranquila leu a identidade da raiz do registro')
+      // EN5.3: o evento do ciclo leva o produtor do envelope (versao e raiz), da mesma leitura em cache
+      // que o registro por turno usaria; no maximo uma por processo, e o registro em si nao e gravado
+      assert.ok(lidas(medida, IDENTIDADE_DA_RAIZ).length <= 1, 'a rota tranquila releu a identidade da raiz')
     }
     const depois = await registrosDaCasa(casa, env)
     assert.equal(depois.length, antes.length, 'a rota tranquila do PostToolUse gravou registro por turno')

@@ -3,6 +3,8 @@ import { mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/
 import { isAbsolute, join } from 'node:path'
 
 import { pareceConterSegredo } from './memoria.mjs'
+import { envelopeValidado, produtorDoPlugin } from './percepcao/porta.mjs'
+import { idOpaco, maquinaDoContrato } from './percepcao/normalizar.mjs'
 import {
   resolverImplementacaoDelegadaAuditoria,
   resolverVerificacaoDelegacaoAuditoria,
@@ -954,6 +956,58 @@ export async function lerCicloOperacional(casa) {
   }
 }
 
+// EN5.3 (AC30): o tipo do envelope pelo eventType do ciclo; o que não é fala, ferramenta, parada nem
+// delegação é evento do sistema.
+function tipoDoEnvelope(eventType) {
+  if (eventType === 'user-prompt') return 'fala'
+  if (/^tool[-_]/.test(eventType)) return 'ferramenta'
+  if (eventType === 'stop') return 'parada'
+  if (/^(?:subagent|delegation)[-_]/.test(eventType)) return 'delegacao'
+  return 'sistema'
+}
+
+// EN5.3: o envelope v2 do evento. A porta de percepção decide origem, projeto e identidade e os passa
+// prontos; quem grava direto (legado) sai com autor desconhecido e projeto não consultado: o ciclo
+// nunca adivinha projeto pelo cwd. Envelope fora do contrato não derruba a gravação: o evento fica com o
+// motivo da rejeição (P1).
+function envelopeDoEvento(input, eventType, evidenceFingerprint, recordedAt) {
+  const projeto = idOpaco(input?.projectId)
+  const projetoEstado = projeto && input?.projectState === 'resolvido'
+    ? 'resolvido'
+    : (['ambiguo-pendente', 'desconhecido-pendente'].includes(input?.projectState) ? input.projectState : 'nao-consultado')
+  const toolUseId = idOpaco(input?.toolUseId)
+  return envelopeValidado({
+    id: idOpaco(input?.envelopeId) ?? `${input?.channel ?? 'claude-code'}:evidencia:${evidenceFingerprint}`,
+    identidade: ['nativa', 'ocorrencia', 'incerta'].includes(input?.identity) ? input.identity : (input?.evidenceId ? 'ocorrencia' : 'incerta'),
+    canal: input?.channel ?? 'claude-code',
+    tipo: tipoDoEnvelope(eventType),
+    maquina: input?.machine ?? maquinaDoContrato(),
+    sessao: idOpaco(input?.sessionId),
+    projeto: projetoEstado === 'resolvido' ? projeto : null,
+    projetoEstado,
+    produtor: produtorDoPlugin('runtime/ciclo-operacional.mjs'),
+    refs: toolUseId ? [{ tipo: 'tool-use', valor: toolUseId }] : [],
+    registradoEm: recordedAt,
+    autor: input?.author ?? { tipo: 'desconhecido', fronteira: null },
+    involucro: input?.wrapper ?? null,
+    digital: typeof input?.digest === 'string' ? input.digest : null
+  })
+}
+
+// O id do envelope não entra: o evento já o carrega como evidenceFingerprint (hash do evidenceId, que
+// é o id do envelope quando vem da porta). Nulos ficam de fora.
+function percepcaoCompacta(envelope) {
+  return {
+    maquina: envelope.maquina,
+    versao: envelope.produtor.versao,
+    projetoEstado: envelope.projetoEstado,
+    ...(envelope.projeto ? { projeto: envelope.projeto } : {}),
+    identidade: envelope.identidade,
+    autor: envelope.autor.tipo,
+    ...(envelope.involucro ? { involucro: envelope.involucro } : {})
+  }
+}
+
 export async function observarEvento(casa, input, { at } = {}) {
   const eventType = textoSeguro(input?.eventType, 60)
   if (!eventType) return { result: 'ignored', reason: 'event-type' }
@@ -961,6 +1015,8 @@ export async function observarEvento(casa, input, { at } = {}) {
   const sessionFingerprint = hash(input?.sessionId || 'session-unknown')
   const evidenceFingerprint = hash(input?.evidenceId || `${eventType}:${sessionFingerprint}:${recordedAt}`)
   const summary = textoSeguro(input?.summary)
+  const envelope = envelopeDoEvento(input, eventType, evidenceFingerprint, recordedAt)
+  const projectId = envelope.ok && envelope.envelope.projetoEstado === 'resolvido' ? envelope.envelope.projeto : null
   return alterar(casa, (store, policy) => {
     if (store.events.some((item) => item.evidenceFingerprint === evidenceFingerprint)) {
       return { result: 'duplicate', event: null }
@@ -970,17 +1026,27 @@ export async function observarEvento(casa, input, { at } = {}) {
       eventType,
       sessionFingerprint,
       evidenceFingerprint,
+      // EN5.3 (P2, P12): a cobertura da varredura segue pelo conteúdo, separada da identidade do evento
+      ...(input?.coverageId ? { coverageFingerprint: hash(input.coverageId) } : {}),
       status: textoSeguro(input?.status, 40) ?? 'observed',
       toolName: textoSeguro(input?.toolName, 100),
       summary,
       durationMs: Number.isFinite(input?.durationMs) && input.durationMs >= 0 ? Math.round(input.durationMs) : null,
-      recordedAt
+      recordedAt,
+      // EN5.3: o que a percepção decidiu fica no evento em forma compacta (o envelope inteiro triplicava
+      // o arquivo, lido e regravado no caminho quente); o envelope completo volta a quem grava
+      percepcao: envelope.ok ? percepcaoCompacta(envelope.envelope) : null,
+      ...(envelope.ok ? {} : { envelopeRejection: envelope.erros.slice(0, 10) })
     }
     store.events = [...store.events, event].slice(-policy.eventRetention)
     const existing = store.sessions.find((item) => item.sessionFingerprint === sessionFingerprint)
+    // EN5.3 (C4): a sessão guarda o projeto resolvido pelo registro (nunca o caminho como identidade);
+    // a sessão antiga sem projeto ganha o primeiro que for resolvido.
+    if (existing && !existing.projectId && projectId) existing.projectId = projectId
     const session = existing ?? {
       id: `session-${randomUUID()}`,
       sessionFingerprint,
+      projectId,
       cwdFingerprint: hash(input?.cwd || ''),
       objective: null,
       currentStep: null,
@@ -1016,7 +1082,7 @@ export async function observarEvento(casa, input, { at } = {}) {
     if (eventType === 'stop') session.state = 'waiting-user'
     if (eventType === 'session-end') session.state = 'closed'
     if (!existing) store.sessions = [...store.sessions, session].slice(-policy.sessionRetention)
-    return { result: 'recorded', event, session }
+    return { result: 'recorded', event, session, envelope: envelope.envelope }
   })
 }
 

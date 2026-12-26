@@ -478,6 +478,9 @@ export async function umaVolta({ gh, api, agora = () => Date.now(), registrar = 
       // issue sem a linha `projeto:` não trava (item 5): a execução nasce sem projeto e ESPERA — desde
       // 10/12 (lote 6, item 2) demanda sem projeto não vai para sessão nenhuma, nem para a ociosa
       if (a.projeto) corpo.projeto = a.projeto
+      // EN5.3 RT7 (caso #15): o nome declarado que a lista não resolveu vai exato ao servidor, que
+      // guarda a pendência (a execução nasce sem projeto e espera); nunca é descartado em silêncio
+      else if (a.projetoDeclarado) corpo.projeto = a.projetoDeclarado
       // o `estado` é o que separa mostrar de despachar: com ele o servidor guarda a execução como
       // retrato e NÃO chama o despachante (lote 4, item 1)
       if (a.estado) corpo.estado = a.estado

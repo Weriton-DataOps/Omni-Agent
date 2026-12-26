@@ -42,12 +42,17 @@ test('missões do ciclo local vão para o omni.db e o contexto lê de volta as a
     assert.equal(segunda.duplicadas, 1)
 
     // Só o banco conhece esta missão, e ela é a mais recente: se o contexto a mostra, leu do banco.
+    // EN5.3: a missão pertence à sessão viva (payload.sessionId) e o turno é dessa sessão; sem vínculo, não
+    // entra por recência (o negativo abaixo prova que o escopo vale também para o que vem do banco).
     comBancoDaCasa(casa, 'omni', (db) => gravarMissoes(db, [{
-      id: 'mission-so-no-banco', objective: 'objetivo que só o banco conhece', state: 'in-progress', priority: 70, payload: {},
+      id: 'mission-so-no-banco', objective: 'objetivo que só o banco conhece', state: 'in-progress', priority: 70,
+      payload: { sessionId: ciclo.sessions[0].id },
       createdAt: '2026-11-09T12:30:00.000Z', updatedAt: '2026-11-09T13:00:00.000Z', closedAt: null
     }]), {})
-    const contexto = await montarContexto(casa, { intent: 'qual o objetivo agora?' })
+    const contexto = await montarContexto(casa, { intent: 'qual o objetivo agora?', sessionId: 'sessao-1' })
     assert.ok(JSON.stringify(contexto).includes('objetivo que só o banco conhece'), 'a missão ativa do banco chega ao contexto')
+    const semSessao = await montarContexto(casa, { intent: 'qual o objetivo agora?' })
+    assert.ok(!JSON.stringify(semSessao).includes('objetivo que só o banco conhece'), 'sem sessão nem projeto, a missão não entra por recência')
   })
 })
 

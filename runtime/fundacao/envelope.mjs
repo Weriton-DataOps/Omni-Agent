@@ -135,6 +135,62 @@ export function validarEnvelope(valor) {
   return resultado(coletor)
 }
 
+// ── Envelope v2 (EN5.3, AC30; P1, P4, P12 e P5 do 02) ───────────────────────────────────────────────
+// O v1 acima segue fechado e intacto. O v2 é o v1 com o que a porta de percepção decide antes de
+// gravar: o autor passa a ser obrigatório (sem fronteira, desconhecido), o invólucro não dono fica
+// nomeado, o projeto carrega o estado da resolução pelo registro (nunca adivinhado: projeto só quando
+// resolvido) e a identidade diz de onde veio o id do evento (nativa, ocorrência ou incerta), separada
+// da digital do conteúdo (P2, P12, P13). Espelha contratos/fundacao/envelope-v2.schema.json.
+export const CONTRATO_ENVELOPE_V2 = 'omni-fundacao-envelope-v2'
+export const VERSAO_ENVELOPE_V2 = 2
+export const ESTADOS_PROJETO = congelar(['resolvido', 'ambiguo-pendente', 'desconhecido-pendente', 'nao-consultado'])
+export const IDENTIDADES = congelar(['nativa', 'ocorrencia', 'incerta'])
+export const CAMPOS_ENVELOPE_V2 = congelar({
+  obrigatorios: [...CAMPOS_ENVELOPE.obrigatorios, 'autor', 'involucro', 'projetoEstado', 'identidade'],
+  opcionais: ['digital']
+})
+
+/** Valida um envelope de evento v2. Nunca lança: devolve { ok, erros }. */
+export function validarEnvelopeV2(valor) {
+  const coletor = criarColetor()
+  const caminho = 'envelope'
+  if (valor === undefined) coletor.erro(caminho, 'ausente')
+  if (!conferirObjeto(valor, caminho, coletor, {
+    obrigatorias: CAMPOS_ENVELOPE_V2.obrigatorios,
+    opcionais: CAMPOS_ENVELOPE_V2.opcionais
+  })) return resultado(coletor)
+  conferirConstante(valor.schemaVersion, `${caminho}.schemaVersion`, coletor, VERSAO_ENVELOPE_V2)
+  conferirConstante(valor.contract, `${caminho}.contract`, coletor, CONTRATO_ENVELOPE_V2)
+  conferirIdOpaco(valor.id, `${caminho}.id`, coletor)
+  conferirEnum(valor.canal, `${caminho}.canal`, coletor, CANAIS)
+  conferirEnum(valor.tipo, `${caminho}.tipo`, coletor, TIPOS_EVENTO)
+  conferirTexto(valor.maquina, `${caminho}.maquina`, coletor, { maximo: 253, padrao: MAQUINA })
+  conferirIdOpaco(valor.sessao, `${caminho}.sessao`, coletor, { nulo: true })
+  conferirIdOpaco(valor.projeto, `${caminho}.projeto`, coletor, { nulo: true })
+  conferirProdutor(valor.produtor, `${caminho}.produtor`, coletor)
+  if (conferirLista(valor.refs, `${caminho}.refs`, coletor, { maximo: MAXIMO_REFERENCIAS })) {
+    const vistas = new Set()
+    valor.refs.forEach((referencia, indice) => {
+      conferirReferencia(referencia, `${caminho}.refs[${indice}]`, coletor)
+      const chave = `${referencia?.tipo}\u0000${referencia?.valor}`
+      if (vistas.has(chave)) coletor.erro(`${caminho}.refs[${indice}]`, 'referência repetida')
+      vistas.add(chave)
+    })
+  }
+  conferirInstante(valor.registradoEm, `${caminho}.registradoEm`, coletor)
+  conferirAutor(valor.autor, `${caminho}.autor`, coletor)
+  conferirTexto(valor.involucro, `${caminho}.involucro`, coletor, { maximo: 120, padrao: SEM_ESPACO, nulo: true })
+  conferirEnum(valor.projetoEstado, `${caminho}.projetoEstado`, coletor, ESTADOS_PROJETO)
+  conferirEnum(valor.identidade, `${caminho}.identidade`, coletor, IDENTIDADES)
+  if (ESTADOS_PROJETO.includes(valor.projetoEstado) && (valor.projetoEstado === 'resolvido') !== (typeof valor.projeto === 'string')) {
+    coletor.erro(`${caminho}.projeto`, 'projeto só com estado resolvido, e resolvido exige projeto')
+  }
+  if (Object.hasOwn(valor, 'digital')) {
+    conferirTexto(valor.digital, `${caminho}.digital`, coletor, { minimo: 64, maximo: 64, padrao: SHA256_HEX })
+  }
+  return resultado(coletor)
+}
+
 /** Valida a identidade com geração de missão, concessão, despacho ou job. Nunca lança. */
 export function validarIdentidadeGerada(valor) {
   const coletor = criarColetor()
