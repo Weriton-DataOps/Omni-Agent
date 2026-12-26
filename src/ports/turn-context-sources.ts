@@ -5,6 +5,11 @@ export interface ContextRetrievalQuery {
   readonly environmentId?: string
 }
 
+export interface OperationalCycleScope {
+  readonly sessionId?: string
+  readonly projectId?: string
+}
+
 export interface ShortcutSelectionQuery extends ContextRetrievalQuery {
   readonly limit: number
 }
@@ -16,7 +21,8 @@ export interface TurnContextSources {
   loadBudgetPolicy(): Promise<unknown>
   loadArchitecture(): Promise<unknown>
   loadStructuredContext(home: string): Promise<unknown>
-  loadOperationalCycle(home: string): Promise<unknown>
+  // EN5.3 (C4): o ciclo do turno chega escopado à própria sessão e ao projeto resolvido.
+  loadOperationalCycle(home: string, scope: OperationalCycleScope): Promise<unknown>
   loadShortcuts(home: string): Promise<unknown>
   loadLearnedRules(): Promise<unknown>
   loadLearnedProcedures(): Promise<unknown>

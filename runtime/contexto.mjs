@@ -12,6 +12,8 @@ import { lerPersonalidadeAtiva } from './personalidade.mjs'
 import { ranquearMemorias } from './recuperacao.mjs'
 import { comBancoDaCasa, registrarDegradacao } from './casa/banco.mjs'
 import { listarMissoesAtivas } from './casa/loja-operacao.mjs'
+import { escoparContinuidadeDoTurno } from './percepcao/escopo.mjs'
+import { resolverProjeto } from './percepcao/projetos.mjs'
 
 const raiz = dirname(dirname(fileURLToPath(import.meta.url)))
 const caminhos = {
@@ -26,39 +28,61 @@ async function lerJson(path) {
   return JSON.parse(await readFile(path, 'utf8'))
 }
 
-const construirContexto = createBuildTurnContext({
+// EN5.3 (C4): o projeto atual do escopo é o ID do registro. O que o registro não resolve (caminho sem
+// apelido, casa sem registro) fica null: o turno recebe só a própria sessão, nunca a recência global.
+function projetoAtualDoTurno(projectId, registroProjetos) {
+  if (!registroProjetos || typeof projectId !== 'string' || !projectId) return null
+  const resolucao = resolverProjeto(registroProjetos, { id: projectId })
+  return resolucao.estado === 'resolvido' ? resolucao.projetoId : null
+}
+
+// Ler não grava (EN3.2): o contexto do turno só lê o ciclo. Sem a trava, um gravador ocupado não soma
+// espera ao UserPromptSubmit (limite de 10 s do host) nem derruba a projeção da memória; o gravador troca
+// o arquivo inteiro por rename, então a leitura vê o ciclo anterior ou o novo, nunca meio.
+// EN5.3 (C4, AC30): sessões e missões passam pelo escopo do turno (própria sessão ou projeto resolvido)
+// antes de virar continuidade; o que é de outro projeto ou sem projeto conhecido fica de fora.
+async function carregarCicloDoTurno(home, { sessionId = null, projectId = null } = {}, registroProjetos = null) {
+  const { store: local } = await lerCicloOperacionalSemGravar(home)
+  const escopo = { sessaoAtual: sessionId, projetoAtual: projetoAtualDoTurno(projectId, registroProjetos) }
+  const sessoes = Array.isArray(local.sessions) ? local.sessions : []
+  const soLocal = () => ({ ...local, sessions: escoparContinuidadeDoTurno({ sessoes, missoes: [] }, escopo).sessoes })
+  try {
+    const missions = comBancoDaCasa(home, 'omni', (db) => listarMissoesAtivas(db))
+    if (missions.length === 0) return soLocal()
+    const { missoes } = escoparContinuidadeDoTurno({ sessoes, missoes: missions }, escopo)
+    return { ...local, sessions: missoes.map((mission) => ({ id: mission.id, state: mission.state, updatedAt: mission.updatedAt, objective: mission.objective, currentStep: typeof mission.payload.currentStep === 'string' ? mission.payload.currentStep : null })) }
+  } catch (erro) {
+    // Banco fora do ar não derruba o contexto: cai para o ciclo local e anota.
+    registrarDegradacao(home, 'missoes.listar', erro)
+    return soLocal()
+  }
+}
+
+const fontesFixas = {
   loadMemory: lerMemoria,
   loadCapabilityCatalog: () => lerJson(caminhos.capabilityCatalog),
   loadPersonality: () => lerPersonalidadeAtiva({ pluginRoot: raiz }),
   loadBudgetPolicy: () => lerJson(caminhos.budgetPolicy),
   loadArchitecture: () => lerJson(caminhos.architecture),
   loadStructuredContext: lerPersistenciaContexto,
-  // Ler não grava (EN3.2): o contexto do turno só lê o ciclo. Sem a trava, um gravador ocupado não soma
-  // espera ao UserPromptSubmit (limite de 10 s do host) nem derruba a projeção da memória; o gravador troca
-  // o arquivo inteiro por rename, então a leitura vê o ciclo anterior ou o novo, nunca meio.
-  loadOperationalCycle: async (home) => {
-    const { store: local } = await lerCicloOperacionalSemGravar(home)
-    try {
-      const missions = comBancoDaCasa(home, 'omni', (db) => listarMissoesAtivas(db))
-      if (missions.length === 0) return local
-      return { ...local, sessions: missions.map((mission) => ({ id: mission.id, state: mission.state, updatedAt: mission.updatedAt, objective: mission.objective, currentStep: typeof mission.payload.currentStep === 'string' ? mission.payload.currentStep : null })) }
-    } catch (erro) {
-      // Banco fora do ar não derruba o contexto: cai para o ciclo local e anota.
-      registrarDegradacao(home, 'missoes.listar', erro)
-      return local
-    }
-  },
   loadShortcuts: lerAtalhos,
   loadLearnedRules: () => lerJson(caminhos.learnedRules),
   loadLearnedProcedures: () => lerJson(caminhos.learnedProcedures),
-  rankMemories: (confirmed, query) => ranquearMemorias(confirmed, query),
   selectShortcuts: (store, intent, query) => selecionarAtalhosRelevantes(store, intent, query),
   recordMemoryUsage: registrarUsoMemorias,
   recordShortcutUsage: registrarUsoAtalhos,
   shortHash: (value) => createHash('sha256').update(value, 'utf8').digest('hex').slice(0, 16),
   now: () => new Date()
-})
+}
 
+// O registro de projetos é do turno, não do processo: o queryFrom do TS só repassa intent, projectId,
+// taskId e environmentId, então rankMemories e o ciclo o recebem por um fecho criado a cada chamada.
 export async function montarContexto(casa, options = {}) {
+  const registroProjetos = options.registroProjetos ?? null
+  const construirContexto = createBuildTurnContext({
+    ...fontesFixas,
+    loadOperationalCycle: (home, opcoes) => carregarCicloDoTurno(home, opcoes, registroProjetos),
+    rankMemories: (confirmed, query) => ranquearMemorias(confirmed, { ...query, registroProjetos })
+  })
   return construirContexto(casa, options)
 }
