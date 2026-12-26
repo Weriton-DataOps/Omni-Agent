@@ -77,7 +77,8 @@ export function guardarNaSessao(casa, sessionId, unidades = [], { agora = Date.n
     const { texto, motivos } = resumoSeguro(bruto)
     const projectId = typeof unidade.projectId === 'string' && unidade.projectId ? unidade.projectId : null
     const pendente = unidade.escopoPendente === true
-    const existente = itens.find((item) => normalizar(item.text) === normalizar(texto) && (item.projectId ?? null) === projectId && Boolean(item.scopePending) === pendente)
+    const global = !pendente && projectId === null && unidade.escopoGlobal === true
+    const existente = itens.find((item) => normalizar(item.text) === normalizar(texto) && (item.projectId ?? null) === projectId && Boolean(item.scopePending) === pendente && Boolean(item.scopeGlobal) === global)
     if (existente) {
       existente.updatedAt = quando
       existente.expiresAt = expiresAt
@@ -96,6 +97,7 @@ export function guardarNaSessao(casa, sessionId, unidades = [], { agora = Date.n
       occurrences: 1,
       projectId,
       ...(pendente ? { scopePending: true } : {}),
+      ...(global ? { scopeGlobal: true } : {}),
       validation: { status: 'confirmed', reasons: ['session-scope', unidade.reason ?? 'session-declaration', ...motivos] },
       evidence: [{ kind: 'session-declaration', recordedAt: quando }],
       createdAt: quando,
@@ -116,12 +118,12 @@ export function guardarNaSessao(casa, sessionId, unidades = [], { agora = Date.n
 
 /**
  * Os registros vigentes da sessão (escopo de tarefa = chave da sessão) que valem no projeto do turno
- * (projetoAtual, ID do registro ou null): os globais da sessão e os do próprio projeto; os de escopo
- * pendente ficam de fora.
+ * (projetoAtual, ID do registro ou null): os globais explícitos da sessão (scopeGlobal) e os do próprio
+ * projeto; sem projeto (projectId null) só em turno sem projeto; os de escopo pendente ficam de fora.
  */
 export function lerMemoriaDaSessao(casa, sessionId, { agora = Date.now(), projetoAtual = null } = {}) {
   const chave = chaveDaSessao(sessionId)
   if (!chave) return []
   return lerArquivo(join(pasta(casa), `${chave}.json`), chave, agora)
-    .filter((item) => !item.scopePending && ((item.projectId ?? null) === null || item.projectId === projetoAtual))
+    .filter((item) => !item.scopePending && (item.scopeGlobal === true || (item.projectId ?? null) === projetoAtual))
 }

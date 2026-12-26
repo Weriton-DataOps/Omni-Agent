@@ -249,19 +249,24 @@ async function registroDaEscrita(options) {
 /**
  * EN5.4 (04·M6, revisão r3) · Projeto da memória só da sessão. Preferência global da sessão (globalNaSessao)
  * vale em qualquer projeto dela: projectId null. Senão, o projeto citado na frase pelo registro ou, sem
- * citação, o projeto do turno (cwd resolvido pelo registro). Turno fora de projeto registrado: global da
- * sessão. Registro indisponível ou citação ambígua: escopo pendente, que não entra em turno nenhum.
+ * citação, o projeto do turno (cwd resolvido pelo registro). Registro indisponível, citação ambígua ou cwd
+ * não resolvido (ambíguo ou não cadastrado): escopo pendente, que não entra em turno nenhum. Sem cwd:
+ * sem projeto, só em turno sem projeto. Só o globalNaSessao explícito grava scopeGlobal e vale em todos.
  */
 function projetoDaMemoriaDaSessao(texto, registro, indisponivel, options) {
-  if (options.globalNaSessao === true) return { projectId: null, escopoPendente: false }
+  if (options.globalNaSessao === true) return { projectId: null, escopoPendente: false, escopoGlobal: true }
   if (indisponivel) return { projectId: null, escopoPendente: true }
   const citado = projetoCitado(registro, texto)
   if (citado?.estado === 'resolvido') return { projectId: citado.projetoId, escopoPendente: false }
   if (citado) return { projectId: null, escopoPendente: true }
-  const doTurno = typeof options.cwd === 'string' && options.cwd
-    ? resolverProjeto(registro, { caminho: options.cwd, maquina: options.maquina ?? null })
-    : null
-  return { projectId: doTurno?.estado === 'resolvido' ? doTurno.projetoId : null, escopoPendente: false }
+  // Turno sem cwd (canal sem pasta, como o WhatsApp): não há pergunta de projeto. A memória fica sem projeto
+  // e só entra em turno também sem projeto da mesma sessão; nunca vale em Alfa ou Beta.
+  if (!(typeof options.cwd === 'string' && options.cwd)) return { projectId: null, escopoPendente: false }
+  const doTurno = resolverProjeto(registro, { caminho: options.cwd, maquina: options.maquina ?? null })
+  // a585: cwd ambíguo ou pasta não cadastrada não são preferência global da sessão; só o
+  // globalNaSessao explícito vale em qualquer projeto. Projeto incerto fica pendente e não entra em turno nenhum.
+  if (doTurno?.estado === 'resolvido') return { projectId: doTurno.projetoId, escopoPendente: false }
+  return { projectId: null, escopoPendente: true }
 }
 
 export async function processarExperiencia(casa, texto, options = {}) {

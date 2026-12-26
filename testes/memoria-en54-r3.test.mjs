@@ -150,13 +150,67 @@ test('r3 (2) M6: a preferencia global da sessao vale em qualquer projeto daquela
   }
 })
 
-test('r3 (2) M6: dita fora de qualquer projeto registrado, a memoria da sessao e global da sessao', async () => {
+// r4 (a585): a r3 tratava pasta não cadastrada como global da sessão. Projeto incerto não é preferência
+// global explícita: fica pendente e não entra em Alfa nem em Beta; só o globalNaSessao vale em todos.
+const foraDeAlfaEBeta = async (casa, sessionId, registro) => {
+  assert.deepEqual(await daSessaoNoTurno(casa, sessionId, BETA, registro), [], 'não aparece em Beta como global')
+  assert.deepEqual(await daSessaoNoTurno(casa, sessionId, ALFA, registro), [], 'nem em Alfa')
+}
+
+test('r4 (2) M6/a585: dita em pasta nao cadastrada, a memoria da sessao fica pendente, nunca global', async () => {
   const casa = await mkdtemp(join(tmpdir(), 'omni-en54r3-'))
   const registro = registroAlfaBeta()
   const sessionId = 'sessao-en54r3-m6c'
   try {
-    await processarExperiencia(casa, DA_SESSAO, { sessionId, registroProjetos: registro, cwd: 'C:\\Outra\\Pasta', maquina: 'pc-um' })
-    assert.equal((await daSessaoNoTurno(casa, sessionId, BETA, registro)).length, 1)
+    const r = await processarExperiencia(casa, DA_SESSAO, { sessionId, registroProjetos: registro, cwd: 'C:\\Outra\\Pasta', maquina: 'pc-um' })
+    assert.equal(r.sessionMemories.length, 1)
+    assert.equal(r.sessionMemories[0].scopePending, true)
+    await foraDeAlfaEBeta(casa, sessionId, registro)
+  } finally {
+    await apagar(casa)
+  }
+})
+
+test('r4 (2) M6/a585: dita em pasta ambigua entre dois projetos, fica pendente e nao entra em Beta', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-en54r3-'))
+  let registro = registroAlfaBeta()
+  registro = incluirProjeto(registro, { nome: 'Projeto Gama', caminhos: [{ maquina: 'pc-um', caminho: 'C:\\Projetos\\Comum' }] }, { at: AT }).registro
+  registro = incluirProjeto(registro, { nome: 'Projeto Delta', caminhos: [{ maquina: 'pc-dois', caminho: 'C:\\Projetos\\Comum' }] }, { at: AT }).registro
+  const sessionId = 'sessao-en54r4-ambigua'
+  try {
+    const r = await processarExperiencia(casa, DA_SESSAO, { sessionId, registroProjetos: registro, cwd: 'C:\\Projetos\\Comum' })
+    assert.equal(r.sessionMemories[0].scopePending, true)
+    await foraDeAlfaEBeta(casa, sessionId, registro)
+  } finally {
+    await apagar(casa)
+  }
+})
+
+// Turno sem cwd (canal sem pasta) não tem pergunta de projeto: a memória fica sem projeto, entra no turno
+// sem projeto da mesma sessão e nunca vale em Alfa ou Beta.
+test('r4 (2) M6/a585: sem cwd no turno, a memoria da sessao fica sem projeto e nao entra em Alfa nem Beta', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-en54r3-'))
+  const registro = registroAlfaBeta()
+  const sessionId = 'sessao-en54r4-semcwd'
+  try {
+    const r = await processarExperiencia(casa, DA_SESSAO, { sessionId, registroProjetos: registro, maquina: 'pc-um' })
+    assert.equal(r.sessionMemories[0].scopePending, undefined)
+    assert.equal(r.sessionMemories[0].scopeGlobal, undefined)
+    assert.equal((await daSessaoNoTurno(casa, sessionId, undefined, registro)).length, 1, 'entra no turno sem projeto')
+    await foraDeAlfaEBeta(casa, sessionId, registro)
+  } finally {
+    await apagar(casa)
+  }
+})
+
+test('r4 (2) M6/a585: global explicito da sessao continua valido mesmo com a pasta incerta', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-en54r3-'))
+  const registro = registroAlfaBeta()
+  const sessionId = 'sessao-en54r4-global'
+  try {
+    await processarExperiencia(casa, DA_SESSAO, { sessionId, registroProjetos: registro, cwd: 'C:\\Outra\\Pasta', maquina: 'pc-um', globalNaSessao: true })
+    assert.equal((await daSessaoNoTurno(casa, sessionId, BETA, registro)).length, 1, 'global explícito vale em Beta')
+    assert.equal((await daSessaoNoTurno(casa, sessionId, ALFA, registro)).length, 1, 'e em Alfa')
   } finally {
     await apagar(casa)
   }

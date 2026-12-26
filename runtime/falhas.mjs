@@ -354,6 +354,11 @@ function validateStore(store, path, policy) {
   }
 }
 
+// EN5.4 r4: no Windows o lock recem-liberado ainda segurado por outro handle (antivirus, exclusao
+// pendente) devolve EPERM ou EACCES ao abrir com wx. E contencao, como EEXIST: espera a vez, nao
+// derruba a escrita. Mesmo conjunto do adaptador node-local-file-lock.
+const CONTENCAO_DA_TRAVA = new Set(['EEXIST', 'EPERM', 'EACCES'])
+
 async function acquireLock(casa) {
   const directory = join(casa, 'learning')
   await mkdir(directory, { recursive: true })
@@ -366,7 +371,7 @@ async function acquireLock(casa) {
         await unlink(lockPath).catch(() => undefined)
       }
     } catch (error) {
-      if (error?.code !== 'EEXIST') throw error
+      if (!CONTENCAO_DA_TRAVA.has(error?.code)) throw error
       const age = Date.now() - (await stat(lockPath).catch(() => ({ mtimeMs: Date.now() }))).mtimeMs
       if (age > 10_000) await unlink(lockPath).catch(() => undefined)
       await new Promise((resolveWait) => setTimeout(resolveWait, 50))
