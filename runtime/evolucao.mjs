@@ -32,6 +32,7 @@ import {
   decisaoDoDonoDaCandidata,
   idDaEntidade,
   registrarArtefatoDaEntidade,
+  recusaPorRecuperacaoPendente,
   registrarEfeitoVetadoDaEntidade,
   registrarEntidadeDaCandidata
 } from './registro-entidades.mjs'
@@ -355,6 +356,15 @@ export async function materializarMelhoriaOperacional(casa, id, repoRoot, { aoEf
     // Rechecagem sob a trava, imediatamente antes de gravar: o veto pode ter chegado durante a espera.
     const vetoTardio = await portaoDecisaoDoDono(casa, candidate)
     if (vetoTardio) return vetoTardio
+    // G5 (revisão do EN5.10c): a deduplicação cairia na entrada de um efeito vetado que ficou no arquivo
+    // (recuperação pendente); marcar esta candidata em cima dela promoveria a entrada vetada. Recusa antes de gravar.
+    if (existing && existing.id !== candidate.id) {
+      const recuperacao = await recusaPorRecuperacaoPendente(casa, { root, paths: [portablePath] })
+      const naEntrada = recuperacao?.recovery.pending.filter((item) => item.entryId === existing.id) ?? []
+      if (recuperacao && (!recuperacao.recovery.verified || naEntrada.length)) {
+        return { ...recuperacao, candidateId: id, recovery: { ...recuperacao.recovery, pending: naEntrada } }
+      }
+    }
     let materialized = existing
     // EN5.10c: o que este efeito escreveu, para desfazer só o próprio se o dono vetar com ele em voo.
     let efeito = null
@@ -410,7 +420,7 @@ export async function materializarMelhoriaOperacional(casa, id, repoRoot, { aoEf
         ), { code: 'RECOVERY_PENDING' }))
       }
       const nota = await registrarEfeitoVetadoDaEntidade(casa, candidate, {
-        kind: 'working-tree-file', path: portablePath, undo, ...(pendente ? { entryId: pendente.entryId } : {})
+        kind: 'working-tree-file', path: portablePath, undo, ...(pendente ? { entryId: pendente.entryId, root } : {})
       }).then(() => true, () => false)
       return { ...vetoNoEfeito, effect: 'vetoed-during-effect', undo, recorded: nota, ...(pendente ? { recovery: pendente } : {}) }
     }

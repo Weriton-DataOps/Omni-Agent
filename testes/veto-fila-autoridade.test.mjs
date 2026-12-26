@@ -25,7 +25,8 @@ import {
 import { RAMO_EVOLUCAO, executarGit } from '../runtime/ramo-isolado.mjs'
 import { lerFalhas } from '../runtime/falhas.mjs'
 import { lerDegradacoes } from '../runtime/casa/degradacoes.mjs'
-import { aprenderMelhoria } from '../runtime/aprendizado-resultados.mjs'
+import * as aprendizado from '../runtime/aprendizado-resultados.mjs'
+import { montarContexto } from '../runtime/contexto.mjs'
 import { lembrarExplicitamente, lerMemoria } from '../runtime/memoria.mjs'
 import * as observador from '../runtime/observador.mjs'
 import {
@@ -1253,7 +1254,7 @@ test('EN5.11: licao gravada sem lessonMemoryId na entidade sai de uso pela refer
   try {
     const candidate = await candidataPronta(casa, PROCEDIMENTO)
     // A lição foi gravada sem passar pela ativação (ou a anotação na entidade se perdeu): a entidade não sabe o id.
-    const recibo = await aprenderMelhoria(casa, candidate)
+    const recibo = await aprendizado.aprenderMelhoria(casa, candidate)
     assert.ok(recibo?.memoryId)
     await vetarSoNoRegistro(casa, candidate)
     assert.equal((await entidades.entidadeDaCandidata(casa, candidate)).lesson ?? null, null, 'a entidade não guarda a lição')
@@ -1307,5 +1308,204 @@ test('EN5.11: retirada que falha da licao ja ativa antes do veto nao fica engoli
     assert.equal(licaoAtiva(await lerMemoria(casa), PROCEDIMENTO.statement), null, 'a próxima ativação completa a retirada')
   } finally {
     await rm(casa, { recursive: true, force: true })
+  }
+})
+
+// ===== G5 gate de recuperacao (revisão do EN5.11): o turno não consome a lição da entidade vetada =====
+// Entre o veto e a próxima ativação, a memória atribuída (runtime-attributed-learning-v1) ainda existe. O
+// contexto do turno é lido IMEDIATAMENTE depois do veto, sem nova ativação, e a asserção é sobre o texto
+// composto, com um marcador único na lição.
+
+const LICAO_VETADA = Object.freeze({
+  category: 'owner-correction',
+  destination: 'procedure',
+  statement: 'Conferir o painel quasar vetado antes de anunciar a entrega do relatorio (fixture G5).'
+})
+const LICAO_LIVRE = Object.freeze({
+  category: 'owner-correction',
+  destination: 'procedure',
+  statement: 'Conferir o painel quasar livre antes de anunciar a entrega do relatorio (fixture G5).'
+})
+const MARCADOR_VETADA = /quasar vetado/
+const MARCADOR_LIVRE = /quasar livre/
+const INTENCAO_G5 = 'conferir o painel quasar antes de anunciar a entrega do relatorio'
+const PROJETO_G5 = 'projeto-ficticio-g5'
+const textoDaLicao = (statement) =>
+  `Lição operacional observada: ${statement} Aplicar conforme a tarefa e as preferências atuais do proprietário; não amplia autorização.`
+const contextoDoTurno = (casa) => montarContexto(casa, { intent: INTENCAO_G5, projectId: PROJETO_G5 })
+const textoDoTurno = async (casa) => {
+  const contexto = await contextoDoTurno(casa)
+  return `${contexto.projections.fast.text}\n${contexto.projections.deep.text}`
+}
+const ocorrencias = (texto, padrao) => texto.split(padrao).length - 1
+
+for (const [origem, vetar] of Object.entries({
+  registro: (casa, candidate) => vetarSoNoRegistro(casa, candidate),
+  'so o ledger': async (casa, candidate) => acrescentarVetoNoLedgerSync(casa, candidate, { comEntidade: false })
+})) {
+  test(`G5 gate de recuperacao: veto (${origem}) e o contexto lido logo depois, sem nova ativacao, nao serve a licao`, async () => {
+    const casa = await casaTemp(`g5-contexto-${origem.replace(/\s+/g, '-')}`)
+    try {
+      const candidate = await candidataPronta(casa, LICAO_VETADA)
+      assert.equal((await ativarAprendizadosOperacionais(casa, { at: AT_LICAO })).memoryIds.length, 1)
+      assert.match(await textoDoTurno(casa), MARCADOR_VETADA, 'antes do veto a lição chega ao texto do turno (a fixture alcança o texto)')
+      await vetar(casa, candidate)
+      const texto = await textoDoTurno(casa)
+      assert.doesNotMatch(texto, MARCADOR_VETADA, `a lição da entidade vetada (${origem}) não aparece no texto do turno`)
+      assert.ok(licaoAtiva(await lerMemoria(casa), LICAO_VETADA.statement),
+        'sem nova ativação a lição ainda está na memória: a janela existe e quem segura é o gate do contexto')
+    } finally {
+      await rm(casa, { recursive: true, force: true })
+    }
+  })
+}
+
+test('G5 gate de recuperacao: candidata vetada ja despejada do ciclo tambem nao serve a licao (pelo ID no motivo)', async () => {
+  const casa = await casaTemp('g5-contexto-despejada')
+  try {
+    const candidate = await candidataPronta(casa, LICAO_VETADA)
+    assert.equal((await ativarAprendizadosOperacionais(casa, { at: AT_LICAO })).memoryIds.length, 1)
+    await vetarSoNoRegistro(casa, candidate)
+    // A retenção despeja a candidata do ciclo: a referência da lição não acha mais a candidata.
+    await despejarCandidata(casa, candidate.id)
+    assert.equal((await lerCicloOperacional(casa)).improvementCandidates.some((item) => item.id === candidate.id), false)
+    assert.doesNotMatch(await textoDoTurno(casa), MARCADOR_VETADA, 'a lição da candidata vetada e despejada não aparece no turno')
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('G5 gate de recuperacao: licao gravada por duas candidatas de mesmo texto sai do turno quando a ligada so pela referencia e vetada', async () => {
+  const casa = await casaTemp('g5-contexto-referencia')
+  try {
+    const primeira = await candidataPronta(casa, LICAO_VETADA)
+    // Outra entidade (outra categoria) com o mesmo enunciado: a lição cai na mesma memória, e só a referência
+    // dela (na evidência) a liga à memória; o motivo candidate:<id> é o da primeira.
+    const segunda = await candidataPronta(casa, { ...LICAO_VETADA, category: 'compatibility-refusal' })
+    const ativacao = await ativarAprendizadosOperacionais(casa, { at: AT_LICAO })
+    assert.equal(new Set(ativacao.memoryIds).size, 1, 'as duas lições caem na mesma memória')
+    const memoria = licaoAtiva(await lerMemoria(casa), LICAO_VETADA.statement)
+    assert.ok(memoria.validation.reasons.includes(`candidate:${primeira.id}`))
+    assert.equal(memoria.validation.reasons.includes(`candidate:${segunda.id}`), false, 'a segunda só está na evidência, pela referência')
+    assert.match(await textoDoTurno(casa), MARCADOR_VETADA)
+    await vetarSoNoRegistro(casa, segunda)
+    assert.doesNotMatch(await textoDoTurno(casa), MARCADOR_VETADA, 'a lição ligada à candidata vetada pela referência não aparece no turno')
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('G5 gate de recuperacao: a licao vetada nao derruba a de outra candidata livre de texto parecido nem a memoria do dono com o mesmo texto', async () => {
+  const casa = await casaTemp('g5-contexto-variante')
+  try {
+    const vetada = await candidataPronta(casa, LICAO_VETADA)
+    const livre = await candidataPronta(casa, LICAO_LIVRE)
+    const ativacao = await ativarAprendizadosOperacionais(casa, { at: AT_LICAO })
+    assert.equal(ativacao.memoryIds.length, 2, 'as duas lições ficam ativas')
+    const memoria = await lerMemoria(casa)
+    const daVetada = licaoAtiva(memoria, LICAO_VETADA.statement)
+    // A memória do dono com o mesmo texto da lição vetada (escopo do projeto: fica separada da atribuída).
+    const doDono = await lembrarExplicitamente(casa, textoDaLicao(LICAO_VETADA.statement), 'procedural', { type: 'project', id: PROJETO_G5 })
+    assert.notEqual(doDono.memory.id, daVetada.id)
+    let contexto = await contextoDoTurno(casa)
+    assert.equal(ocorrencias(contexto.projections.deep.text, MARCADOR_VETADA), 2, 'antes do veto: a lição atribuída e a memória do dono')
+    // Veto do pacote pela entidade (recibo com entityId), só no ledger.
+    acrescentarVetoNoLedgerSync(casa, vetada, { comEntidade: true })
+    contexto = await contextoDoTurno(casa)
+    const deep = contexto.projections.deep
+    assert.equal(ocorrencias(deep.text, MARCADOR_VETADA), 1, 'só a memória do dono com o mesmo texto fica no turno')
+    assert.ok(deep.selected.includes(doDono.memory.id), 'a memória do dono entra normalmente')
+    assert.equal(deep.selected.includes(daVetada.id), false, 'a lição atribuída da candidata vetada não entra')
+    assert.match(deep.text, MARCADOR_LIVRE, 'a lição da candidata livre de texto parecido continua no turno')
+    assert.ok(deep.selected.includes(licaoAtiva(memoria, livre.statement).id))
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('G5 gate de recuperacao: sem conseguir ler a decisao, so as memorias atribuidas ficam fora do turno', async () => {
+  const casa = await casaTemp('g5-contexto-falha')
+  try {
+    await candidataPronta(casa, LICAO_LIVRE)
+    assert.equal((await ativarAprendizadosOperacionais(casa, { at: AT_LICAO })).memoryIds.length, 1)
+    await lembrarExplicitamente(casa, 'Memoria do dono sobre o painel quasar dono antes de anunciar a entrega do relatorio (fixture G5).', 'procedural')
+    assert.match(await textoDoTurno(casa), MARCADOR_LIVRE, 'com a decisão legível a lição livre chega ao turno')
+    // O registro de entidades fica ilegível (JSON quebrado): a decisão do dono não pode ser lida.
+    await writeFile(entidades.caminhoDoRegistroEntidades(casa), '{ registro quebrado (fixture G5)', 'utf8')
+    const texto = await textoDoTurno(casa)
+    assert.doesNotMatch(texto, MARCADOR_LIVRE, 'sem ler a decisão a memória atribuída não entra (falha fechada)')
+    assert.match(texto, /quasar dono/, 'a memória do dono entra normalmente')
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('G5 gate de recuperacao: turno sem memoria atribuida nao le ciclo, registro nem ledger; com atribuidas, uma leitura de cada', async () => {
+  const filtrar = aprendizado.filtrarLicoesVetadasDoTurno
+  assert.equal(typeof filtrar, 'function', 'o gate de recuperação do contexto existe')
+  const casa = await casaTemp('g5-contexto-custo')
+  try {
+    const leituras = { candidatas: 0, decisoes: 0, consultas: 0 }
+    const leitores = {
+      lerCandidatas: async () => { leituras.candidatas += 1; return [] },
+      lerDecisoes: async () => { leituras.decisoes += 1; return async () => { leituras.consultas += 1; return null } }
+    }
+    const doDono = (id) => ({ id, source: 'explicit-plugin-command', text: `memoria do dono ${id}`, evidence: [], validation: { reasons: [] } })
+    const semAtribuida = { confirmed: [doDono('mem-a'), doDono('mem-b')], candidates: [] }
+    const resultado = await filtrar(casa, semAtribuida, leitores)
+    assert.deepEqual(leituras, { candidatas: 0, decisoes: 0, consultas: 0 }, 'sem memória atribuída: nenhuma leitura extra no turno')
+    assert.equal(resultado.memory, semAtribuida, 'a memória do turno passa intacta, sem cópia')
+    const atribuida = (id, candidateId) => ({
+      id, source: 'runtime-attributed-learning-v1', text: `licao ${id}`,
+      evidence: [{ kind: 'attributed-learning', reference: 'a'.repeat(64) }],
+      validation: { reasons: ['automatic-useful-learning', `candidate:${candidateId}`] }
+    })
+    const comAtribuidas = { confirmed: [doDono('mem-a'), atribuida('mem-x', 'improvement-x'), atribuida('mem-y', 'improvement-y')], candidates: [] }
+    const filtrada = await filtrar(casa, comAtribuidas, leitores)
+    assert.deepEqual({ candidatas: leituras.candidatas, decisoes: leituras.decisoes }, { candidatas: 1, decisoes: 1 },
+      'com memórias atribuídas: uma leitura do ciclo e uma do registro (e ledger) por turno, não por memória')
+    assert.deepEqual(filtrada.memory.confirmed.map((item) => item.id), ['mem-a', 'mem-x', 'mem-y'], 'sem decisão do dono, nada sai')
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+// ===== G5 (revisão do EN5.10c): a recuperação pendente segura a promoção da entrada vetada =====
+
+test('G5 recuperacao pendente: outra candidata de mesmo texto nao promove a entrada vetada por deduplicacao ate a resolucao', async () => {
+  const base = await casaTemp('g5-recuperacao-dedup')
+  const casa = join(base, 'home')
+  try {
+    const repo = await repoCanonico(base)
+    await configurarRepositorioCanonico(casa, repo)
+    const vetada = await candidataPronta(casa)
+    const resultado = await materializarMelhoriaConfigurada(casa, vetada.id, {
+      aoEfetuar: async () => {
+        const documento = JSON.parse(await readFile(caminhoDaRegra(repo), 'utf8'))
+        documento.rules.push({ id: 'regra-do-dono-g5', destination: 'operational-rule', text: 'Regra que o dono escreveu a mao (fixture G5).', status: 'active' })
+        await writeFile(caminhoDaRegra(repo), `${JSON.stringify(documento, null, 2)}\n`, 'utf8')
+        acrescentarVetoNoLedgerSync(casa, vetada, { comEntidade: true })
+      }
+    })
+    await recuperacaoPendenteVisivel(casa, vetada, resultado)
+    // Outra entidade (outra categoria), com o mesmo texto: a materialização cairia na entrada vetada do Omni.
+    const outra = await candidataPronta(casa, { ...REGRA_PRONTA, category: 'compatibility-refusal' })
+    assert.notEqual(entidades.idDaEntidade(entidades.chaveDaCandidata(outra)), entidades.idDaEntidade(entidades.chaveDaCandidata(vetada)))
+    const arquivoAntes = await readFile(caminhoDaRegra(repo), 'utf8')
+    const recusa = await materializarMelhoriaConfigurada(casa, outra.id)
+    assert.equal(recusa.result, 'owner-veto-recovery-pending', 'a deduplicação na entrada vetada pendente é recusada com motivo estável')
+    assert.equal(recusa.recovery?.pending?.[0]?.entryId, vetada.id, 'a recusa nomeia a entrada pendente')
+    assert.equal(await readFile(caminhoDaRegra(repo), 'utf8'), arquivoAntes, 'nada é gravado no arquivo')
+    assert.equal((await lerCicloOperacional(casa)).improvementCandidates.find((item) => item.id === outra.id).status, 'ready',
+      'a outra candidata não é marcada materialized-pending-release em cima da entrada vetada')
+    // O dono tira a entrada do Omni do arquivo: a recuperação está resolvida e a outra segue com entrada própria.
+    const documento = JSON.parse(await readFile(caminhoDaRegra(repo), 'utf8'))
+    documento.rules = documento.rules.filter((item) => item.id !== vetada.id)
+    await writeFile(caminhoDaRegra(repo), `${JSON.stringify(documento, null, 2)}\n`, 'utf8')
+    const segue = await materializarMelhoriaConfigurada(casa, outra.id)
+    assert.equal(segue.result, 'materialized-pending-release', 'resolvida a recuperação, a outra candidata materializa')
+    assert.equal(segue.artifactRef.entryId, outra.id, 'com entrada própria, não a vetada')
+  } finally {
+    await rm(base, { recursive: true, force: true })
   }
 })

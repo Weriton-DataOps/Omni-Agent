@@ -11,7 +11,7 @@
 // nem fila o arquivo continua v1 (a raiz antiga lê); com elas vira v2, com a cópia datada do v1 ao lado.
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
-import { dirname, isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 import { fingerprintSemanticoMelhoria, lerCicloOperacionalSemGravar } from './ciclo-operacional.mjs'
 import { pareceConterSegredo } from './memoria.mjs'
@@ -372,13 +372,18 @@ const TIPOS_EFEITO_VETADO = new Set(['working-tree-file', 'isolated-branch'])
 // recovery-pending (revisão do EN5.10c): outro mexeu no arquivo depois do efeito vetado e o Omni não regravou
 // nada; a recuperação fica pendente, com a entrada (entryId) a recuperar. kept-foreign-change é só leitura do
 // que a primeira versão deste ramo pode ter gravado: o código novo não grava mais esse desfecho.
-const DESFECHOS_EFEITO_VETADO = new Set(['undone', 'no-own-effect', 'recovery-pending', 'kept-foreign-change', 'kept-foreign-move'])
+// recovery-resolved (G5): a entrada do Omni já não está no arquivo (o dono a tirou, ou o arquivo sumiu); fica a
+// data da resolução, e a entrada, para a trilha.
+const DESFECHOS_EFEITO_VETADO = new Set(['undone', 'no-own-effect', 'recovery-pending', 'recovery-resolved', 'kept-foreign-change', 'kept-foreign-move'])
+const DESFECHOS_COM_ENTRADA = new Set(['recovery-pending', 'recovery-resolved'])
 
 function efeitoVetadoValido(valor) {
   return valor === null || Boolean(
     valor && valor.state === 'vetoed-during-effect' && TIPOS_EFEITO_VETADO.has(valor.kind) &&
     textoCurtoValido(valor.path, 400) && DESFECHOS_EFEITO_VETADO.has(valor.undo) && dataValida(valor.recordedAt) &&
-    (valor.undo === 'recovery-pending' ? textoCurtoValido(valor.entryId, 200) : valor.entryId === undefined)
+    (DESFECHOS_COM_ENTRADA.has(valor.undo) ? textoCurtoValido(valor.entryId, 200) : valor.entryId === undefined) &&
+    (valor.undo === 'recovery-resolved' ? dataValida(valor.resolvedAt) : valor.resolvedAt === undefined) &&
+    (valor.root === undefined || (DESFECHOS_COM_ENTRADA.has(valor.undo) && textoCurtoValido(valor.root, 1000) && isAbsolute(valor.root)))
   )
 }
 
@@ -633,9 +638,14 @@ export async function registrarArtefatoDaEntidade(casa, candidate, artefato, { a
  * mantida porque outro a moveu; ou recuperação pendente, com a entrada, porque outro mexeu no arquivo e nada
  * foi regravado). Campo aditivo: a raiz antiga o preserva ao regravar.
  */
-export async function registrarEfeitoVetadoDaEntidade(casa, candidate, { kind, path, undo, entryId, at } = {}) {
+export async function registrarEfeitoVetadoDaEntidade(casa, candidate, { kind, path, undo, entryId, root, at } = {}) {
   const instante = agora(at)
-  const nota = { state: 'vetoed-during-effect', kind, path, undo, ...(entryId !== undefined ? { entryId } : {}), recordedAt: instante }
+  const nota = {
+    state: 'vetoed-during-effect', kind, path, undo,
+    ...(entryId !== undefined ? { entryId } : {}),
+    ...(root !== undefined ? { root } : {}),
+    recordedAt: instante
+  }
   if (!efeitoVetadoValido(nota)) throw new Error('Efeito vetado sem tipo, caminho ou desfecho verificáveis.')
   return alterar(casa, (registro) => {
     const entidade = entidadeDoRegistro(registro, candidate, instante)
@@ -643,6 +653,88 @@ export async function registrarEfeitoVetadoDaEntidade(casa, candidate, { kind, p
     entidade.updatedAt = instante
     return structuredClone(entidade)
   })
+}
+
+export const MOTIVO_RECUPERACAO_PENDENTE = 'owner-veto-recovery-pending'
+export const MOTIVO_RECUPERACAO_NAO_VERIFICADA = 'owner-veto-recovery-unverified'
+const AUSENCIA_DO_ARQUIVO = new Set(['ENOENT', 'ENOTDIR'])
+
+// A entrada do Omni (entryId) continua no arquivo e ainda é da entidade vetada: pelo id de uma candidata dela
+// (a entrada que o Omni criou) ou pela fusão que o Omni gravou (mergedCandidateIds). Só a ausência provada
+// (arquivo inexistente, ou JSON legível sem a entrada) conta como fora; o resto é presença (falha fechada).
+// A raiz onde a entrada foi escrita fica na nota: conferida a partir de outro repositório, a ausência lá não
+// prova nada e a pendência continua (falha fechada). Nota antiga, sem raiz, segue a regra de antes.
+function mesmaRaiz(a, b) {
+  const normal = (valor) => resolve(valor).replace(/[\\/]+$/, '')
+  return process.platform === 'win32' ? normal(a).toLowerCase() === normal(b).toLowerCase() : normal(a) === normal(b)
+}
+
+async function entradaDoOmniNoArquivo(root, { path, entryId, root: raizDoEfeito }, entidade) {
+  const partes = String(path).split('/')
+  if (!isAbsolute(root ?? '') || isAbsolute(path) || partes.some((parte) => !parte || parte === '..')) return true
+  if (raizDoEfeito !== undefined && !mesmaRaiz(root, raizDoEfeito)) return true
+  let documento
+  try {
+    documento = JSON.parse(await readFile(join(root, ...partes), 'utf8'))
+  } catch (erro) {
+    return !AUSENCIA_DO_ARQUIVO.has(erro?.code)
+  }
+  const candidatas = new Set(entidade.aliases.filter((item) => item.kind === 'candidate').map((item) => item.id))
+  const colecoes = documento && typeof documento === 'object' ? Object.values(documento).filter(Array.isArray) : []
+  return colecoes.some((lista) => lista.some((item) => item?.id === entryId && (
+    candidatas.has(item.id) || (Array.isArray(item.evidence?.mergedCandidateIds) && item.evidence.mergedCandidateIds.some((id) => candidatas.has(id)))
+  )))
+}
+
+/**
+ * G5 (revisão do EN5.10c): a recuperação pendente (effectVeto.undo === 'recovery-pending') segura promoção e
+ * ativação do que está no repositório canônico até ser resolvida. Lê o registro uma vez; sem pendência, é só
+ * isso. Com pendência, relê o arquivo de cada uma em `root`: se a entrada do Omni não está mais lá (o dono a
+ * tirou, ou o arquivo sumiu), a recuperação está resolvida e fica anotada como recovery-resolved, com a data,
+ * sob a trava do registro e só se ainda for a mesma pendência. Arquivo ilegível ou JSON quebrado não prova
+ * ausência: segue pendente. `paths` restringe aos caminhos dados. Registro ilegível lança: quem chama recusa.
+ */
+export async function conferirRecuperacoesPendentes(casa, { root, paths = null, at } = {}) {
+  const registro = await lerRegistroEntidades(casa)
+  const pendentes = registro.entities.filter((item) => item.effectVeto?.undo === 'recovery-pending' &&
+    (paths === null || paths.includes(item.effectVeto.path)))
+  if (!pendentes.length) return { result: 'clear', pending: [], resolved: [] }
+  const pending = []
+  const resolvidas = []
+  for (const entidade of pendentes) {
+    const alvo = { entityId: entidade.id, path: entidade.effectVeto.path, entryId: entidade.effectVeto.entryId }
+    const raizDoEfeito = entidade.effectVeto.root
+    if (await entradaDoOmniNoArquivo(root, { ...alvo, root: raizDoEfeito }, entidade)) pending.push(alvo)
+    else resolvidas.push(alvo)
+  }
+  if (resolvidas.length) {
+    const instante = agora(at)
+    await alterar(casa, (atual) => {
+      for (const alvo of resolvidas) {
+        const entidade = atual.entities.find((item) => item.id === alvo.entityId)
+        const efeito = entidade?.effectVeto
+        if (efeito?.undo !== 'recovery-pending' || efeito.path !== alvo.path || efeito.entryId !== alvo.entryId) continue
+        entidade.effectVeto = { ...efeito, undo: 'recovery-resolved', resolvedAt: instante }
+        entidade.updatedAt = instante
+      }
+    })
+  }
+  return { result: pending.length ? 'recovery-pending' : 'clear', pending, resolved: resolvidas }
+}
+
+/**
+ * A recusa que cada caminho de promoção devolve enquanto houver recuperação pendente (null quando nada segura).
+ * Sem conseguir ler o registro, recusa também (falha fechada), com o motivo de não verificada.
+ */
+export async function recusaPorRecuperacaoPendente(casa, { root, paths = null, at } = {}) {
+  let conferencia
+  try {
+    conferencia = await conferirRecuperacoesPendentes(casa, { root, paths, at })
+  } catch {
+    return { result: MOTIVO_RECUPERACAO_PENDENTE, reason: MOTIVO_RECUPERACAO_NAO_VERIFICADA, recovery: { verified: false, pending: [] } }
+  }
+  if (conferencia.result === 'clear') return null
+  return { result: MOTIVO_RECUPERACAO_PENDENTE, reason: MOTIVO_RECUPERACAO_PENDENTE, recovery: { verified: true, pending: conferencia.pending } }
 }
 
 /** V1: artefato ausente rebaixa o estado da entidade, com anotação; o registro antigo fica como está. */
@@ -773,14 +865,19 @@ function vetoDoLedger(ledger, entityId, entidade, candidate) {
  * Fotografia da decisão do dono para várias candidatas (só leitura): o registro é lido uma vez e o ledger só
  * se alguma candidata não estiver decidida no registro. Devolve (candidate) => decisão | null. É fotografia:
  * serve para filtrar; quem vai gravar relê a decisão fresca (decisaoDoDonoDaCandidata) no ponto do efeito.
+ * porApelido (G5 gate de recuperação do contexto): a candidata que já saiu do ciclo chega só com o ID; sem a
+ * entidade pela chave, ela é achada pelo apelido de candidata. Só filtra (mais estrito), nunca libera.
  */
-export async function leitorDecisoesDoDono(casa) {
+export async function leitorDecisoesDoDono(casa, { porApelido = false } = {}) {
   const registro = await lerRegistroEntidades(casa)
   let ledger
   let ledgerLido = false
   return async (candidate) => {
-    const entityId = idDaEntidade(chaveDaCandidata(candidate))
-    const entidade = registro.entities.find((item) => item.id === entityId)
+    const chave = idDaEntidade(chaveDaCandidata(candidate))
+    const entidade = registro.entities.find((item) => item.id === chave) ?? (porApelido
+      ? registro.entities.find((item) => item.aliases.some((apelido) => apelido.kind === 'candidate' && apelido.id === candidate?.id))
+      : undefined)
+    const entityId = entidade?.id ?? chave
     const doRegistro = decisaoDoRegistro(entidade, entityId)
     if (doRegistro) return doRegistro
     if (!ledgerLido) {

@@ -20,7 +20,13 @@ import {
 } from './evolucao.mjs'
 import { RESULTADO_RECUSADO } from './conferencia-raiz.mjs'
 import { lerChaveIsolamento } from './ramo-isolado.mjs'
-import { decisaoDoDonoDaCandidata, leitorDecisoesDoDono, marcarArtefatoAusente, registrarLicoesDasEntidades } from './registro-entidades.mjs'
+import {
+  MOTIVO_RECUPERACAO_PENDENTE,
+  decisaoDoDonoDaCandidata,
+  leitorDecisoesDoDono,
+  marcarArtefatoAusente,
+  registrarLicoesDasEntidades
+} from './registro-entidades.mjs'
 import { verificarIntegridadeRelease } from './integridade-release.mjs'
 import { criarSolicitacaoDelegacao } from './porta-delegacao.mjs'
 import { cancelamentosSemLeituraDeVolta } from './leitura-delegacoes.mjs'
@@ -1413,6 +1419,11 @@ export async function processarReleasePendenteMelhoria(casa, {
     // EN4.1: a raiz instalada mudou no meio e a trava da release recusou. Não é falha da release: sem
     // tentativa gasta nem espera, a próxima varredura na raiz certa retoma.
     return { result: release.result, releaseResult: release.result, job }
+  }
+  if (release.result === MOTIVO_RECUPERACAO_PENDENTE) {
+    // G5 (revisão do EN5.10c): a entrada de um efeito vetado segue no repositório canônico. Não é falha da
+    // release: sem tentativa gasta nem espera (o teto não leva o job a terminal); resolvida, a varredura retoma.
+    return { result: release.result, releaseResult: release.result, reason: release.reason ?? null, recovery: release.recovery ?? null, job }
   }
   await sincronizarAutomacaoMelhorias(casa, { at: timestamp })
   const currentCycle = await lerCicloOperacional(casa)
