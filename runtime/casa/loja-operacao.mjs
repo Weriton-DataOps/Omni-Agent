@@ -8,7 +8,7 @@
 
 import { createHash } from 'node:crypto'
 
-import { regrideTerminal } from '../missao-projeto.mjs'
+import { dormente, marcoDeMovimento, regrideTerminal } from '../missao-projeto.mjs'
 import { agoraIso, maquinaAtual, transacao, uuidv7 } from './banco.mjs'
 
 const ESTADOS_MISSAO = new Set(['open', 'in-progress', 'blocked', 'completed', 'cancelled'])
@@ -61,7 +61,7 @@ export function normalizarMissao(m) {
 
 function preparadasDeMissao(db) {
   return {
-    atual: db.prepare('SELECT atualizado_em, versao, estado FROM missoes WHERE id = ?'),
+    atual: db.prepare('SELECT atualizado_em, versao, estado, corpo FROM missoes WHERE id = ?'),
     inserir: db.prepare(`INSERT INTO missoes (id, objetivo, estado, prioridade, corpo, fechada_em, origem_maquina, criado_em, atualizado_em, versao)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     atualizar: db.prepare(`UPDATE missoes SET objetivo = ?, estado = ?, prioridade = ?, corpo = ?, fechada_em = ?, atualizado_em = ?,
@@ -74,10 +74,29 @@ function preparadasDeMissao(db) {
 // importação, que preserva a versão do PG; comEvento=false também (o dump traz os eventos).
 // EN5.5 (estado terminal não regride): missão concluída ou cancelada no banco não volta a ativa nem troca
 // de terminal por uma gravação mais nova; conta como duplicada e não deixa evento.
+// EN5.5 (C): a geração não regride. A sessão que perdeu o lease (outra sessão adotou a missão pelo ID,
+// com geração + 1) segue com a geração antiga no ciclo local; a gravação dela é recusada como duplicada,
+// sem evento, mesmo mais nova. Corpo sem geração (legado, importação) não entra na regra.
+function geracaoDoCorpo(corpo) {
+  try {
+    const geracao = JSON.parse(corpo)?.generation
+    return Number.isSafeInteger(geracao) && geracao >= 1 ? geracao : null
+  } catch {
+    return null
+  }
+}
+
+function regrideGeracao(atual, n) {
+  const gravada = geracaoDoCorpo(atual.corpo)
+  const nova = geracaoDoCorpo(n.corpo)
+  return gravada !== null && nova !== null && nova < gravada
+}
+
 function gravarUmaMissao(p, n, maquina, { versaoInicial = 1, comEvento = true } = {}) {
   const atual = p.atual.get(n.id)
   if (atual && atual.atualizado_em >= n.atualizadoEm) return 'duplicada'
   if (atual && regrideTerminal(atual.estado, n.estado)) return 'duplicada'
+  if (atual && regrideGeracao(atual, n)) return 'duplicada'
   if (atual) p.atualizar.run(n.objetivo, n.estado, n.prioridade, n.corpo, n.fechadaEm, n.atualizadoEm, n.id)
   else p.inserir.run(n.id, n.objetivo, n.estado, n.prioridade, n.corpo, n.fechadaEm, maquina, n.criadoEm, n.atualizadoEm, versaoInicial)
   if (comEvento) p.evento.run(`mission-event-${md5(n.id + n.atualizadoEm)}`, n.id, tipoDoEvento(n.estado), n.corpo, n.atualizadoEm, maquina)
@@ -97,36 +116,90 @@ export function gravarMissoes(db, missoes, { maquina = maquinaAtual() } = {}) {
   return contagem
 }
 
-// Mesmo formato e ordem do list-active do broker.
-export function listarMissoesAtivas(db, limite = 20) {
-  return db.prepare(`SELECT id, objetivo, estado, prioridade, corpo, criado_em, atualizado_em FROM missoes
-    WHERE apagado_em IS NULL AND estado IN ('open', 'in-progress', 'blocked')
-    ORDER BY prioridade DESC, atualizado_em DESC LIMIT ?`).all(limite)
-    .map((l) => ({ id: l.id, objective: l.objetivo, state: l.estado, priority: l.prioridade, payload: JSON.parse(l.corpo), createdAt: l.criado_em, updatedAt: l.atualizado_em, closedAt: null }))
+function corpoDe(texto) {
+  try {
+    const corpo = JSON.parse(texto)
+    return objeto(corpo) ? corpo : {}
+  } catch {
+    return {}
+  }
 }
 
-// Missão que o arquivo local já podou (retenção por ordem de chegada) e ficou ativa no banco vira
-// fantasma no contexto. Só é encerrada a comprovadamente podada: ativa, fora do ciclo e criada antes
-// da sessão mais antiga que sobrou. Ciclo vazio (máquina nova) não prova poda de nada.
-export function encerrarMissoesPodadas(db, { idsVivos, maisAntiga, agora = agoraIso(), maquina = maquinaAtual() }) {
-  const limite = iso(maisAntiga)
-  if (!limite || !Array.isArray(idsVivos) || idsVivos.length === 0) return { encerradas: 0 }
-  const quando = iso(agora)
-  const vivos = new Set(idsVivos)
-  let encerradas = 0
-  transacao(db, () => {
-    const candidatas = db.prepare(`SELECT id, corpo FROM missoes WHERE apagado_em IS NULL
-      AND estado IN (${ESTADOS_ATIVOS.map(() => '?').join(', ')}) AND criado_em < ?`).all(...ESTADOS_ATIVOS, limite)
-    const encerrar = db.prepare(`UPDATE missoes SET estado = 'cancelled', fechada_em = ?, atualizado_em = ?, versao = versao + 1 WHERE id = ?`)
-    const evento = db.prepare(`INSERT OR IGNORE INTO missao_eventos (id, missao_id, tipo, corpo, em, origem_maquina) VALUES (?, ?, 'reconciled', ?, ?, ?)`)
-    for (const c of candidatas) {
-      if (vivos.has(c.id)) continue
-      encerrar.run(quando, quando, c.id)
-      evento.run(`mission-event-${md5(c.id + quando)}`, c.id, c.corpo, quando, maquina)
-      encerradas += 1
-    }
-  })
-  return { encerradas }
+// Mesmo formato do list-active do broker.
+const daLinhaDeMissao = (l) => ({ id: l.id, objective: l.objetivo, state: l.estado, priority: l.prioridade, payload: corpoDe(l.corpo), createdAt: l.criado_em, updatedAt: l.atualizado_em, closedAt: null })
+
+const SQL_ATIVAS = `apagado_em IS NULL AND estado IN (${ESTADOS_ATIVOS.map((estado) => `'${estado}'`).join(', ')})`
+// O corpo é JSON gravado por JSON.stringify; uma linha ilegível não derruba a consulta (CASE + json_valid).
+const campoDoCorpo = (campo) => `CASE WHEN json_valid(corpo) THEN json_extract(corpo, '$.${campo}') END`
+
+// EN5.5 (revisão da Trama, A): teto do que a consulta do turno devolve. A seleção vem ANTES do teto.
+export const TETO_MISSOES_DO_TURNO = 20
+
+const textos = (lista) => (Array.isArray(lista) ? [...new Set(lista.filter((item) => typeof item === 'string' && item))] : [])
+
+/**
+ * EN5.5 (revisão da Trama, A): missões ativas do turno, escolhidas no banco ANTES do teto. Antes, o turno
+ * pegava as 20 ativas GLOBAIS (prioridade, depois data) e só depois escopava: com mais de 20 missões de
+ * outros projetos, a missão própria mais antiga sumia. Entram: os IDs pedidos (a missão em foco, viva ou
+ * estacionada), a missão da própria sessão no projeto do turno (payload.sessionId e payload.projectId, para
+ * a sessão cujo estacionamento local já não tem o ID) e as dos projetos pedidos explicitamente. O ID pedido
+ * vem primeiro; o resto, por prioridade e data. O projeto mora no corpo (JSON): json_extract sem índice de
+ * expressão, que pediria migração do esquema; o filtro corre sobre as ativas do índice missoes_ativas.
+ */
+export function listarMissoesDoTurno(db, { ids = [], sessionId = null, projectId = null, projetos = [], limite = TETO_MISSOES_DO_TURNO } = {}) {
+  const pedidos = JSON.stringify(textos(ids))
+  const solicitados = JSON.stringify(textos(projetos))
+  const sessao = typeof sessionId === 'string' && sessionId && typeof projectId === 'string' && projectId ? [sessionId, projectId] : [null, null]
+  return db.prepare(`SELECT id, objetivo, estado, prioridade, corpo, criado_em, atualizado_em FROM missoes
+    WHERE ${SQL_ATIVAS} AND (
+      id IN (SELECT value FROM json_each(?))
+      OR (? IS NOT NULL AND ${campoDoCorpo('sessionId')} = ? AND ${campoDoCorpo('projectId')} = ?)
+      OR ${campoDoCorpo('projectId')} IN (SELECT value FROM json_each(?)))
+    ORDER BY (id IN (SELECT value FROM json_each(?))) DESC, prioridade DESC, atualizado_em DESC LIMIT ?`)
+    .all(pedidos, sessao[0], sessao[0], sessao[1], solicitados, pedidos, limite)
+    .map(daLinhaDeMissao)
+}
+
+/**
+ * EN5.5 (B, C): a missão ativa pelo ID ou, sem ID, a mais recente da sessão no projeto. Lida pelo ciclo
+ * só quando a sessão volta a um projeto que não está inteiro no estacionamento ou cita uma missão.
+ */
+export function lerMissaoAtiva(db, { missionId = null, sessionId = null, projectId = null } = {}) {
+  if (typeof missionId === 'string' && missionId) {
+    const linha = db.prepare(`SELECT id, objetivo, estado, prioridade, corpo, criado_em, atualizado_em FROM missoes WHERE id = ? AND ${SQL_ATIVAS}`).get(missionId)
+    return linha ? daLinhaDeMissao(linha) : null
+  }
+  if (typeof sessionId !== 'string' || !sessionId || typeof projectId !== 'string' || !projectId) return null
+  const linha = db.prepare(`SELECT id, objetivo, estado, prioridade, corpo, criado_em, atualizado_em FROM missoes
+    WHERE ${SQL_ATIVAS} AND ${campoDoCorpo('sessionId')} = ? AND ${campoDoCorpo('projectId')} = ?
+    ORDER BY atualizado_em DESC LIMIT 1`).get(sessionId, projectId)
+  return linha ? daLinhaDeMissao(linha) : null
+}
+
+// EN5.5 (K9): motivos estáveis da lista de candidatas a encerramento.
+export const MOTIVO_FORA_DO_CICLO = 'fora-do-ciclo-local'
+export const MOTIVO_PARADA = 'parada-ha-mais-de-30-dias'
+
+/**
+ * EN5.5 (K9): só LISTA, nunca escreve. Antes, a sincronização cancelava (evento reconciled) a missão ativa
+ * fora do ciclo local e criada antes da sessão viva mais antiga: 1.198 cancelamentos por poda. Agora
+ * nenhuma missão é encerrada por silêncio, idade ou poda; quem encerra é o dono, com motivo. Cada
+ * candidata sai uma vez, { id, motivo, desde } (desde = último movimento):
+ * - parada há mais de DIAS_PARA_DORMENTE dias (missao-projeto.mjs, `dormente`): MOTIVO_PARADA;
+ * - senão, fora do ciclo local e criada antes da sessão mais antiga que sobrou: MOTIVO_FORA_DO_CICLO.
+ *   Ciclo vazio (máquina nova) não prova poda de nada, então não lista ninguém por esse motivo.
+ */
+export function listarCandidatasAEncerramento(db, { idsVivos = [], maisAntiga = null, agora = agoraIso() } = {}) {
+  const vivos = new Set(Array.isArray(idsVivos) ? idsVivos : [])
+  const limite = vivos.size > 0 ? iso(maisAntiga) : null
+  const candidatas = []
+  for (const l of db.prepare(`SELECT id, corpo, criado_em, atualizado_em FROM missoes WHERE ${SQL_ATIVAS} ORDER BY id`).all()) {
+    const missao = { payload: corpoDe(l.corpo), updatedAt: l.atualizado_em }
+    const desde = marcoDeMovimento(missao)
+    if (dormente(missao, agora)) candidatas.push({ id: l.id, motivo: MOTIVO_PARADA, desde })
+    else if (limite !== null && !vivos.has(l.id) && l.criado_em < limite) candidatas.push({ id: l.id, motivo: MOTIVO_FORA_DO_CICLO, desde })
+  }
+  return candidatas
 }
 
 export function normalizarAchado(a) {

@@ -11,7 +11,9 @@ import {
   resolverVerificacaoTrabalhoDelegadoAuditoria
 } from './auditoria-autocorrecao.mjs'
 import { decisaoDoDonoDaCandidata } from './registro-entidades.mjs'
-import { trocarProjetoDaSessao } from './missao-projeto.mjs'
+import { adotarMissaoCitada, citacoesDeMissao, trocarProjetoDaSessao } from './missao-projeto.mjs'
+import { comBancoDaCasa, registrarDegradacao } from './casa/banco.mjs'
+import { gravarMissoes, lerMissaoAtiva } from './casa/loja-operacao.mjs'
 
 export const OPERATIONAL_CYCLE_SCHEMA_VERSION = 1
 const CONTRACT_PATH = new URL('../contratos/operacao/ciclo.json', import.meta.url)
@@ -1009,6 +1011,34 @@ function percepcaoCompacta(envelope) {
   }
 }
 
+// EN5.5 (B, C): o banco das missões, para a regra pura de missao-projeto.mjs. Só é aberto quando a sessão
+// volta a um projeto que não está inteiro no estacionamento, quando um estacionado passa do limite ou
+// quando o dono cita uma missão pelo ID: nunca em todo evento. Lido dentro da trava do ciclo, para a
+// decisão e a gravação do ciclo verem o mesmo estado; ninguém segura o banco esperando a trava do ciclo
+// (a sincronização lê o ciclo e solta a trava antes de abrir o banco), então a ordem é sempre ciclo →
+// banco. Banco fora do ar: anota e segue como antes (sem retomada do banco; estacionado fica inteiro).
+function missoesDoBanco(casa) {
+  return {
+    recuperar: (pedido) => {
+      try {
+        return comBancoDaCasa(casa, 'omni', (db) => lerMissaoAtiva(db, pedido))
+      } catch (erro) {
+        registrarDegradacao(casa, 'missoes.recuperar', erro)
+        return null
+      }
+    },
+    guardar: (missao) => {
+      try {
+        const gravacao = comBancoDaCasa(casa, 'omni', (db) => gravarMissoes(db, [missao]))
+        return gravacao.aplicadas + gravacao.duplicadas === 1
+      } catch (erro) {
+        registrarDegradacao(casa, 'missoes.guardar-estacionada', erro)
+        return false
+      }
+    }
+  }
+}
+
 export async function observarEvento(casa, input, { at } = {}) {
   const eventType = textoSeguro(input?.eventType, 60)
   if (!eventType) return { result: 'ignored', reason: 'event-type' }
@@ -1048,7 +1078,9 @@ export async function observarEvento(casa, input, { at } = {}) {
     // EN5.5 (NM06): sair do registro vivo é ESTACIONAR, não apagar. O estado de Alfa vai para
     // parkedProjects com a missão (ID e geração) e sem lease; voltar a Alfa retoma o mesmo ID com a geração
     // seguinte; projeto novo ganha missão própria (runtime/missao-projeto.mjs).
-    if (existing) trocarProjetoDaSessao(existing, projectId, recordedAt)
+    // EN5.5 (B): projeto que saiu do estacionamento inteiro volta pelo banco (missoesDoBanco).
+    const banco = missoesDoBanco(casa)
+    if (existing) trocarProjetoDaSessao(existing, projectId, recordedAt, banco)
     const session = existing ?? {
       id: `session-${randomUUID()}`,
       sessionFingerprint,
@@ -1065,9 +1097,15 @@ export async function observarEvento(casa, input, { at } = {}) {
       updatedAt: recordedAt
     }
     // EN5.5: sessão nova nasce com a missão viva (id de hoje, geração 1, lease desde o início).
-    if (!existing) trocarProjetoDaSessao(session, projectId, recordedAt)
+    if (!existing) trocarProjetoDaSessao(session, projectId, recordedAt, banco)
     session.updatedAt = recordedAt
     session.lastMovementAt = recordedAt
+    // EN5.5 (C): o dono citou o ID exato de uma missão ativa do projeto do turno; a sessão sem missão
+    // própria a adota (mesmo ID, geração + 1, lease desta sessão). Antes do objetivo do pedido, que manda.
+    if (eventType === 'user-prompt') {
+      const citacoes = citacoesDeMissao(Array.isArray(input?.missionRefs) ? input.missionRefs.filter((ref) => typeof ref === 'string').join(' ') : '')
+      if (citacoes.length > 0) adotarMissaoCitada(session, citacoes, projectId, recordedAt, banco)
+    }
     if (eventType === 'user-prompt' && summary) {
       session.currentStep = summary
       // Objetivo explicito ("meu objetivo e...") sempre manda. Sem ele, o
@@ -1088,7 +1126,13 @@ export async function observarEvento(casa, input, { at } = {}) {
       if (nextAction) session.nextAction = nextAction
     }
     if (eventType === 'stop') session.state = 'waiting-user'
-    if (eventType === 'session-end') session.state = 'closed'
+    // EN5.5 (K5): fechar a sessão não conclui a missão. O estado de antes do fechamento fica na sessão
+    // (só na transição para fechada; um segundo session-end não o apaga) e a sincronização grava a missão
+    // nesse estado, sem lease e sem closedAt (sincronizacao-missoes-duraveis.mjs).
+    if (eventType === 'session-end') {
+      if (session.state !== 'closed') session.stateBeforeClose = session.state
+      session.state = 'closed'
+    }
     if (!existing) store.sessions = [...store.sessions, session].slice(-policy.sessionRetention)
     return { result: 'recorded', event, session, envelope: envelope.envelope }
   })

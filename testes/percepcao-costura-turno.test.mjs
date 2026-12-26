@@ -2,6 +2,7 @@
 // O registro de projetos, o escopo da continuidade e a recuperação por ID estável já existiam como
 // módulos puros; aqui a prova é pelo hook, do UserPromptSubmit ao texto composto:
 // - C4: com dois projetos registrados, o contexto do turno de Alfa não traz sessão, missão nem memória de Beta;
+//   EN5.5 (K1): nem a missão viva de outra sessão de Alfa, que deixou de entrar sozinha;
 // - projeto do turno desconhecido: só a própria sessão, nunca a recência global;
 // - P7: a falha de um componente do hook vira linha em degradacoes.jsonl, com classe e código, sem conteúdo;
 // - custo: o PostToolUse tranquilo não lê percepcao/projetos.json; o turno lê o registro uma vez só.
@@ -96,7 +97,9 @@ test('C4 no turno real: com dois projetos registrados, o contexto de Alfa não t
     const local = contextoDe(await turno(env, 'sessao-alfa-2', dirs.alfa, 'onde paramos no relatório?', { contextOnly: true }))
     assert.ok(local.length > 0, 'o turno de Alfa precisa entregar contexto')
     assert.doesNotMatch(local, /marcadorbeta|marcadormemoriabeta/, 'C4: o ciclo local levou continuidade de Beta ao turno de Alfa')
-    assert.match(local, /marcadoralfa/, 'a sessão irmã de Alfa (mesmo projeto pelo registro) é continuidade legítima')
+    // EN5.5 (K1): a sessão irmã de Alfa (mesmo projeto, outra sessão) deixou de entrar sozinha; antes era
+    // continuidade legítima pelo projeto resolvido. Só a missão em foco (a da própria sessão) entra sozinha.
+    assert.doesNotMatch(local, /Objetivo vivo: "[^"]*marcadoralfa/u, 'K1: a missão viva da sessão irmã de Alfa entrou sozinha no turno')
     assert.match(local, /marcadormemoriaalfa/, 'a memória de Alfa guardada pelo caminho casa pelo ID do registro')
 
     // Missões no omni.db: a de Beta é ativa e mais recente que a de Alfa.
@@ -104,7 +107,7 @@ test('C4 no turno real: com dois projetos registrados, o contexto de Alfa não t
     const saida = await turno(env, 'sessao-alfa-2', dirs.alfa, 'onde paramos no relatório?')
     const texto = contextoDe(saida)
     assert.doesNotMatch(texto, /marcadorbeta|marcadormemoriabeta/, 'C4: missão ou memória de Beta entrou no turno de Alfa')
-    assert.match(texto, /marcadoralfa/, 'a missão da sessão irmã de Alfa entra pelo projeto resolvido')
+    assert.doesNotMatch(texto, /Objetivo vivo: "[^"]*marcadoralfa/u, 'K1: a missão da sessão irmã de Alfa entrou sozinha pelo projeto resolvido')
     assert.match(texto, /marcadormemoriaalfa/)
     assert.equal(saida.hookSpecificOutput.omniMetadata.degraded, false, 'o turno de Alfa não pode sair degradado')
   })

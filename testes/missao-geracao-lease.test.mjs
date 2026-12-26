@@ -7,9 +7,14 @@
 //   prazo); a troca de cwd não conclui, não cancela e não reconcilia nada; a volta é retomada (mesmo ID,
 //   geração 2, lease da sessão);
 // - foco (caso b, portão do G5): com duas missões e checkpoints do mesmo projeto, o turno da sessão traz
-//   os DELA, não os mais recentes nem os de mais palavras em comum; sem missão própria, vale o de hoje;
-// - o estacionamento é limitado e o que sai dele segue ativo no banco;
-// - estado terminal não regride na loja.
+//   os DELA, não os mais recentes nem os de mais palavras em comum; sem missão própria, nenhuma missão viva
+//   entra sozinha (K1) e o checkpoint segue a regra do 03;
+// - o estacionamento é limitado nos campos pesados; a identidade de todo projeto visitado fica e o que sai
+//   segue ativo no banco, de onde volta na retomada (Trama B);
+// - estado terminal não regride na loja;
+// - K1: missão dormente (mais de 30 dias sem movimento) não entra sozinha; K5: SessionEnd não conclui;
+//   K9: a sincronização não encerra (sincronizacao-missoes-duraveis.test.mjs); Trama A: a seleção por ID e
+//   projeto vem antes do teto; Trama C: sessão nova adota a missão cujo ID exato o dono cita.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
@@ -25,7 +30,7 @@ import { LIMITE_PROJETOS_ESTACIONADOS } from '../runtime/missao-projeto.mjs'
 import { maquinaDoContrato } from '../runtime/percepcao/normalizar.mjs'
 import { registrarProjeto } from '../runtime/percepcao/projetos.mjs'
 import { registrarCheckpoint } from '../runtime/persistencia-contexto.mjs'
-import { sincronizarMissoesDuraveis } from '../runtime/sincronizacao-missoes-duraveis.mjs'
+import { missaoDaSessao, sincronizarMissoesDuraveis } from '../runtime/sincronizacao-missoes-duraveis.mjs'
 
 const digitalDe = (valor) => createHash('sha256').update(String(valor), 'utf8').digest('hex')
 const contextoDe = (saida) => saida?.hookSpecificOutput?.additionalContext ?? ''
@@ -199,7 +204,7 @@ test('Alfa → Beta → Alfa: duas missões reais no omni.db, sem encerrar nada;
   })
 })
 
-test('foco (caso b): com duas sessões no mesmo projeto, o turno de S1 traz a missão e o checkpoint de S1, não os de S2 (mais recentes e com mais palavras em comum); S3 sem missão própria recebe o mais recente', async () => {
+test('foco (caso b): com duas sessões no mesmo projeto, o turno de S1 traz a missão e o checkpoint de S1, não os de S2 (mais recentes e com mais palavras em comum); K1: S3 sem missão própria NÃO recebe a missão viva de S2 (só o checkpoint, regra do 03)', async () => {
   await comCasa(async ({ raiz, env, casa }) => {
     const dirs = await registrarDoisProjetos(casa, raiz)
     await ativar(env, 'sessao-s1', dirs.alfa)
@@ -228,10 +233,13 @@ test('foco (caso b): com duas sessões no mesmo projeto, o turno de S1 traz a mi
     assert.match(linhaDoObjetivoAtivo(s1), /FOCO-S1-CKPT/, `foco: o checkpoint de S1 precisa vencer o de S2 no turno de S1 (veio: ${linhaDoObjetivoAtivo(s1) || 'nada'})`)
     assert.doesNotMatch(s1, /FOCO-S2-CKPT/, 'o checkpoint de S2 entrou no turno de S1')
 
-    // Controle: S3 é nova em Alfa e não tem missão nem checkpoint: vale o de hoje (o mais recente do projeto).
+    // EN5.5 (K1): S3 é nova em Alfa e não tem missão nem checkpoint. Antes recebia a missão viva mais recente
+    // do projeto (a de S2); agora só a missão em foco entra sozinha, e a de outra sessão não é dela. O
+    // checkpoint segue a regra do 03 (sem checkpoint próprio, vale o mais recente do projeto).
     await ativar(env, 'sessao-s3', dirs.alfa)
     const s3 = contextoDe(await perguntar(env, 'sessao-s3', dirs.alfa, pedido))
-    assert.match(linhaDoObjetivoVivo(s3), /FOCO-S2-MISSAO/, `controle: sem missão própria, S3 recebe a mais recente do projeto (veio: ${linhaDoObjetivoVivo(s3) || 'nada'})`)
+    assert.doesNotMatch(s3, /Objetivo vivo: "[^"]*FOCO-S2-MISSAO/u, `K1: a missão viva de S2 entrou sozinha no turno de S3 (veio: ${linhaDoObjetivoVivo(s3) || 'nada'})`)
+    assert.doesNotMatch(s3, /Objetivo vivo: "[^"]*FOCO-S1-MISSAO/u, 'K1: a missão viva de S1 entrou sozinha no turno de S3')
     assert.match(linhaDoObjetivoAtivo(s3), /FOCO-S2-CKPT/, `controle: sem checkpoint próprio, S3 recebe o de hoje (veio: ${linhaDoObjetivoAtivo(s3) || 'nada'})`)
   })
 })
@@ -259,7 +267,9 @@ test('foco confere o projeto: o checkpoint da própria sessão SEM projeto não 
   })
 })
 
-test('estacionamento limitado: depois de passar por mais projetos que o limite, o descartado segue ativo no banco e nada é encerrado', async () => {
+// EN5.5 (B): o limite passou a valer só para os campos pesados. O estacionado há mais tempo fica com a
+// identidade (ID, geração), sem objetivo nem pendências, que estão no banco.
+test('estacionamento limitado: depois de passar por mais projetos que o limite, o mais antigo perde só os campos pesados, segue ativo no banco e nada é encerrado', async () => {
   await comCasa(async ({ casa }) => {
     const total = LIMITE_PROJETOS_ESTACIONADOS + 2
     const projetos = Array.from({ length: total }, (_, i) => `projeto-p${String(i).padStart(2, '0')}`)
@@ -271,14 +281,17 @@ test('estacionamento limitado: depois de passar por mais projetos que o limite, 
         objective: `cuidar do ${projectId} OBJ-${i}`, projectId, projectState: 'resolvido', evidenceId: `ev-${i}`
       }, { at }))
       ids.push((await sessaoDe(casa, 'sessao-viajante')).missionId)
-      await semLancar('sincronização', () => sincronizarMissoesDuraveis(casa))
+      await semLancar('sincronização', () => sincronizarMissoesDuraveis(casa, { agora: '2026-12-02T00:00:00.000Z' }))
     }
     const sessao = await sessaoDe(casa, 'sessao-viajante')
-    assert.equal(Object.keys(sessao.parkedProjects).length, LIMITE_PROJETOS_ESTACIONADOS, 'o estacionamento passou do limite')
-    assert.ok(!(projetos[0] in sessao.parkedProjects), 'o estacionado há mais tempo precisa sair primeiro')
+    const inteiros = Object.entries(sessao.parkedProjects).filter(([, item]) => item.leve !== true)
+    assert.equal(inteiros.length, LIMITE_PROJETOS_ESTACIONADOS, 'o estacionamento inteiro passou do limite')
+    assert.equal(sessao.parkedProjects[projetos[0]]?.leve, true, 'o estacionado há mais tempo precisa ficar só com a identidade')
+    assert.equal(sessao.parkedProjects[projetos[0]]?.missionId, ids[0], 'a identidade do descartado precisa guardar o ID')
+    assert.equal(sessao.parkedProjects[projetos[0]]?.objective, undefined, 'o descartado não pode levar os campos pesados no arquivo do ciclo')
     assert.equal(new Set(ids).size, total, 'cada projeto precisa de missão com ID próprio')
-    const sync = await semLancar('sincronização final', () => sincronizarMissoesDuraveis(casa))
-    assert.equal(sync.encerradas, 0, 'a sincronização encerrou missão por causa do estacionamento')
+    const sync = await semLancar('sincronização final', () => sincronizarMissoesDuraveis(casa, { agora: '2026-12-02T00:00:00.000Z' }))
+    assert.equal(sync.candidatas, 0, 'o estacionamento virou candidata a encerramento')
     for (const [i, id] of ids.entries()) {
       const linha = linhaDaMissao(casa, id)
       assert.ok(linha && ESTADOS_ATIVOS.has(linha.estado), `a missão de ${projetos[i]} saiu do estado ativo: ${linha?.estado}`)
@@ -334,5 +347,247 @@ test('retomada imediata (foco sem esperar a varredura): de volta a Alfa, a miss�
     // Controle: para a outra sessão, a missão dela continua sendo a do foco.
     const daOutra = contextoDe(await perguntar(env, 'sessao-outra', dirs.alfa, 'onde paramos?'))
     assert.match(linhaDoObjetivoVivo(daOutra), /OBJ-OUTRA-ALFA/, `controle: a outra sessão precisa receber a missão dela (veio: ${linhaDoObjetivoVivo(daOutra)})`)
+  })
+})
+
+// ---------------------------------------------------------------------------------------------------
+// EN5.5 · K1, K5, K9 do plano 05 e a revisão da Trama no #63 (A, B, C).
+
+const DIA_MS = 86_400_000
+
+// Envelhece a sessão no ciclo (último movimento e última gravação) como o tempo faria, por rename do
+// arquivo inteiro. Datas relativas ao relógio de agora: o teste não envelhece.
+async function envelhecerSessao(casa, session_id, dias) {
+  const caminho = caminhoDoCiclo(casa)
+  const ciclo = JSON.parse(await readFile(caminho, 'utf8'))
+  const sessao = ciclo.sessions.find((s) => s.sessionFingerprint === digitalDe(session_id))
+  assert.ok(sessao, 'a sessão precisa existir no ciclo antes de envelhecer')
+  const quando = new Date(Date.now() - dias * DIA_MS).toISOString()
+  sessao.lastMovementAt = quando
+  sessao.updatedAt = quando
+  await writeFile(`${caminho}.teste`, `${JSON.stringify(ciclo, null, 2)}\n`, 'utf8')
+  await rename(`${caminho}.teste`, caminho)
+  return quando
+}
+
+test('K1: a missão da própria sessão, em foco, sem movimento há mais de 30 dias não entra sozinha no turno; com 29 dias entra', async () => {
+  await comCasa(async ({ raiz, env, casa }) => {
+    const dirs = await registrarDoisProjetos(casa, raiz)
+    await ativar(env, 'sessao-dorme', dirs.alfa)
+    await turno(env, 'sessao-dorme', dirs.alfa, 'Meu objetivo é fechar o relatório OBJ-DORME da diretoria.')
+    const pedido = 'onde paramos com o relatório da diretoria?'
+    const casos = [[31, false], [30 + 1 / 24, false], [29, true]]
+    for (const [dias, entra] of casos) {
+      const quando = await envelhecerSessao(casa, 'sessao-dorme', dias)
+      const sync = await semLancar(`sincronização com ${dias} dias`, () => sincronizarMissoesDuraveis(casa))
+      assert.equal(sync.aplicadas, 1, `controle: a missão envelhecida (${dias} dias) precisa chegar ao banco`)
+      const sessao = await sessaoDe(casa, 'sessao-dorme')
+      assert.equal(linhaDaMissao(casa, sessao.missionId)?.corpo?.lastMovementAt, quando, 'controle: o banco guarda o último movimento')
+      const vivo = linhaDoObjetivoVivo(contextoDe(await perguntar(env, 'sessao-dorme', dirs.alfa, pedido)))
+      if (entra) assert.match(vivo, /OBJ-DORME/, `com ${dias} dias sem movimento a missão em foco precisa entrar (veio: ${vivo || 'nada'})`)
+      else assert.doesNotMatch(vivo, /OBJ-DORME/, `K1: missão parada há ${dias} dias entrou sozinha no turno`)
+    }
+    // A sessão parada volta a trabalhar: o ciclo local anda no turno, o banco só na varredura. Sem varredura no
+    // meio, a missão viva da própria sessão já não é dormente (o movimento mais recente vale).
+    // Sessão própria: a de cima já gravou no banco uma versão mais nova (29 dias), e a de 31 seria recusada.
+    await ativar(env, 'sessao-volta-dorme', dirs.alfa)
+    await turno(env, 'sessao-volta-dorme', dirs.alfa, 'Meu objetivo é fechar o relatório OBJ-DORME da diretoria.')
+    const velho = await envelhecerSessao(casa, 'sessao-volta-dorme', 31)
+    const syncVelha = await semLancar('sincronização da sessão parada', () => sincronizarMissoesDuraveis(casa))
+    assert.ok(syncVelha.aplicadas >= 1, 'controle: a missão parada há 31 dias chegou ao banco')
+    await turno(env, 'sessao-volta-dorme', dirs.alfa, 'voltei, vamos continuar o relatório da diretoria')
+    const deVolta = await sessaoDe(casa, 'sessao-volta-dorme')
+    assert.equal(linhaDaMissao(casa, deVolta.missionId)?.corpo?.lastMovementAt, velho, 'controle: a varredura ainda não levou o movimento novo ao banco')
+    assert.notEqual(deVolta.lastMovementAt, velho, 'controle: o turno moveu a sessão no ciclo local')
+    const voltou = linhaDoObjetivoVivo(contextoDe(await perguntar(env, 'sessao-volta-dorme', dirs.alfa, pedido)))
+    assert.match(voltou, /OBJ-DORME/, `K1: a sessão voltou a trabalhar e a missão dela seguiu dormente até a varredura (veio: ${voltou || 'nada'})`)
+  })
+})
+
+test('K5: SessionEnd não conclui a missão; ela segue em andamento (ou bloqueada, se aguardava o dono), sem fechada_em, sem lease e sem evento completed', async () => {
+  await comCasa(async ({ raiz, env, casa }) => {
+    const dirs = await registrarDoisProjetos(casa, raiz)
+    const fim = (session_id, reason) => semLancar(`SessionEnd de ${session_id}`, () => tratarHook({ hook_event_name: 'SessionEnd', session_id, cwd: dirs.alfa, reason }, env))
+    // Em andamento: fecha e sincroniza; a linha tinha o lease da sessão antes do fechamento.
+    await ativar(env, 'sessao-fecha', dirs.alfa)
+    await turno(env, 'sessao-fecha', dirs.alfa, 'Meu objetivo é fechar o relatório OBJ-K5 da diretoria.')
+    await semLancar('sincronização antes do fim', () => sincronizarMissoesDuraveis(casa))
+    const aberta = await sessaoDe(casa, 'sessao-fecha')
+    assert.equal(linhaDaMissao(casa, aberta.missionId)?.corpo?.lease?.sessionId, aberta.id, 'controle: antes do fim a missão tem o lease da sessão')
+    await fim('sessao-fecha', 'logout')
+    assert.equal((await sessaoDe(casa, 'sessao-fecha')).state, 'closed', 'controle: o SessionEnd chegou ao ciclo')
+    const sync = await semLancar('sincronização depois do fim', () => sincronizarMissoesDuraveis(casa))
+    assert.equal(sync.invalidas, 0, 'a missão da sessão fechada saiu inválida para a loja')
+    const fechada = linhaDaMissao(casa, aberta.missionId)
+    assert.equal(fechada?.estado, 'in-progress', `K5: fechar a sessão mudou a missão para ${fechada?.estado}`)
+    assert.equal(fechada.fechada_em, null, 'K5: fechar a sessão preencheu fechada_em')
+    assert.equal(fechada.corpo.lease, null, 'a sessão fechada precisa soltar o lease')
+    assert.deepEqual(eventosDaMissao(casa, aberta.missionId).filter((tipo) => ['completed', 'cancelled', 'reconciled'].includes(tipo)), [], 'K5: fechar a sessão deixou evento de encerramento')
+
+    // Aguardando o dono (Stop) e depois fechada, duas vezes: bloqueada.
+    await ativar(env, 'sessao-espera', dirs.alfa)
+    await turno(env, 'sessao-espera', dirs.alfa, 'Meu objetivo é migrar o faturamento OBJ-K5-ESPERA para o servidor novo.')
+    await semLancar('Stop', () => observarEvento(casa, { eventType: 'stop', sessionId: 'sessao-espera', summary: 'parada' }))
+    await fim('sessao-espera', 'logout')
+    await fim('sessao-espera', 'other')
+    const espera = await sessaoDe(casa, 'sessao-espera')
+    assert.equal(espera.stateBeforeClose, 'waiting-user', 'o segundo SessionEnd apagou o estado de antes do fechamento')
+    await semLancar('sincronização da espera', () => sincronizarMissoesDuraveis(casa))
+    const bloqueada = linhaDaMissao(casa, espera.missionId)
+    assert.equal(bloqueada?.estado, 'blocked', `K5: a missão que aguardava o dono foi gravada como ${bloqueada?.estado}`)
+    assert.equal(bloqueada.fechada_em, null)
+    assert.equal(bloqueada.corpo.lease, null)
+    assert.deepEqual(eventosDaMissao(casa, espera.missionId).filter((tipo) => ['completed', 'cancelled', 'reconciled'].includes(tipo)), [])
+
+    // Sessão legada já fechada, sem o estado de antes: em andamento.
+    const legada = missaoDaSessao({ ...espera, stateBeforeClose: undefined })
+    assert.equal(legada.state, 'in-progress', 'a sessão legada fechada precisa ir como em andamento')
+    assert.equal(legada.closedAt, null)
+    assert.equal(legada.payload.lease, null)
+  })
+})
+
+test('Trama A: com mais de 20 missões ativas de outros projetos, mais novas e de prioridade maior, a missão própria mais antiga entra como Objetivo vivo', async () => {
+  await comCasa(async ({ raiz, env, casa }) => {
+    const dirs = await registrarDoisProjetos(casa, raiz)
+    await ativar(env, 'sessao-antiga', dirs.alfa)
+    await turno(env, 'sessao-antiga', dirs.alfa, 'Meu objetivo é fechar o relatório OBJ-A-PROPRIA da diretoria.')
+    await semLancar('sincronização', () => sincronizarMissoesDuraveis(casa))
+    // A versão mais nova da missão própria só existe no banco (como se outra máquina a gravasse): se o turno
+    // a mostra, leu do banco; se o banco não a devolver, a sessão local entra no lugar com o texto antigo.
+    const propria = await sessaoDe(casa, 'sessao-antiga')
+    const linhaPropria = linhaDaMissao(casa, propria.missionId)
+    const umMinutoDepois = new Date(Date.parse(linhaPropria.corpo.lastMovementAt) + 60_000).toISOString()
+    comBancoDaCasa(casa, 'omni', (db) => gravarMissoes(db, [{
+      id: propria.missionId, objective: 'fechar o relatório OBJ-A-SO-NO-BANCO da diretoria', state: 'in-progress', priority: 10,
+      payload: { ...linhaPropria.corpo, lastMovementAt: umMinutoDepois }, createdAt: propria.missionStartedAt, updatedAt: umMinutoDepois, closedAt: null
+    }]), {})
+    const agora = new Date(Date.parse(umMinutoDepois) + 60_000).toISOString()
+    const alheias = Array.from({ length: 25 }, (_, i) => ({
+      id: `mission-alheia-${i}`, objective: `cuidar do faturamento OBJ-ALHEIA-${i}`, state: 'in-progress', priority: 99,
+      payload: { sessionId: `session-alheia-${i}`, projectId: 'projeto-beta', lastMovementAt: agora },
+      createdAt: agora, updatedAt: agora, closedAt: null
+    }))
+    assert.equal(comBancoDaCasa(casa, 'omni', (db) => gravarMissoes(db, alheias), {}).aplicadas, 25, 'controle: as alheias foram gravadas')
+    const vivo = linhaDoObjetivoVivo(contextoDe(await perguntar(env, 'sessao-antiga', dirs.alfa, 'onde paramos com o relatório?')))
+    assert.match(vivo, /OBJ-A-SO-NO-BANCO/, `a missão própria do banco sumiu atrás das 20 globais (veio: ${vivo || 'nada'})`)
+  })
+})
+
+test('Trama A: banco só com missões de outro projeto e sessão local nova com objetivo: o objetivo local entra', async () => {
+  await comCasa(async ({ raiz, env, casa }) => {
+    const dirs = await registrarDoisProjetos(casa, raiz)
+    const agora = new Date().toISOString()
+    comBancoDaCasa(casa, 'omni', (db) => gravarMissoes(db, [{
+      id: 'mission-so-beta', objective: 'migrar o faturamento OBJ-SO-BETA', state: 'in-progress', priority: 90,
+      payload: { sessionId: 'session-beta', projectId: 'projeto-beta', lastMovementAt: agora }, createdAt: agora, updatedAt: agora, closedAt: null
+    }]), {})
+    await ativar(env, 'sessao-local', dirs.alfa)
+    await turno(env, 'sessao-local', dirs.alfa, 'Meu objetivo é fechar o relatório OBJ-A-LOCAL da diretoria.')
+    const vivo = linhaDoObjetivoVivo(contextoDe(await perguntar(env, 'sessao-local', dirs.alfa, 'onde paramos com o relatório?')))
+    assert.match(vivo, /OBJ-A-LOCAL/, `o banco com missões de outro projeto engoliu a sessão local nova (veio: ${vivo || 'nada'})`)
+  })
+})
+
+test('Trama B: Alfa, mais de 8 projetos e Alfa de novo, sem varredura no meio: Alfa volta com o mesmo ID legado, geração seguinte, próxima ação, prazo e pendências', async () => {
+  await comCasa(async ({ casa }) => {
+    const evento = (i, projectId, extra = {}) => semLancar(`evento ${i} em ${projectId}`, () => observarEvento(casa, {
+      eventType: 'user-prompt', sessionId: 'sessao-volta-longe', summary: `passo ${i}`, projectId, projectState: 'resolvido', evidenceId: `ev-longe-${i}`, ...extra
+    }, { at: new Date(Date.now() - (100 - i) * 60_000).toISOString() }))
+    await evento(0, 'projeto-alfa', { objective: 'fechar o relatório OBJ-B-ALFA', nextAction: 'revisar a planilha ACAO-B-ALFA', dueAt: '2030-03-15T12:00:00.000Z' })
+    await porPendenciaNoCiclo(casa, 'sessao-volta-longe', 'PEND-B-ALFA conferir os anexos')
+    const emAlfa = await sessaoDe(casa, 'sessao-volta-longe')
+    const idLegado = `mission-${emAlfa.id.replace(/^session-/, '')}`
+    assert.equal(emAlfa.missionId, idLegado, 'controle: Alfa é o primeiro projeto e tem o ID legado')
+    const outros = Array.from({ length: LIMITE_PROJETOS_ESTACIONADOS + 1 }, (_, i) => `projeto-q${String(i).padStart(2, '0')}`)
+    for (const [i, projectId] of outros.entries()) await evento(i + 1, projectId, { objective: `cuidar do ${projectId}` })
+    const longe = await sessaoDe(casa, 'sessao-volta-longe')
+    assert.notEqual(longe.parkedProjects['projeto-alfa']?.objective, 'fechar o relatório OBJ-B-ALFA', 'controle: Alfa precisa ter saído do estacionamento inteiro')
+
+    await evento(50, 'projeto-alfa')
+    const deVolta = await sessaoDe(casa, 'sessao-volta-longe')
+    assert.equal(deVolta.missionId, idLegado, `a volta a Alfa ganhou outro ID: ${deVolta.missionId}`)
+    assert.equal(deVolta.generation, 2, 'a volta a Alfa precisa abrir a geração seguinte')
+    assert.equal(deVolta.objective, 'fechar o relatório OBJ-B-ALFA', 'o objetivo de Alfa não voltou')
+    assert.equal(deVolta.nextAction, 'revisar a planilha ACAO-B-ALFA', 'a próxima ação de Alfa não voltou')
+    assert.equal(deVolta.dueAt, '2030-03-15T12:00:00.000Z', 'o prazo de Alfa não voltou')
+    assert.deepEqual(deVolta.openTasks, ['PEND-B-ALFA conferir os anexos'], 'as pendências de Alfa não voltaram')
+    await semLancar('sincronização', () => sincronizarMissoesDuraveis(casa))
+    const linha = linhaDaMissao(casa, idLegado)
+    assert.equal(linha?.estado, 'in-progress', `Alfa precisa seguir em andamento no banco: ${linha?.estado}`)
+    assert.equal(linha.corpo.generation, 2)
+    assert.equal(linha.corpo.lease?.sessionId, deVolta.id)
+
+    // Sessão gravada antes da identidade leve (estacionamento sem Alfa): a volta procura no banco a missão
+    // ativa DELA para o projeto, pela sessão e pelo projeto do corpo.
+    await evento(60, 'projeto-q00')
+    const caminho = caminhoDoCiclo(casa)
+    const ciclo = JSON.parse(await readFile(caminho, 'utf8'))
+    delete ciclo.sessions.find((s) => s.sessionFingerprint === digitalDe('sessao-volta-longe')).parkedProjects['projeto-alfa']
+    await writeFile(`${caminho}.teste`, `${JSON.stringify(ciclo, null, 2)}\n`, 'utf8')
+    await rename(`${caminho}.teste`, caminho)
+    await evento(61, 'projeto-alfa')
+    const pelaSessao = await sessaoDe(casa, 'sessao-volta-longe')
+    assert.equal(pelaSessao.missionId, idLegado, `sem a identidade local, a volta não achou no banco a missão da sessão: ${pelaSessao.missionId}`)
+    assert.equal(pelaSessao.generation, 3)
+    assert.equal(pelaSessao.objective, 'fechar o relatório OBJ-B-ALFA')
+    assert.deepEqual(pelaSessao.openTasks, ['PEND-B-ALFA conferir os anexos'])
+  })
+})
+
+test('Trama C: sessão nova que cita o ID exato de uma missão de Alfa a adota (mesmo ID, geração + 1, lease novo, campos); a antiga perde o lease e não sobrescreve; outro projeto, palavra parecida e falta de citação não adotam', async () => {
+  await comCasa(async ({ raiz, env, casa }) => {
+    const dirs = await registrarDoisProjetos(casa, raiz)
+    await ativar(env, 'sessao-c-antiga', dirs.alfa)
+    await turno(env, 'sessao-c-antiga', dirs.alfa, 'Meu objetivo é fechar o relatório OBJ-C-ANTIGA da diretoria. Próximo passo: revisar a planilha ACAO-C até 15/03/2030.')
+    await porPendenciaNoCiclo(casa, 'sessao-c-antiga', 'PEND-C conferir os anexos')
+    await ativar(env, 'sessao-c-beta', dirs.beta)
+    await turno(env, 'sessao-c-beta', dirs.beta, 'Meu objetivo é migrar o faturamento OBJ-C-BETA para o servidor novo.')
+    await semLancar('sincronização inicial', () => sincronizarMissoesDuraveis(casa))
+    const antiga = await sessaoDe(casa, 'sessao-c-antiga')
+    const idAlfa = antiga.missionId
+    const idBeta = (await sessaoDe(casa, 'sessao-c-beta')).missionId
+
+    // Sem citação: nada muda (K1); a missão de outra sessão também não entra sozinha.
+    await ativar(env, 'sessao-c-sem', dirs.alfa)
+    await turno(env, 'sessao-c-sem', dirs.alfa, 'onde paramos com o relatório da diretoria?')
+    const sem = await sessaoDe(casa, 'sessao-c-sem')
+    assert.notEqual(sem.missionId, idAlfa, 'sem citação, a sessão nova adotou a missão de Alfa')
+    assert.doesNotMatch(linhaDoObjetivoVivo(contextoDe(await perguntar(env, 'sessao-c-sem', dirs.alfa, 'onde paramos com o relatório?'))), /OBJ-C-ANTIGA/, 'K1: sem citação, a missão de outra sessão entrou sozinha')
+    // Palavra parecida (o ID com um caractere a mais): não é o token exato.
+    await ativar(env, 'sessao-c-quase', dirs.alfa)
+    await turno(env, 'sessao-c-quase', dirs.alfa, `retome a ${idAlfa}0 do relatório`)
+    assert.notEqual((await sessaoDe(casa, 'sessao-c-quase')).missionId, idAlfa, 'ID parecido adotou a missão')
+    // Missão de outro projeto citada numa sessão de Alfa (C4): não adota.
+    await ativar(env, 'sessao-c-outro', dirs.alfa)
+    await turno(env, 'sessao-c-outro', dirs.alfa, `retome a ${idBeta} por favor`)
+    const outro = await sessaoDe(casa, 'sessao-c-outro')
+    assert.notEqual(outro.missionId, idBeta, 'C4: a missão de Beta foi adotada numa sessão de Alfa')
+    assert.doesNotMatch(outro.objective ?? '', /OBJ-C-BETA/, 'C4: o objetivo de Beta veio para a sessão de Alfa')
+
+    // Citação exata na sessão nova de Alfa: adota.
+    await ativar(env, 'sessao-c-nova', dirs.alfa)
+    await turno(env, 'sessao-c-nova', dirs.alfa, `retome a ${idAlfa} por favor`)
+    const nova = await sessaoDe(casa, 'sessao-c-nova')
+    assert.equal(nova.missionId, idAlfa, 'a citação exata não adotou a missão')
+    assert.equal(nova.generation, 2, 'adotar é retomar: geração + 1')
+    assert.equal(nova.lease?.sessionId, nova.id, 'o lease precisa ser da sessão que adota')
+    assert.match(nova.objective ?? '', /OBJ-C-ANTIGA/, 'o objetivo da missão adotada não veio')
+    assert.match(nova.nextAction ?? '', /ACAO-C/, 'a próxima ação da missão adotada não veio')
+    assert.match(nova.dueAt ?? '', /^2030-03-1[45]T/, 'o prazo da missão adotada não veio')
+    assert.deepEqual(nova.openTasks, ['PEND-C conferir os anexos'], 'as pendências da missão adotada não vieram')
+    assert.match(linhaDoObjetivoVivo(contextoDe(await perguntar(env, 'sessao-c-nova', dirs.alfa, 'onde paramos?'))), /OBJ-C-ANTIGA/, 'a missão adotada precisa entrar no turno da sessão nova')
+
+    // A antiga segue trabalhando antes da varredura: não sobrescreve a missão adotada (a varredura manda só a
+    // de geração maior; a loja recusa geração menor) e não a põe mais em foco.
+    await turno(env, 'sessao-c-antiga', dirs.alfa, 'Meu objetivo é reescrever o relatório OBJ-C-SOBRESCRITA inteiro.')
+    await semLancar('sincronização depois da antiga', () => sincronizarMissoesDuraveis(casa))
+    const depois = linhaDaMissao(casa, idAlfa)
+    assert.match(depois?.objetivo ?? '', /OBJ-C-ANTIGA/, `a sessão antiga sobrescreveu a missão adotada: ${depois?.objetivo}`)
+    assert.equal(depois.corpo.generation, 2, 'a geração da missão adotada regrediu')
+    assert.equal(depois.corpo.lease?.sessionId, nova.id, 'a sessão antiga tomou o lease de volta')
+    assert.ok(ESTADOS_ATIVOS.has(depois.estado))
+    const daAntiga = linhaDoObjetivoVivo(contextoDe(await perguntar(env, 'sessao-c-antiga', dirs.alfa, 'onde paramos com o relatório?')))
+    assert.doesNotMatch(daAntiga, /OBJ-C-ANTIGA|OBJ-C-SOBRESCRITA/, `a sessão antiga perdeu o lease mas ainda pôs a missão em foco (veio: ${daAntiga})`)
   })
 })

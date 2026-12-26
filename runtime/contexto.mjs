@@ -12,10 +12,10 @@ import { lerPersistenciaContexto } from './persistencia-contexto.mjs'
 import { lerPersonalidadeAtiva } from './personalidade.mjs'
 import { ranquearMemorias } from './recuperacao.mjs'
 import { comBancoDaCasa, registrarDegradacao } from './casa/banco.mjs'
-import { listarMissoesAtivas } from './casa/loja-operacao.mjs'
+import { listarMissoesDoTurno } from './casa/loja-operacao.mjs'
 import { escoparContextoEstruturado, escoparContinuidadeDoTurno } from './percepcao/escopo.mjs'
 import { sha256 } from './percepcao/privacidade.mjs'
-import { identidadeDaMissaoViva } from './missao-projeto.mjs'
+import { dormente, identidadeDaMissaoViva } from './missao-projeto.mjs'
 import { resolverProjeto } from './percepcao/projetos.mjs'
 
 const raiz = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -49,46 +49,98 @@ function projetoAtualDoTurno(projectId, registroProjetos) {
 // PRÓPRIA sessão (digital do id cru, como o escopo) no projeto do turno; turno sem projeto conhecido
 // aceita o da própria sessão. O foco só ORDENA (build-turn-context.ts); quem decide o que é elegível
 // continua sendo o escopo do C4. Nada sai do texto livre.
+// EN5.5 (K1): no ciclo (missões e sessões vivas) o foco passou também a decidir o que entra sozinho
+// (carregarCicloDoTurno); nos checkpoints e no backlog ele continua só ordenando.
 function focadoNoTurno(digitalDaSessao, projetoAtual, { sessionFingerprint, projectId }) {
   if (!digitalDaSessao || sessionFingerprint !== digitalDaSessao) return false
   return projetoAtual === null || projectId === projetoAtual
 }
 
-// EN5.5: ID da missão da própria sessão para o projeto do turno: a viva quando a sessão está nele (ou o
-// turno não tem projeto conhecido, ou a sessão ainda não tem projeto); a estacionada quando a sessão está
-// em outro projeto e já passou por este; nenhuma quando nunca passou.
+// EN5.5: missão da própria sessão para o projeto do turno: a viva quando a sessão está nele (ou o turno não
+// tem projeto conhecido, ou a sessão ainda não tem projeto); a estacionada (inteira ou só a identidade)
+// quando a sessão está em outro projeto e já passou por este; nenhuma quando nunca passou. Devolve
+// { missionId, generation } (a geração local serve para saber se outra sessão adotou a missão).
 function missaoEmFocoDaSessao(sessao, projetoAtual) {
   if (!sessao) return null
-  if (projetoAtual === null || !sessao.projectId || sessao.projectId === projetoAtual) return identidadeDaMissaoViva(sessao).missionId
+  if (projetoAtual === null || !sessao.projectId || sessao.projectId === projetoAtual) {
+    const { missionId, generation } = identidadeDaMissaoViva(sessao)
+    return { missionId, generation }
+  }
   const estacionada = sessao.parkedProjects?.[projetoAtual]
-  return typeof estacionada?.missionId === 'string' && estacionada.missionId ? estacionada.missionId : null
+  if (typeof estacionada?.missionId !== 'string' || !estacionada.missionId) return null
+  return { missionId: estacionada.missionId, generation: Number.isSafeInteger(estacionada.generation) ? estacionada.generation : 1 }
 }
 
-async function carregarCicloDoTurno(home, { sessionId = null, projectId = null } = {}, registroProjetos = null, projetosSolicitados = []) {
+// EN5.5 (C): a missão do banco tem geração maior que a que esta sessão conhece e o lease não é dela: outra
+// sessão a adotou pelo ID (e pode até já tê-la estacionado, com lease null). A sessão sempre conhece a
+// geração das próprias missões igual ou à frente do banco (o banco só aprende na varredura), então só a
+// adoção alheia produz isso. Esta perdeu o lease e não a põe mais em foco.
+function perdeuOLease(missao, sessao, foco) {
+  const geracao = missao?.payload?.generation
+  return Boolean(sessao) && foco?.missionId === missao?.id && missao?.payload?.lease?.sessionId !== sessao.id &&
+    Number.isSafeInteger(geracao) && geracao > foco.generation
+}
+
+const projetoDeclarado = (valor) => (typeof valor === 'string' && valor ? valor : null)
+
+// EN5.5 (K1, elegibilidade automática): a continuidade viva que entra sozinha no turno é só a missão EM
+// FOCO (a da própria sessão no projeto do turno) e só se não estiver dormente (sem movimento há mais de
+// DIAS_PARA_DORMENTE dias pelo relógio do turno). Missão de outra sessão, mesmo do mesmo projeto, não entra
+// sozinha; antes, a sessão sem missão própria recebia a mais recente do projeto. Dormente ou incerta
+// também não. O que o dono pede pelo canal explícito (projetosSolicitados) entra, dormente ou não:
+// continua retomável por pedido explícito. Checkpoints e backlog (carregarContextoEstruturadoDoTurno)
+// seguem a regra do 03, sem esta.
+async function carregarCicloDoTurno(home, { sessionId = null, projectId = null } = {}, registroProjetos = null, projetosSolicitados = [], agora = Date.now()) {
   const { store: local } = await lerCicloOperacionalSemGravar(home)
   const escopo = { sessaoAtual: sessionId, projetoAtual: projetoAtualDoTurno(projectId, registroProjetos), projetosSolicitados }
   const digitalDaSessao = typeof sessionId === 'string' && sessionId ? sha256(sessionId) : null
   const sessoes = Array.isArray(local.sessions) ? local.sessions : []
-  const soLocal = () => ({
-    ...local,
-    sessions: escoparContinuidadeDoTurno({ sessoes, missoes: [] }, escopo).sessoes
-      .map((sessao) => ({ ...sessao, focused: focadoNoTurno(digitalDaSessao, escopo.projetoAtual, { sessionFingerprint: sessao.sessionFingerprint, projectId: sessao.projectId ?? null }) }))
-  })
+  const solicitados = new Set(projetosSolicitados)
+  const propria = sessoes.find((sessao) => digitalDaSessao !== null && sessao?.sessionFingerprint === digitalDaSessao) ?? null
+  // EN5.5: a missão em foco é decidida pelo ciclo LOCAL e não pelo lease do banco: o banco só aprende a
+  // retomada na varredura seguinte, e o contexto do turno pode ser montado antes de o evento do turno chegar
+  // ao ciclo. Por isso, no primeiro turno de volta a Alfa a sessão local ainda está em Beta e a missão em
+  // foco é a estacionada de Alfa.
+  const foco = missaoEmFocoDaSessao(propria, escopo.projetoAtual)
+  const locaisElegiveis = escoparContinuidadeDoTurno({ sessoes, missoes: [] }, escopo).sessoes
+    .map((sessao) => ({ ...sessao, focused: focadoNoTurno(digitalDaSessao, escopo.projetoAtual, { sessionFingerprint: sessao.sessionFingerprint, projectId: sessao.projectId ?? null }) }))
+    .filter((sessao) => (sessao.focused && !dormente(sessao, agora)) || solicitados.has(sessao.projectId))
+  // Quando o banco não tem a missão (ou ainda não a recebeu da varredura), a sessão local entra no lugar.
+  // Com a linha no banco, vale a linha (dormente ou com o lease perdido, nem a linha nem a local entram).
+  const locaisSemLinha = (linhas) => {
+    const ids = new Set(linhas.map((missao) => missao.id))
+    return locaisElegiveis.filter((sessao) => !ids.has(identidadeDaMissaoViva(sessao).missionId))
+  }
   try {
-    const missions = comBancoDaCasa(home, 'omni', (db) => listarMissoesAtivas(db))
-    if (missions.length === 0) return soLocal()
-    const { missoes } = escoparContinuidadeDoTurno({ sessoes, missoes: missions }, escopo)
-    // EN5.5: a missão em foco é a da própria sessão no projeto do turno, decidida pelo ciclo LOCAL e não
-    // pelo lease do banco: o banco só aprende a retomada na varredura seguinte, e o contexto do turno é
-    // montado antes de o evento do turno chegar ao ciclo. Por isso, no primeiro turno de volta a Alfa a
-    // sessão local ainda está em Beta e a missão em foco é a estacionada de Alfa.
-    const idEmFoco = missaoEmFocoDaSessao(sessoes.find((sessao) => digitalDaSessao !== null && sessao?.sessionFingerprint === digitalDaSessao), escopo.projetoAtual)
-    const emFoco = (mission) => idEmFoco !== null && mission.id === idEmFoco
-    return { ...local, sessions: missoes.map((mission) => ({ id: mission.id, state: mission.state, updatedAt: mission.updatedAt, objective: mission.objective, currentStep: typeof mission.payload.currentStep === 'string' ? mission.payload.currentStep : null, focused: emFoco(mission) })) }
+    // EN5.5 (revisão da Trama, A): a consulta escolhe por ID e projeto ANTES do teto (listarMissoesDoTurno),
+    // nunca as N globais mais recentes: missão própria antiga não some atrás das de outros projetos.
+    const linhas = comBancoDaCasa(home, 'omni', (db) => listarMissoesDoTurno(db, {
+      ids: foco ? [foco.missionId] : [],
+      sessionId: propria?.id ?? null,
+      projectId: escopo.projetoAtual,
+      projetos: [...solicitados]
+    }))
+    const { missoes } = escoparContinuidadeDoTurno({ sessoes, missoes: linhas }, escopo)
+    const porId = foco !== null && missoes.some((missao) => missao.id === foco.missionId)
+    // Em foco: o ID em foco; sem ele no banco, a missão da própria sessão no projeto do turno (a sessão cujo
+    // estacionamento local já não guarda o ID).
+    const emFoco = (missao) => (porId
+      ? missao.id === foco.missionId
+      : propria !== null && escopo.projetoAtual !== null && missao.payload?.sessionId === propria.id && missao.payload?.projectId === escopo.projetoAtual)
+    // EN5.5 (K1): a linha do banco só anda na varredura; a missão viva da própria sessão anda no ciclo local a
+    // cada turno. Para ela, dormente é só quando os dois concordam (o movimento mais recente vale), senão a
+    // sessão que voltou a trabalhar ficaria dormente até a varredura seguinte.
+    const vivaLocal = propria !== null && foco !== null && identidadeDaMissaoViva(propria).missionId === foco.missionId ? propria : null
+    const dormenteNoTurno = (missao) => dormente(missao, agora) && (vivaLocal === null || missao.id !== foco.missionId || dormente(vivaLocal, agora))
+    const elegiveis = missoes
+      .map((missao) => ({ missao, focused: emFoco(missao) && !perdeuOLease(missao, propria, foco) }))
+      .filter(({ missao, focused }) => (focused && !dormenteNoTurno(missao)) || solicitados.has(projetoDeclarado(missao.payload?.projectId)))
+    const sessions = elegiveis.map(({ missao, focused }) => ({ id: missao.id, state: missao.state, updatedAt: missao.updatedAt, objective: missao.objective, currentStep: typeof missao.payload.currentStep === 'string' ? missao.payload.currentStep : null, focused }))
+    return { ...local, sessions: [...sessions, ...locaisSemLinha(linhas)] }
   } catch (erro) {
     // Banco fora do ar não derruba o contexto: cai para o ciclo local e anota.
     registrarDegradacao(home, 'missoes.listar', erro)
-    return soLocal()
+    return { ...local, sessions: locaisSemLinha([]) }
   }
 }
 
@@ -148,10 +200,13 @@ function projetosSolicitadosValidos(lista, registroProjetos) {
 export async function montarContexto(casa, options = {}) {
   const registroProjetos = options.registroProjetos ?? null
   const projetosSolicitados = projetosSolicitadosValidos(options.projetosSolicitados, registroProjetos)
+  // EN5.5 (K1): o relógio da dormência. options.agora (ms, Date ou ISO) só existe para quem monta o turno
+  // com relógio próprio; o hook não passa e vale a hora da montagem.
+  const agora = options.agora ?? Date.now()
   const construirContexto = createBuildTurnContext({
     ...fontesFixas,
     loadStructuredContext: (home, opcoes) => carregarContextoEstruturadoDoTurno(home, opcoes, registroProjetos, projetosSolicitados),
-    loadOperationalCycle: (home, opcoes) => carregarCicloDoTurno(home, opcoes, registroProjetos, projetosSolicitados),
+    loadOperationalCycle: (home, opcoes) => carregarCicloDoTurno(home, opcoes, registroProjetos, projetosSolicitados, agora),
     rankMemories: (confirmed, query) => ranquearMemorias(confirmed, { ...query, registroProjetos })
   })
   return construirContexto(casa, options)

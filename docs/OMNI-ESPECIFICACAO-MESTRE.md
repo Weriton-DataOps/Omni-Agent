@@ -163,6 +163,14 @@ projeto estacionado retoma o mesmo ID com a geração seguinte e lease da sessã
 conclui nem cancela missão, e missão concluída ou cancelada no banco não volta a ativa por gravação
 mais nova. Com duas missões ou checkpoints do mesmo projeto, a retomada põe à frente os da própria
 sessão (foco), sem tornar elegível o que o escopo do turno deixa de fora.
+No ciclo vivo, só a missão em foco e com movimento nos últimos 30 dias entra sozinha no turno (K1;
+a de outra sessão ou dormente só pelo canal explícito), escolhida no banco por ID e projeto antes do
+teto. Fechar a sessão mantém a missão no estado de antes, sem lease e sem fechamento (K5). A
+sincronização não encerra nada: a missão fora do ciclo local ou parada há mais de 30 dias vai para a
+lista de candidatas com motivo em `runs/mission-closure-candidates.json` (K9). O estacionamento guarda a
+identidade de todo projeto visitado e recupera os campos do banco na volta; a sessão nova adota a missão
+cujo ID exato o dono cita, e a anterior perde o lease (geração não regride na loja). O resto da EN5.5
+(K2 a K4, K6 a K8, K10 a K25) segue aberto.
 
 ## 6. Personalidade
 
