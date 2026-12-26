@@ -523,6 +523,12 @@ export function ativarConexaoPorProcesso() {
   return desativarConexaoPorProcesso
 }
 
+// Quem liga a conexão por processo só para um trecho (a seção crítica da memória) precisa saber se ela já
+// estava ligada por outro dono (o executável do hook): nesse caso usa a dele e não a desliga no fim.
+export function conexaoPorProcessoAtiva() {
+  return conexoesPorProcesso !== null
+}
+
 export function fecharConexoesPorProcesso() {
   if (conexoesPorProcesso === null) return
   for (const { db } of conexoesPorProcesso.values()) fecharSemLancar(db)

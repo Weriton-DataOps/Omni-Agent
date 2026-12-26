@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { mkdir, mkdtemp, open, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -9,7 +10,9 @@ import {
   caminhoDoCiclo,
   fingerprintSemanticoMelhoria,
   lerCicloOperacional,
+  lerCicloOperacionalSemGravar,
   marcarMelhoriaOperacional,
+  observarEvento,
   prepararDelegacao,
   prepararDelegacaoIdempotente,
   prepararDelegacaoVisivelIdempotente,
@@ -833,5 +836,76 @@ test('janela longa de transicoes preserva os marcos canonicos da delegacao', asy
     assert.match(item.verificationEvidenceFingerprint, /^[a-f0-9]{64}$/)
   } finally {
     await rm(casa, { recursive: true, force: true })
+  }
+})
+
+// EN5.4 r5 · Trava do ciclo. A leitura do ciclo saiu da trava de escrita; estas guardas provam que a
+// trava continua excluindo gravadores, que a trava velha de verdade ainda é recuperada e que o gravador
+// convive com o leitor sem trava, que no Windows faz o rename falhar com EPERM enquanto segura o arquivo.
+test('gravar o ciclo com um leitor sem trava segurando o arquivo espera o leitor soltar, em vez de falhar no rename', async () => {
+  const casa = await home()
+  try {
+    await observarEvento(casa, { eventType: 'tool-success', sessionId: 'sessao-leitor-aberto', evidenceId: 'evento-1', summary: 'primeiro' })
+    const leitor = await open(caminhoDoCiclo(casa), 'r')
+    const soltou = new Promise((resolver) => setTimeout(() => leitor.close().then(resolver), 150))
+    try {
+      await assert.doesNotReject(
+        observarEvento(casa, { eventType: 'tool-success', sessionId: 'sessao-leitor-aberto', evidenceId: 'evento-2', summary: 'segundo' }),
+        'o gravador espera o leitor soltar o arquivo do ciclo'
+      )
+    } finally {
+      await soltou
+    }
+    const { store } = await lerCicloOperacionalSemGravar(casa)
+    assert.deepEqual(store.events.map((item) => item.summary), ['primeiro', 'segundo'])
+  } finally {
+    await rm(casa, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 })
+  }
+})
+
+function gravadorEmOutroProcesso(casa, nome, quantos) {
+  const modulo = new URL('../runtime/ciclo-operacional.mjs', import.meta.url).href
+  const codigo = `
+    const { observarEvento } = await import(${JSON.stringify(modulo)})
+    for (let n = 0; n < ${quantos}; n += 1) {
+      await observarEvento(${JSON.stringify(casa)}, { eventType: 'tool-success', sessionId: ${JSON.stringify(nome)}, evidenceId: ${JSON.stringify(nome)} + '-' + n, summary: ${JSON.stringify(nome)} + ' ' + n })
+    }
+  `
+  return new Promise((resolver) => {
+    const filho = spawn(process.execPath, ['--input-type=module', '-e', codigo], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
+    let erro = ''
+    filho.stderr.on('data', (parte) => { erro += parte })
+    filho.on('close', (saida) => resolver({ saida, erro }))
+  })
+}
+
+test('a trava do ciclo continua excluindo gravadores de processos diferentes: nenhum evento se perde', async () => {
+  const casa = await home()
+  try {
+    await observarEvento(casa, { eventType: 'tool-success', sessionId: 'sessao-semente', evidenceId: 'semente', summary: 'semente' })
+    const resultados = await Promise.all(['a', 'b', 'c'].map((nome) => gravadorEmOutroProcesso(casa, `gravador-${nome}`, 4)))
+    assert.deepEqual(resultados.map((item) => item.saida), [0, 0, 0], resultados.map((item) => item.erro).join('\n'))
+    const { store } = await lerCicloOperacionalSemGravar(casa)
+    assert.equal(store.events.length, 13, 'cada gravação entrou: nenhuma sobrescreveu a outra')
+    assert.equal(new Set(store.events.map((item) => item.evidenceFingerprint)).size, 13)
+    await assert.rejects(stat(join(casa, 'runs', 'operational-cycle.lock')), { code: 'ENOENT' })
+  } finally {
+    await rm(casa, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 })
+  }
+})
+
+test('trava do ciclo velha de verdade (processo morto, mtime além de 10 s) ainda é recuperada pelo gravador', async () => {
+  const casa = await home()
+  try {
+    await observarEvento(casa, { eventType: 'tool-success', sessionId: 'sessao-trava-velha', evidenceId: 'antes', summary: 'antes' })
+    const trava = join(casa, 'runs', 'operational-cycle.lock')
+    await writeFile(trava, 'gravador morto\n', { flag: 'wx' })
+    const velha = new Date(Date.now() - 11_000)
+    await utimes(trava, velha, velha)
+    await assert.doesNotReject(observarEvento(casa, { eventType: 'tool-success', sessionId: 'sessao-trava-velha', evidenceId: 'depois', summary: 'depois' }))
+    assert.equal((await lerCicloOperacionalSemGravar(casa)).store.events.length, 2)
+    await assert.rejects(stat(trava), { code: 'ENOENT' }, 'a trava recuperada foi solta no fim')
+  } finally {
+    await rm(casa, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 })
   }
 })

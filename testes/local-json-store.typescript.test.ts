@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { pbkdf2 } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -97,6 +99,38 @@ test('file lock mantem token vivo por heartbeat e nao e roubado quando ultrapass
     assert.equal(document.token, first.token)
   } finally {
     await first.release()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+// Sob CPU disputada, cada ida ao pool de threads do fs custa uma fatia de escalonamento enquanto os outros
+// esperam a trava. Criar e remover o arquivo da trava não passa pelo pool: com o pool inteiro ocupado por
+// derivação de chave, a trava nasce e some antes de o pool soltar a primeira tarefa.
+test('file lock cria e remove o arquivo sem esperar o pool de threads do fs', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'omni-pool-lock-'))
+  const path = join(directory, 'nested', 'shared.lock')
+  const order: string[] = []
+  const poolSize = Number(process.env.UV_THREADPOOL_SIZE) || 4
+  try {
+    const pool = Promise.all(Array.from({ length: poolSize }, () => new Promise<void>((resolve, reject) => {
+      pbkdf2('omni', 'pool', 2_000_000, 64, 'sha512', (error) => {
+        if (!order.includes('pool livre')) order.push('pool livre')
+        if (error) reject(error)
+        else resolve()
+      })
+    })))
+    const lock = await acquireLocalFileLock(path, {
+      acquisitionTimeoutMs: 1_000,
+      retryDelayMs: 2,
+      staleLockMs: 1_000,
+      heartbeatMs: 100
+    })
+    order.push(existsSync(path) ? 'trava criada' : 'trava ausente')
+    await lock.release()
+    order.push(existsSync(path) ? 'trava presa' : 'trava solta')
+    await pool
+    assert.deepEqual(order, ['trava criada', 'trava solta', 'pool livre'])
+  } finally {
     await rm(directory, { recursive: true, force: true })
   }
 })

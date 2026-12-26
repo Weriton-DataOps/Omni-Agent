@@ -432,6 +432,9 @@ const MAPA = Object.freeze({
   'servicos/whatsapp/omni/terceiros.mjs': { caminho: 'WhatsApp, sexto juiz (antes e recibo pelo executarEfeitoComAutoridade)', posicoes: ['antes-do-efeito', 'despacho'], protege: true },
   'servicos/whatsapp/omni/aprovacoes.mjs': { caminho: 'WhatsApp, sétimo juiz', posicoes: ['antes-do-efeito', 'despacho', 'recibo'], protege: true },
   'scripts/omni-actions.mjs': { caminho: 'visita: aprovacao, usar e recibo do sétimo juiz', posicoes: [], protege: true },
+  // EN5.5c (K6): o primeiro efeito depois da retomada passa pelos três momentos do executarEfeitoComAutoridade,
+  // sem consulta de fora (a do turno antigo é recusada); a posição vem de lá.
+  'runtime/missao-ciclo-de-vida.mjs': { caminho: 'retomada da missão (K6): reconsulta antes do primeiro efeito', posicoes: [], protege: true },
   'runtime/porta-delegacao.mjs': { caminho: 'delegado', posicoes: ['despacho'], protege: false },
   'runtime/casa/carteiro.mjs': { caminho: 'Actions', posicoes: ['despacho'], protege: false },
   'runtime/servir.mjs': { caminho: 'liga o carteiro ao registro da casa', posicoes: [], protege: false }

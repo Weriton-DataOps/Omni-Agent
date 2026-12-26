@@ -54,6 +54,8 @@ interface Capability {
 interface StructuredCheckpoint {
   readonly id: string
   readonly createdAt: string
+  // EN5.5 (foco): checkpoint da própria sessão no projeto do turno, marcado por loadStructuredContext.
+  readonly focused: boolean
   readonly task: { readonly objective: string; readonly scope: readonly string[] }
   readonly state: {
     readonly summary: string
@@ -81,6 +83,26 @@ interface LiveSession {
   readonly updatedAt: string
   readonly objective: string | null
   readonly currentStep: string | null
+  // EN5.5 (foco): missão viva da própria sessão no projeto do turno, marcada por loadOperationalCycle.
+  readonly focused: boolean
+  // EN5.5b (comparação explícita): item de outro projeto pedido pelo ID do registro; entra como consulta.
+  readonly requested: boolean
+  // EN5.5c (K16): último visto (cópia local) com a fonte das missões fora; nunca apresentado como atual.
+  readonly uncertain: boolean
+  // EN5.5c (K15): espera explícita gravada na missão (qual dependência ou decisão e quando reavaliar).
+  readonly waiting: WaitingState | null
+}
+
+interface WaitingState {
+  readonly kind: 'decisao' | 'dependencia'
+  readonly ref: string
+  readonly reevaluateAt: string | null
+}
+
+// EN5.5c (K16): estado da fonte das missões neste turno; incerto traz a lista do que falta.
+interface MissionSource {
+  readonly uncertain: boolean
+  readonly missing: readonly string[]
 }
 
 interface Shortcut {
@@ -215,6 +237,7 @@ function parseStructuredContext(value: unknown): StructuredContext {
     return {
       id: nonEmptyText(item.id, `checkpoints[${index}].id`),
       createdAt: nonEmptyText(item.createdAt, `checkpoints[${index}].createdAt`),
+      focused: item.focused === true,
       task: {
         objective: text(task.objective, `checkpoints[${index}].task.objective`),
         scope: stringArray(task.scope, `checkpoints[${index}].task.scope`)
@@ -248,9 +271,54 @@ function parseLiveSessions(value: unknown): readonly LiveSession[] {
       state: nonEmptyText(item.state, `sessions[${index}].state`),
       updatedAt: nonEmptyText(item.updatedAt, `sessions[${index}].updatedAt`),
       objective: typeof item.objective === 'string' ? item.objective : null,
-      currentStep: typeof item.currentStep === 'string' ? item.currentStep : null
+      currentStep: typeof item.currentStep === 'string' ? item.currentStep : null,
+      focused: item.focused === true,
+      requested: item.requested === true,
+      uncertain: item.uncertain === true,
+      waiting: parseWaiting(item.waiting)
     }
   })
+}
+
+function parseWaiting(value: unknown): WaitingState | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  const item = value as Readonly<Record<string, unknown>>
+  if (typeof item.ref !== 'string' || !item.ref.trim()) return null
+  return {
+    kind: item.kind === 'decisao' ? 'decisao' : 'dependencia',
+    ref: item.ref,
+    reevaluateAt: typeof item.reevaluateAt === 'string' ? item.reevaluateAt : null
+  }
+}
+
+function parseMissionSource(value: unknown): MissionSource {
+  const root = object(value, 'Ciclo operacional')
+  const source = root.missionSource
+  if (source === null || typeof source !== 'object' || Array.isArray(source)) return { uncertain: false, missing: [] }
+  const item = source as Readonly<Record<string, unknown>>
+  const missing = Array.isArray(item.missing) ? item.missing.filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '') : []
+  return { uncertain: item.state === 'uncertain', missing }
+}
+
+// EN5.5c (K15): a espera vai como fato do trabalho; a data só informa quando reavaliar, não dispara nada.
+function waitingText(waiting: WaitingState): string {
+  const what = waiting.kind === 'decisao' ? 'decisão' : 'dependência'
+  const when = waiting.reevaluateAt ? `; reavaliar a partir de ${waiting.reevaluateAt.slice(0, 10)}` : ''
+  return `Em espera (${what}): ${JSON.stringify(waiting.ref)}${when}.`
+}
+
+// EN5.5c (K16): curto o bastante para a cota de alta prioridade da fast; sempre o primeiro da continuidade.
+function uncertainSourceText(source: MissionSource): string {
+  const missing = source.missing.length > 0 ? source.missing.join('; ') : 'fonte das missões'
+  return `Missões em estado incerto: a fonte não respondeu. Falta: ${missing}. O que segue é o último visto, não o atual.`
+}
+
+// EN5.5b: até duas missões de projeto pedido explicitamente entram por turno, como consulta.
+const REQUESTED_PROJECT_LIMIT = 2
+
+// EN5.5 (foco): o item em foco vem antes; o resto segue a ordem de hoje.
+function focusFirst(left: { readonly focused: boolean }, right: { readonly focused: boolean }): number {
+  return Number(right.focused) - Number(left.focused)
 }
 
 function parseMemoryStore(value: unknown): readonly unknown[] {
@@ -360,7 +428,9 @@ function selectContinuity(store: StructuredContext, intent: string): {
       ].join(' '))
     }))
     .filter((entry) => wantsContinuity || entry.overlap >= 2)
+    // EN5.5 (foco): o checkpoint em foco ordena primeiro, mas não fura o filtro acima.
     .sort((left, right) =>
+      focusFirst(left.checkpoint, right.checkpoint) ||
       right.overlap - left.overlap || Date.parse(right.checkpoint.createdAt) - Date.parse(left.checkpoint.createdAt)
     )
   const selected = checkpoints[0]?.checkpoint ?? null
@@ -485,6 +555,7 @@ export function createBuildTurnContext(sources: TurnContextSources) {
     const architecture = parseArchitecture(rawArchitecture)
     const structuredContext = parseStructuredContext(rawStructuredContext)
     const liveSessions = parseLiveSessions(rawOperationalCycle)
+    const missionSource = parseMissionSource(rawOperationalCycle)
     const learnedRules = parseInstructions(rawLearnedRules, 'rules')
     const learnedProcedures = parseInstructions(rawLearnedProcedures, 'procedures')
     const query = queryFrom(options, intent)
@@ -518,18 +589,45 @@ export function createBuildTurnContext(sources: TurnContextSources) {
     // EN5.3 (C4): loadOperationalCycle recebeu a sessão e o projeto do turno e devolveu só as sessões do
     // escopo (a própria e as do projeto resolvido pelo registro). A continuidade viva é a mais recente
     // ENTRE ELAS, nunca a mais recente de qualquer projeto.
+    // EN5.5 (foco): a missão em foco (a viva da própria sessão no projeto do turno) vem antes da recência.
     const scopedLiveSessions = liveSessions.filter((item) => item.state !== 'closed')
     const liveSession = [...scopedLiveSessions]
-      .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))[0]
+      .sort((left, right) => focusFirst(left, right) || Date.parse(right.updatedAt) - Date.parse(left.updatedAt))[0]
     if (liveSession?.objective && (CONTINUITY_PATTERN.test(intent) || textOverlap(intent, liveSession.objective) > 0)) {
+      // EN5.5c (K16): com a fonte fora, o item local é o último visto, não confirmado; nunca "Objetivo vivo".
       const liveItems: ProjectedItem[] = [
-        { id: `live:${liveSession.id}:objective`, text: `Objetivo vivo: ${JSON.stringify(liveSession.objective)}` },
+        liveSession.uncertain
+          ? { id: `live:${liveSession.id}:objective`, text: `Último objetivo visto (não confirmado): ${JSON.stringify(liveSession.objective)}` }
+          : { id: `live:${liveSession.id}:objective`, text: `Objetivo vivo: ${JSON.stringify(liveSession.objective)}` },
+        ...(liveSession.waiting ? [{ id: `live:${liveSession.id}:waiting`, text: waitingText(liveSession.waiting) }] : []),
         ...(liveSession.currentStep
-          ? [{ id: `live:${liveSession.id}:step`, text: `Passo atual: ${JSON.stringify(liveSession.currentStep)}` }]
+          ? [{ id: `live:${liveSession.id}:step`, text: liveSession.uncertain ? `Último passo visto (não confirmado): ${JSON.stringify(liveSession.currentStep)}` : `Passo atual: ${JSON.stringify(liveSession.currentStep)}` }]
           : [])
       ]
-      continuity.fast = [...liveItems.slice(0, 1), ...continuity.fast]
+      continuity.fast = [...liveItems.slice(0, liveSession.waiting ? 2 : 1), ...continuity.fast]
       continuity.deep = [...liveItems, ...continuity.deep]
+    }
+    // EN5.5c (K16): a fonte das missões não respondeu: o turno diz o que falta antes de qualquer item da missão.
+    if (missionSource.uncertain) {
+      const notice: ProjectedItem = { id: 'live:mission-source:uncertain', text: uncertainSourceText(missionSource) }
+      continuity.fast = [notice, ...continuity.fast]
+      continuity.deep = [notice, ...continuity.deep]
+    }
+    // EN5.5b (comparação explícita entre projetos): o dono citou o ID de outro projeto do registro; a missão
+    // viva dele entra como consulta, depois da missão em foco, sem tomar o foco nem conceder posse.
+    const requestedItems: ProjectedItem[] = scopedLiveSessions
+      .filter((item) => item.requested && item !== liveSession && item.objective)
+      .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))
+      .slice(0, REQUESTED_PROJECT_LIMIT)
+      .map((item) => ({ id: `requested:${item.id}:objective`, text: `Projeto pedido (consulta, sem posse): ${JSON.stringify(item.objective)}` }))
+    if (requestedItems.length > 0) {
+      const afterLive = (items: readonly ProjectedItem[]): ProjectedItem[] => {
+        const liveCount = items.findIndex((item) => !item.id.startsWith('live:'))
+        const cut = liveCount === -1 ? items.length : liveCount
+        return [...items.slice(0, cut), ...requestedItems, ...items.slice(cut)]
+      }
+      continuity.fast = afterLive(continuity.fast)
+      continuity.deep = afterLive(continuity.deep)
     }
     const routing = decideRoute(intent, continuity.checkpointId)
     const deepCapabilities = selectCapabilities(catalog, intent, policy.paths.deep.capabilityLimit)
