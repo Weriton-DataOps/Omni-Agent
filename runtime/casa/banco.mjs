@@ -177,6 +177,18 @@ const DDL_MIGRACOES = `CREATE TABLE IF NOT EXISTS _migracoes (
     aplicada_em TEXT NOT NULL
   )`
 
+// O que falta migrar e se o banco esta vazio, na MESMA fotografia. Lidas em duas consultas soltas, outro
+// processo podia concluir a migracao entre elas: sobrava pendente com banco nao vazio, a abertura tomava
+// o banco por atrasado e o abria somente leitura, e a primeira escrita estourava readonly (G5, #57).
+function fotografiaDoEsquema(db, migracoes) {
+  db.exec('BEGIN')
+  try {
+    return { pendentes: migracoesPendentes(db, migracoes), vazio: bancoVazio(db) }
+  } finally {
+    db.exec('COMMIT')
+  }
+}
+
 function bancoVazio(db) {
   return !db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get()
 }
@@ -285,8 +297,8 @@ export function abrirBanco(arquivo, migracoes = [], env = process.env) {
   let db = abrirComEspera(DatabaseSync, arquivo)
   try {
     let preparada = false
-    let pendentes = migracoesPendentes(db, migracoes)
-    if (pendentes.length > 0 && bancoVazio(db)) {
+    let { pendentes, vazio } = fotografiaDoEsquema(db, migracoes)
+    if (pendentes.length > 0 && vazio) {
       prepararConexao(db)
       preparada = true
       aplicarNaTrava(db, migracoes, { soSeVazio: true })
