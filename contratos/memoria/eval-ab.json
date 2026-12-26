@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "contract": "omni-memoria-eval-ab-v1",
+  "origem": "04·M14 (AC31). Contrato e avaliador puro prontos; as rodadas dependem do protocolo de medição do 08 (linha de base EN0.2, escada EN5.15) e da avaliação que discrimina do 10 lote 3 (EN5.8: holdout, rubrica prévia, custo por rodada).",
+  "bracos": ["com-memoria", "sem-memoria"],
+  "mesmasCondicoes": ["fixture", "modelo", "condicoes"],
+  "casosObrigatorios": ["atualizacao", "reversao", "nao-repetir-erro-de-execucao"],
+  "metricas": ["recall", "respostaCorreta", "abstencaoComMemoriaIncompleta", "erro", "retrabalho", "naoRegressao"],
+  "repeticoesMinimas": 5,
+  "ruido": {
+    "metodo": "diferenca-de-proporcoes",
+    "errosPadrao": 2,
+    "nota": "efeito só quando a diferença entre os braços passa de 2 erros padrão; abaixo disso é ruído e nada se afirma"
+  },
+  "erroSemPromessaAbsoluta": {
+    "metodo": "regra-de-tres",
+    "nota": "0 erro observado em n rodadas vira limite superior de 3/n com 95%, nunca ausência de erro"
+  }
+}

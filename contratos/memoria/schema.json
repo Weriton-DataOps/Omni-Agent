@@ -65,6 +65,7 @@
         "unitId": { "type": "string", "minLength": 1 },
         "version": { "type": "integer", "minimum": 1 },
         "supersedes": { "type": "string", "pattern": "^mem-" },
+        "restoredFrom": { "type": "string", "pattern": "^arc-" },
         "conflict": {
           "type": "object",
           "required": ["currentId", "reason", "detectedAt"],

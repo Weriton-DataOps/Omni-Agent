@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto'
 
 import { pareceConterSegredo, registrarMemoriaAnalisada } from './memoria.mjs'
+import { guardarNaSessao } from './memoria-sessao.mjs'
+import { normalizarNome, resolverProjeto } from './percepcao/projetos.mjs'
 import { registrarRecibo } from './recibos-evolucao.mjs'
 import { ownerStatement } from '../dist/core/personality/owner-feedback.js'
 import { declaredProjectFact, isTransientMemory } from '../dist/core/memory/extraction-signals.js'
@@ -80,11 +82,74 @@ function escopoValido(scope) {
   )
 }
 
-export function analisarExperiencia(texto, { scope = { type: 'user' } } = {}) {
-  return analisarExperiencias(texto, { scope })[0] ?? { result: 'discarded', reason: 'no-memory-signal' }
+// Texto comparável com os nomes do registro: mesma normalização do registro (caixa, espaços; acento conta)
+// e pontuação vira espaço, para o nome casar como frase inteira e nunca como pedaço de palavra.
+function paraBusca(valor) {
+  const nome = normalizarNome(valor)
+  return nome ? nome.replace(/[^\p{L}\p{N}]+/gu, ' ').trim() : ''
 }
 
-export function analisarExperiencias(texto, { scope = { type: 'user' } } = {}) {
+/**
+ * EN5.4 (04·M5) · Projeto de que a frase fala, pelo registro de projetos do EN5.3 (a mesma fonte do turno):
+ * os nomes e apelidos do registro citados na frase, cada um resolvido por resolverProjeto({ nome }). Um
+ * projeto só, resolvido: { estado: 'resolvido', projetoId }. Nome que o registro dá a dois projetos, ou
+ * dois projetos citados: { estado: 'ambiguo-pendente' }. Nenhum citado: null. Não há regra por palavra.
+ */
+function projetoCitado(registro, original) {
+  if (!registro || !Array.isArray(registro.projetos) || registro.projetos.length === 0) return null
+  const frase = ` ${paraBusca(original)} `
+  const nomes = new Set()
+  for (const projeto of registro.projetos) {
+    for (const nome of [projeto.nome, ...(Array.isArray(projeto.nomes) ? projeto.nomes : [])]) {
+      const alvo = paraBusca(nome)
+      if (alvo && frase.includes(` ${alvo} `)) nomes.add(nome)
+    }
+  }
+  if (nomes.size === 0) return null
+  const resolucoes = [...nomes].map((nome) => resolverProjeto(registro, { nome }))
+  const ids = new Set(resolucoes.flatMap((resolucao) => resolucao.candidatos))
+  if (ids.size === 1 && resolucoes.every((resolucao) => resolucao.estado === 'resolvido')) {
+    return { estado: 'resolvido', projetoId: resolucoes[0].projetoId }
+  }
+  return { estado: 'ambiguo-pendente', candidatos: [...ids].sort() }
+}
+
+/**
+ * Escopo da frase na escrita. Fato declarado de projeto ("o banco do X usa ...") resolve o nome X pelo
+ * registro; preferência que cita um projeto do registro fica nele. Sem registro, o comportamento de antes
+ * (o fato leva o nome; o resto, o escopo pedido). Ambíguo ou desconhecido com registro: fica pendente, sem
+ * autoconfirmar, e nunca escolhe um projeto.
+ */
+function escopoDaFrase(original, fact, scope, registro) {
+  const temRegistro = Boolean(registro && Array.isArray(registro.projetos) && registro.projetos.length)
+  if (fact) {
+    if (!temRegistro) return { scope: { type: 'project', id: fact.project }, razoes: [], pendente: false }
+    const resolucao = resolverProjeto(registro, { nome: fact.project })
+    return resolucao.estado === 'resolvido'
+      ? { scope: { type: 'project', id: resolucao.projetoId }, razoes: ['project-scope-from-registry'], pendente: false }
+      : { scope: { type: 'project', id: fact.project }, razoes: ['project-scope-pending'], pendente: true }
+  }
+  const citado = projetoCitado(registro, original)
+  if (!citado) return { scope, razoes: [], pendente: false }
+  if (citado.estado === 'resolvido') {
+    return { scope: { type: 'project', id: citado.projetoId }, razoes: ['project-scope-from-registry'], pendente: false }
+  }
+  return { scope, razoes: ['project-scope-pending'], pendente: true }
+}
+
+const DURACAO_DE_SESSAO = 'sessao'
+
+export function analisarExperiencia(texto, { scope = { type: 'user' }, registroProjetos = null, duracao = null } = {}) {
+  return analisarExperiencias(texto, { scope, registroProjetos, duracao })[0] ?? { result: 'discarded', reason: 'no-memory-signal' }
+}
+
+/**
+ * Opções: scope (escopo pedido), registroProjetos (EN5.3; resolve o projeto citado na escrita) e duracao
+ * ('sessao' é o sinal estruturado de que tudo o que a mensagem declara vale só para a sessão: 04·M6).
+ * Unidade só da sessão sai como { result: 'session', text, type, reason } e nunca como 'validated'.
+ */
+export function analisarExperiencias(texto, { scope = { type: 'user' }, registroProjetos = null, duracao = null } = {}) {
+  const soDaSessao = duracao === DURACAO_DE_SESSAO
   const bruto = typeof texto === 'string' ? texto.trim() : ''
   if (!bruto) return [{ result: 'discarded', reason: 'empty' }]
   if (bruto.startsWith('/')) return [{ result: 'discarded', reason: 'command' }]
@@ -100,18 +165,26 @@ export function analisarExperiencias(texto, { scope = { type: 'user' } } = {}) {
     original = ownerStatement(original).trim()
     if (!original) return []
     const normalized = normalizar(original)
-    if (isTransientMemory(original)) return [{ result: 'transient', reason: 'explicitly-transient' }]
     // A question can contain words such as "posso", "salvar" or "lembrar"
     // without defining anything durable.  Retain explicit statements in a
     // mixed message, but never turn a bare question into a permanent fact.
-    if (/\?\s*$/u.test(original)) return []
-    const fact = declaredProjectFact(original)
+    const pergunta = /\?\s*$/u.test(original)
+    const fact = pergunta ? null : declaredProjectFact(original)
     const signal = fact ? { type: 'semantic', confidence: 0.9, importance: 0.8 } : SINAIS.find((candidate) => candidate.pattern.test(normalized))
+    // EN5.4 (04·M6): com o sinal estruturado de sessão, toda declaração da mensagem fica na sessão, diga-se
+    // como se disser; sem ele, a palavra-chave de transitoriedade de antes continua valendo (S4).
+    if (soDaSessao) {
+      if (pergunta || original.length < 12 || original.length > 800) return []
+      return [{ result: 'session', reason: 'structured-session-scope', text: original, type: signal?.type ?? 'semantic' }]
+    }
+    if (isTransientMemory(original)) return [{ result: 'transient', reason: 'explicitly-transient', ...(signal && !pergunta ? { text: original, type: signal.type } : {}) }]
+    if (pergunta) return []
     if (!signal) return []
     if (/\b(?:so nesta sessao|somente nesta sessao|so agora|hoje apenas|temporariamente)\b/.test(normalized)) {
-      return [{ result: 'transient', reason: 'explicitly-transient' }]
+      return [{ result: 'transient', reason: 'explicitly-transient', text: original, type: signal.type }]
     }
     if (original.length < 12 || original.length > 800) return []
+    const escopo = escopoDaFrase(original, fact, scope, registroProjetos)
 
     const specificity = Math.min(1, Math.max(0.35, original.length / 240))
     const score = arredondar(signal.confidence * 0.5 + signal.importance * 0.35 + specificity * 0.15)
@@ -121,34 +194,54 @@ export function analisarExperiencias(texto, { scope = { type: 'user' } } = {}) {
       result: 'validated',
       text: original,
       type: signal.type,
-      scope: fact ? { type: 'project', id: fact.project } : scope,
+      scope: escopo.scope,
       confidence: arredondar(signal.confidence),
       importance: arredondar(signal.importance),
       score,
-      autoConfirm: explicitDeclaration && score >= 0.72,
+      autoConfirm: explicitDeclaration && score >= 0.72 && !escopo.pendente,
       source: 'user-prompt-pipeline-v2',
       evidenceKind: explicitDeclaration ? 'owner-declaration' : 'observed-user-signal',
       validationReasons: [
         'persistent-language-signal',
         `pipeline-score:${score.toFixed(2)}`,
-        ...(explicitDeclaration ? ['owner-declaration-auto-confirmed'] : [])
+        ...escopo.razoes,
+        ...(explicitDeclaration && !escopo.pendente ? ['owner-declaration-auto-confirmed'] : [])
       ]
     }]
   })
   return analyses.length ? analyses : [{ result: 'discarded', reason: 'no-memory-signal' }]
 }
 
+// O registro de projetos vem pronto (registroProjetos) ou por um leitor (lerRegistroProjetos, o mesmo em
+// cache do turno). Registro ilegível não derruba a escrita: a frase segue sem resolver projeto, como antes
+// do registro, e quem lê o registro no turno (percepcao-projeto) já anota a degradação.
+async function registroDaEscrita(options) {
+  if (options.registroProjetos) return options.registroProjetos
+  if (typeof options.lerRegistroProjetos !== 'function') return null
+  try {
+    return await options.lerRegistroProjetos()
+  } catch {
+    return null
+  }
+}
+
 export async function processarExperiencia(casa, texto, options = {}) {
-  const analyses = analisarExperiencias(texto, options)
+  const registroProjetos = await registroDaEscrita(options)
+  const analyses = analisarExperiencias(texto, { ...options, registroProjetos })
+  // EN5.4 (04·M6): o que vale só para a sessão fica no escopo dela (arquivo efêmero da sessão) e nunca
+  // chega a registrar(): 0 escrita no omni.db e no memory.json. Sem ID de sessão, só não persiste.
+  const daSessao = analyses.filter((analysis) => (analysis.result === 'session' || analysis.result === 'transient') && analysis.text)
+  const sessao = daSessao.length ? guardarNaSessao(casa, options.sessionId, daSessao) : null
   const valid = analyses.filter((analysis) => analysis.result === 'validated')
   if (!valid.length) {
     const analysis = analyses[0]
     return {
-      result: analysis.result,
+      result: sessao?.result === 'session-scoped' ? 'session-scoped' : analysis.result === 'session' ? 'transient' : analysis.result,
       reason: analysis.reason,
       score: analysis.score ?? null,
       classification: null,
       memory: null,
+      sessionMemories: sessao?.memories ?? [],
       pipelineVersion: MEMORY_WRITE_PIPELINE_VERSION
     }
   }
@@ -184,6 +277,7 @@ export async function processarExperiencia(casa, texto, options = {}) {
     classifications: valid.map((item) => item.type),
     memory: stored[0].memory,
     memories: stored.map((item) => item.memory),
+    sessionMemories: sessao?.memories ?? [],
     pipelineVersion: MEMORY_WRITE_PIPELINE_VERSION
   }
 }

@@ -277,6 +277,7 @@ export async function lerRegistroProjetos(casa, { lerArquivo = readFile } = {}) 
 export function criarLeitorRegistroProjetos(casa, { lerArquivo = readFile, statArquivo = stat } = {}) {
   const caminho = caminhoDoRegistroProjetos(casa)
   let cache = null
+  let emVoo = null
   return async function lerComCache() {
     let info
     try {
@@ -290,9 +291,18 @@ export function criarLeitorRegistroProjetos(casa, { lerArquivo = readFile, statA
     }
     const marca = `${info.mtimeMs}:${info.size}`
     if (cache?.marca === marca) return cache.registro
-    const registro = await lerRegistroProjetos(casa, { lerArquivo })
-    cache = { marca, registro }
-    return registro
+    // EN5.4 (04·M5): o pipeline de memória e o observador pedem o registro juntos no mesmo evento; a
+    // segunda chamada espera a leitura que já está em voo, e o turno segue lendo o arquivo uma vez só.
+    if (emVoo?.marca === marca) return emVoo.promessa
+    const promessa = lerRegistroProjetos(casa, { lerArquivo })
+    emVoo = { marca, promessa }
+    try {
+      const registro = await promessa
+      cache = { marca, registro }
+      return registro
+    } finally {
+      if (emVoo?.promessa === promessa) emVoo = null
+    }
   }
 }
 

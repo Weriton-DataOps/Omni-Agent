@@ -26,6 +26,7 @@ import {
   textoDaMemoria
 } from './casa/loja-memoria.mjs'
 import { escreverAtomico, lerSeExistir, situacaoDaProjecao } from './casa/projecao.mjs'
+import { normalizarCaminho, resolverProjeto } from './percepcao/projetos.mjs'
 
 export const MEMORY_SCHEMA_VERSION = 4
 export const MEMORY_GC_POLICY_VERSION = 1
@@ -107,7 +108,58 @@ export function pareceConterSegredo(texto) {
     /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:]+:[^\s@]+@/i
   ]
   if (formatos.some((padrao) => padrao.test(texto))) return true
-  return /\b(?:senha|password|token|secret|api[_ -]?key|chave)\b\s*(?:é|e|:|=)\s*["']?[^\s,;"']{12,}/i.test(texto)
+  if (/\b(?:senha|password|token|secret|api[_ -]?key|chave)\b\s*(?:é|e|:|=)\s*["']?[^\s,;"']{12,}/i.test(texto)) return true
+  // EN5.4 (04·M13): "a senha do painel é X" — até três palavras entre o nome do segredo e o valor.
+  return /\b(?:senha|password|token|secret|api[_ -]?key|chave)\b(?:\s+[\p{L}\p{N}_.-]+){1,3}?\s*(?:é|:|=)\s*["']?[^\s,;"']{12,}/iu.test(texto)
+}
+
+// EN5.4 (04·M13) · Dado pessoal sai do texto antes de virar memória: e-mail, CPF, CNPJ e telefone viram
+// marcadores. O telefone exige formato de telefone (parênteses no DDD, +país, ou DDD-número com hífen) ou
+// uma sequência solta de 10 a 11 dígitos; datas, versões, IPs e caminhos não casam.
+const DADOS_PESSOAIS = [
+  [/[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu, '[e-mail]'],
+  [/(?<![\d./-])\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}(?![\d./-])/g, '[documento]'],
+  [/(?<![\d./-])\d{3}\.\d{3}\.\d{3}-\d{2}(?![\d./-])/g, '[documento]'],
+  [/(?:\+\d{2}\s?)?\(\d{2}\)\s?9?\d{4}[\s-]?\d{4}(?![\d])/g, '[telefone]'],
+  [/\+\d{2}\s?\d{2}\s?9?\d{4}[\s-]?\d{4}(?![\d])/g, '[telefone]'],
+  [/(?<![\d./:\\-])\d{2}\s9?\d{4}-\d{4}(?![\d./-])/g, '[telefone]'],
+  [/(?<![\w./:\\-])\d{10,11}(?![\w./\\-])/g, '[telefone]']
+]
+
+// Fala de conversa: "[hora] Nome: texto", "Nome: texto" ou "- Nome: texto" no começo da linha. Conversa
+// crua = 3 ou mais falas, de 2 ou mais falantes, com algum falante que volta (diálogo, não lista de itens).
+const FALA = /^\s*(?:\[[^\]\n]{1,40}\]\s*)?(?:-\s*)?([\p{L}][\p{L}\p{N} ._'-]{0,30}?):\s+(\S.*)$/u
+const LIMITE_DO_RESUMO = 240
+
+function conversaCrua(texto) {
+  const falas = texto.split(/\r?\n/).map((linha) => linha.match(FALA)).filter(Boolean)
+  if (falas.length < 3) return null
+  const falantes = falas.map((fala) => fala[1].trim().toLowerCase())
+  const distintos = new Set(falantes)
+  if (distintos.size < 2 || distintos.size === falantes.length) return null
+  return { falas: falas.length, falantes: distintos.size, primeira: falas[0][2].trim() }
+}
+
+/**
+ * EN5.4 (04·M13) · O texto que vira memória, sem dado pessoal e sem conversa crua: a conversa colada vira
+ * um resumo (contagem de falas e falantes e o começo da primeira fala, sem nomes), e o dado pessoal vira
+ * marcador. Devolve { texto, motivos } — motivos vazios quando nada mudou. Segredo não passa por aqui:
+ * quem chama recusa antes (pareceConterSegredo).
+ */
+export function resumoSeguro(bruto) {
+  let texto = String(bruto ?? '').trim()
+  const motivos = []
+  const conversa = conversaCrua(texto)
+  if (conversa) {
+    const trecho = conversa.primeira.replace(/\s+/g, ' ')
+    texto = `Resumo de conversa (${conversa.falas} falas, ${conversa.falantes} participantes): ${trecho}`
+    if (texto.length > LIMITE_DO_RESUMO) texto = `${texto.slice(0, LIMITE_DO_RESUMO - 1).trimEnd()}…`
+    motivos.push('raw-conversation-summarized')
+  }
+  let redigido = texto
+  for (const [padrao, marcador] of DADOS_PESSOAIS) redigido = redigido.replace(padrao, marcador)
+  if (redigido !== texto) motivos.push('personal-data-redacted')
+  return { texto: redigido, motivos }
 }
 
 function registroValido(item, status) {
@@ -875,11 +927,13 @@ function versaoVigenteQueSubstitui(memoria, chave) {
 }
 
 async function registrar(casa, entrada) {
-  const text = entrada.text.trim()
-  if (!text) return { result: 'ignored', memory: null }
-  if (pareceConterSegredo(text)) {
+  const bruto = entrada.text.trim()
+  if (!bruto) return { result: 'ignored', memory: null }
+  if (pareceConterSegredo(bruto)) {
     return { result: 'refused', memory: null, reason: 'possible-secret' }
   }
+  // EN5.4 (04·M13): a memória guarda o resumo seguro, nunca a conversa crua nem o dado pessoal.
+  const { texto: text, motivos: motivosDoResumo } = resumoSeguro(bruto)
   // EN5.4 (M1): ID de ocorrência (sessão + evento), distinto do hash do texto. O mesmo evento reenviado
   // (hook e varredura sobre o mesmo prompt, replay) é idempotente: não soma ocorrência nem confirma.
   const ocorrencia = typeof entrada.occurrenceId === 'string' && entrada.occurrenceId ? entrada.occurrenceId : null
@@ -975,10 +1029,10 @@ async function registrar(casa, entrada) {
       occurrences: 1,
       projectId: entrada.scope.type === 'project' ? (entrada.scope.id ?? null) : null,
       validation: vigente
-        ? { status: 'pending', reasons: [...(entrada.validation?.reasons ?? []), 'conflict-with-current-version'] }
-        : entrada.validation ?? {
-          status: entrada.status === 'confirmed' ? 'confirmed' : 'validated',
-          reasons: []
+        ? { status: 'pending', reasons: [...(entrada.validation?.reasons ?? []), ...motivosDoResumo, 'conflict-with-current-version'] }
+        : {
+          status: entrada.validation?.status ?? (entrada.status === 'confirmed' ? 'confirmed' : 'validated'),
+          reasons: [...(entrada.validation?.reasons ?? []), ...motivosDoResumo]
         },
       evidence: [evidencia(agora)],
       createdAt: agora,
@@ -1169,6 +1223,7 @@ export async function atualizarMemoria(casa, id, text) {
     const previous = [...memoria.confirmed, ...memoria.candidates].find((item) => item.id === id)
     if (!previous) return { result: 'not-found', memory: null }
     const agora = new Date().toISOString()
+    const resumido = resumoSeguro(normalizedText)
     // EN5.4 (04 §45): a nova versão mantém a unidade, sobe a versão e aponta a que ela substitui.
     const { conflict: _conflitoAnterior, ...anterior } = previous
     const replacement = {
@@ -1177,13 +1232,13 @@ export async function atualizarMemoria(casa, id, text) {
       unitId: unidadeDaMemoria(previous),
       version: (Number.isInteger(previous.version) ? previous.version : 1) + 1,
       supersedes: previous.id,
-      text: normalizedText,
+      text: resumido.texto,
       source: 'explicit-memory-update',
       confidence: previous.status === 'confirmed' ? 1 : previous.confidence,
       occurrences: 1,
       validation: {
         status: previous.status === 'confirmed' ? 'confirmed' : 'validated',
-        reasons: [...previous.validation.reasons, 'explicit-owner-update']
+        reasons: [...previous.validation.reasons, 'explicit-owner-update', ...resumido.motivos]
       },
       evidence: [{ kind: 'explicit-owner-update', recordedAt: agora }],
       createdAt: agora,
@@ -1222,6 +1277,143 @@ export async function marcarMemoriaObsoleta(casa, id, reason = 'explicit-owner-o
     retirarAtiva(memoria, item.id)
     await gravar(casa, memoria)
     return { result: 'obsolete', memory: item, archived: true }
+  } finally {
+    await liberar()
+  }
+}
+
+// EN5.4 (04·M23) · Lápide intencional: descarte do dono e obsolescência (inclusive por privacidade). Essas
+// nunca voltam, nem pelo caminho de propósito; as demais versões arquivadas (substituída, vencida, podada
+// por capacidade ou por candidata parada, consolidada) podem voltar quando o dono pede.
+const LAPIDES_INTENCIONAIS = new Set(['discarded', 'obsolete'])
+
+function erroDaMemoria(code, mensagem) {
+  return Object.assign(new Error(mensagem), { code })
+}
+
+/**
+ * EN5.4 (04·M4, M23) · Reversão intencional: a versão arquivada `archiveId` volta de propósito como uma
+ * versão nova da mesma unidade, com vínculo (supersedes = a vigente que ela substitui, restoredFrom = o
+ * registro do arquivo) e histórico (a vigente vai para o arquivo como 'updated'). A frase antiga que tinha
+ * reaparecido como conflito é consolidada na versão restaurada. Lápide intencional recusa com
+ * OMNI_MEMORIA_LAPIDE_INTENCIONAL; segredo no instantâneo recusa com OMNI_MEMORIA_SEGREDO.
+ */
+export async function recuperarVersaoArquivada(casa, archiveId) {
+  if (typeof archiveId !== 'string' || !archiveId.startsWith('arc-')) throw new Error('Informe o ID do registro arquivado (arc-...).')
+  const liberar = await adquirirTrava(casa)
+  try {
+    const memoria = (await carregarSemTrava(casa)).memory
+    const registro = memoria.archive.find((item) => item.id === archiveId)
+    if (!registro) return { result: 'not-found', memory: null }
+    if (LAPIDES_INTENCIONAIS.has(registro.action)) {
+      throw erroDaMemoria('OMNI_MEMORIA_LAPIDE_INTENCIONAL', `O registro ${archiveId} é lápide intencional (${registro.action}) e não volta.`)
+    }
+    const instantaneo = registro.snapshot
+    if (pareceConterSegredo(instantaneo.text)) throw erroDaMemoria('OMNI_MEMORIA_SEGREDO', 'A versão arquivada parece conter segredo.')
+    const ativas = [...memoria.confirmed, ...memoria.candidates]
+    const chave = chaveDaMemoria(instantaneo)
+    const unidade = unidadeDaMemoria(instantaneo)
+    const jaVigente = ativas.find((item) => chaveDaMemoria(item) === chave && !item.conflict)
+    if (jaVigente) return { result: 'already-current', memory: jaVigente }
+    const vigente = ativas.find((item) => unidadeDaMemoria(item) === unidade && !item.conflict) ?? null
+    const versoes = [...ativas, ...memoria.archive.map((item) => item.snapshot)]
+      .filter((item) => unidadeDaMemoria(item) === unidade)
+      .map((item) => (Number.isInteger(item.version) ? item.version : 1))
+    const agora = new Date().toISOString()
+    const { conflict: _conflito, supersededBy: _substituida, restoredFrom: _restaurada, ...base } = instantaneo
+    const restaurada = {
+      ...base,
+      id: `mem-${randomUUID()}`,
+      unitId: unidade,
+      version: Math.max(1, ...versoes) + 1,
+      supersedes: vigente?.id ?? instantaneo.id,
+      restoredFrom: archiveId,
+      source: 'explicit-memory-restore',
+      status: 'confirmed',
+      confidence: 1,
+      occurrences: 1,
+      validation: { status: 'confirmed', reasons: [...instantaneo.validation.reasons, 'explicit-owner-restore'] },
+      evidence: [{ kind: 'explicit-owner-restore', recordedAt: agora, reference: archiveId }],
+      createdAt: agora,
+      updatedAt: agora,
+      lastValidatedAt: agora,
+      usageCount: 0,
+      expiresAt: instantaneo.expiresAt && Date.parse(instantaneo.expiresAt) <= Date.now() ? null : instantaneo.expiresAt ?? null
+    }
+    if (vigente) {
+      arquivar(memoria, vigente, 'updated', 'explicit-owner-restore', agora, restaurada.id)
+      retirarAtiva(memoria, vigente.id)
+    }
+    const consolidadas = ativas.filter((item) => item.conflict && chaveDaMemoria(item) === chave)
+    for (const item of consolidadas) {
+      arquivar(memoria, item, 'consolidated', 'explicit-owner-restore', agora, restaurada.id)
+      retirarAtiva(memoria, item.id)
+    }
+    memoria.confirmed.push(restaurada)
+    await gravar(casa, memoria)
+    return { result: 'restored', memory: restaurada, previousId: vigente?.id ?? null, consolidated: consolidadas.map((item) => item.id) }
+  } finally {
+    await liberar()
+  }
+}
+
+function idDeProjetoDoRegistro(registro, valor) {
+  return resolverProjeto(registro, { id: valor }).estado === 'resolvido'
+}
+
+function consultaDoNomeAntigo(valor) {
+  const caminho = normalizarCaminho(valor)
+  return caminho && (/^[a-z]:\//.test(caminho) || caminho.startsWith('/')) ? { caminho: valor } : { nome: valor }
+}
+
+/**
+ * EN5.4 (04·M7) · As memórias de projeto gravadas com o nome (ou o caminho) no lugar do ID ganham o ID do
+ * registro de projetos, com evidência de como foi resolvido. Nome ambíguo ou desconhecido fica como está e
+ * listado em pendentes; nunca se escolhe por parecença. Se o ID novo colidir com uma memória que já existe
+ * (mesmo escopo e mesmo texto), as duas ficam como estão e a colisão é listada: 0 fusão.
+ * Sem aplicar, só relata. Ao aplicar com algo a mudar, tira antes a foto do omni.db (fotografarMemoria);
+ * sem a foto, nada muda.
+ */
+export async function mapearProjetosDaMemoria(casa, registro, { aplicar = false } = {}) {
+  const liberar = await adquirirTrava(casa)
+  try {
+    const memoria = (await carregarSemTrava(casa)).memory
+    const ativas = [...memoria.confirmed, ...memoria.candidates]
+    const chaves = new Set(ativas.map(chaveDaMemoria))
+    const mapeadas = []
+    const pendentes = []
+    for (const item of ativas) {
+      if (item.scope?.type !== 'project' || idDeProjetoDoRegistro(registro, item.scope.id)) continue
+      const consulta = consultaDoNomeAntigo(item.scope.id)
+      const resolucao = resolverProjeto(registro, consulta)
+      if (resolucao.estado !== 'resolvido') {
+        pendentes.push({ id: item.id, valor: item.scope.id, estado: resolucao.estado, candidatos: resolucao.candidatos })
+        continue
+      }
+      const chaveNova = chaveDaMemoria({ ...item, scope: { type: 'project', id: resolucao.projetoId } })
+      if (chaves.has(chaveNova)) {
+        pendentes.push({ id: item.id, valor: item.scope.id, estado: 'colisao', candidatos: [resolucao.projetoId] })
+        continue
+      }
+      chaves.add(chaveNova)
+      mapeadas.push({ item, de: item.scope.id, para: resolucao.projetoId, via: resolucao.via })
+    }
+    const relatorio = {
+      mapeadas: mapeadas.map(({ item, de, para, via }) => ({ id: item.id, de, para, via })),
+      pendentes
+    }
+    if (!aplicar || mapeadas.length === 0) return { result: aplicar ? 'unchanged' : 'dry-run', ...relatorio, backup: null }
+    const backup = fotografarMemoria(casa, { motivo: 'antes-do-mapeamento-de-projetos' }).recibo.arquivo
+    const agora = new Date().toISOString()
+    for (const { item, de, para, via } of mapeadas) {
+      item.scope = { type: 'project', id: para }
+      item.projectId = para
+      item.updatedAt = agora
+      item.evidence = [...item.evidence, { kind: 'project-id-mapping', recordedAt: agora, reference: `${via}:${de}` }].slice(-20)
+      item.validation = { ...item.validation, reasons: [...item.validation.reasons, 'project-id-mapped'] }
+    }
+    await gravar(casa, memoria)
+    return { result: 'mapped', ...relatorio, backup }
   } finally {
     await liberar()
   }

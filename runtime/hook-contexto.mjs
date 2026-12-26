@@ -531,7 +531,13 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
 
   const falhas = [...estadoSessao.falhas]
   const [experiencia, observacaoPrompt, auditoria] = contextOnly ? [] : await Promise.all([
-    tentarComponente(casa, 'memoria-experiencia', () => processarExperiencia(casa, intencao, { occurrenceId: idDeOcorrenciaDoPrompt(input.session_id, intencao) }), falhas),
+    tentarComponente(casa, 'memoria-experiencia', () => processarExperiencia(casa, intencao, {
+      occurrenceId: idDeOcorrenciaDoPrompt(input.session_id, intencao),
+      // EN5.4 (04·M5, M6): o escopo de projeto na escrita sai do mesmo registro (leitor em cache) do turno;
+      // a sessão dá o escopo do que vale só para ela.
+      sessionId: typeof input.session_id === 'string' ? input.session_id : undefined,
+      lerRegistroProjetos: leitorDoRegistroProjetos(casa)
+    }), falhas),
     tentarComponente(casa, 'observador-prompt', () => observarPrompt(casa, input), falhas),
     tentarComponente(casa, 'auditoria-turno', () => abrirTurnoAuditoria(casa, input), falhas)
   ])
