@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 
 import { geracaoPadraoFalha, lerFalhas } from './falhas.mjs'
 import { pareceConterSegredo } from './memoria.mjs'
-import { criarSolicitacaoDelegacao } from './porta-delegacao.mjs'
+import { criarSolicitacaoDelegacao, ERRO_DELEGACAO_SEM_TURNO_AUDITADO } from './porta-delegacao.mjs'
 import {
   atualizarDelegacao,
   lerCicloOperacional,
@@ -880,7 +880,16 @@ function adiadoSemTurnoAuditado(job) {
   return { result: 'deferred', reason: ADIAMENTO_SEM_TURNO_AUDITADO, job, prompt: null, request: null, delegation: null }
 }
 
-export async function prepararDespachoAutomaticoFalha(casa, input, { at } = {}) {
+// N1b: o turno pode fechar entre a consulta acima e a leitura da própria porta. A porta recusa com
+// um code estável e só esse code vira o mesmo adiamento; qualquer outro erro sobe como antes. Nunca
+// pelo texto da mensagem.
+function recusaSemTurnoAuditado(error) {
+  return error?.code === ERRO_DELEGACAO_SEM_TURNO_AUDITADO
+}
+
+// aposConsultaDeTurno: costura de teste, inerte em produção (nenhum chamador a passa). Roda entre a
+// consulta prévia do turno e a leitura da porta, para intercalar as duas leituras sem relógio.
+export async function prepararDespachoAutomaticoFalha(casa, input, { at, aposConsultaDeTurno } = {}) {
   const sessionId = safeText(input?.sessionId, 'Identificador da sessao', 3, 500)
   const gate = { ownerAddressedOnly: input?.ownerAddressedOnly === true }
   const timestamp = now(at)
@@ -935,11 +944,19 @@ export async function prepararDespachoAutomaticoFalha(casa, input, { at } = {}) 
             await save(casa, store)
             return adiadoSemTurnoAuditado(pending)
           }
-          const neutral = await criarSolicitacaoDelegacao(
-            casa,
-            solicitacaoDaFalha(pending, pattern, sessionId, contract),
-            { at: timestamp }
-          )
+          if (typeof aposConsultaDeTurno === 'function') await aposConsultaDeTurno()
+          let neutral
+          try {
+            neutral = await criarSolicitacaoDelegacao(
+              casa,
+              solicitacaoDaFalha(pending, pattern, sessionId, contract),
+              { at: timestamp }
+            )
+          } catch (error) {
+            if (!recusaSemTurnoAuditado(error)) throw error
+            await save(casa, store)
+            return adiadoSemTurnoAuditado(pending)
+          }
           pending.dispatchBriefings += 1
           pending.updatedAt = timestamp
           await save(casa, store)
@@ -1013,16 +1030,28 @@ export async function prepararDespachoAutomaticoFalha(casa, input, { at } = {}) 
       await save(casa, store)
       return adiadoSemTurnoAuditado(job)
     }
+    if (typeof aposConsultaDeTurno === 'function') await aposConsultaDeTurno()
 
     let neutral
+    const geracaoAntes = job.dispatchGeneration
+    const briefingsAntes = job.dispatchBriefings
     // Uma delegação por geração. Se a chave da geração já pertence a uma delegação que não está
     // viva (store restaurado, chave reaproveitada), a geração avança: terminal nunca é reusada.
     for (let guard = 0; ; guard += 1) {
-      neutral = await criarSolicitacaoDelegacao(
-        casa,
-        solicitacaoDaFalha(job, pattern, sessionId, contract),
-        { at: timestamp }
-      )
+      try {
+        neutral = await criarSolicitacaoDelegacao(
+          casa,
+          solicitacaoDaFalha(job, pattern, sessionId, contract),
+          { at: timestamp }
+        )
+      } catch (error) {
+        if (!recusaSemTurnoAuditado(error)) throw error
+        // Adiar deixa a candidata como estava: a geração não avança por causa da recusa.
+        job.dispatchGeneration = geracaoAntes
+        job.dispatchBriefings = briefingsAntes
+        await save(casa, store)
+        return adiadoSemTurnoAuditado(job)
+      }
       if (delegacaoViva(neutral.delegation)) break
       if (guard >= 8) throw new Error('Despacho de falha sem geracao livre para delegacao nova.')
       job.dispatchGeneration += 1

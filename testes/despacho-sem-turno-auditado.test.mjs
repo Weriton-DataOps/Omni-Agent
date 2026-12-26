@@ -3,17 +3,24 @@
 // despacho automático batia na porta de delegação e o erro escapava. O despacho agora consulta o turno
 // antes e adia; a porta continua recusando delegação sem turno. Tudo em casa temporária, dados fictícios.
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { abrirTurnoAuditoria, auditarParada, resolverTurnoAtivoAuditoria } from '../runtime/auditoria-autocorrecao.mjs'
-import { lerAutomacaoFalhas, prepararDespachoAutomaticoFalha } from '../runtime/automacao-falhas.mjs'
+import {
+  abrirTurnoAuditoria,
+  auditarParada,
+  caminhoDaAuditoriaAutocorrecao,
+  resolverTurnoAtivoAuditoria
+} from '../runtime/auditoria-autocorrecao.mjs'
+import { ADIAMENTO_SEM_TURNO_AUDITADO, lerAutomacaoFalhas, prepararDespachoAutomaticoFalha } from '../runtime/automacao-falhas.mjs'
 import { lerCicloOperacional } from '../runtime/ciclo-operacional.mjs'
 import { registrarFalha } from '../runtime/falhas.mjs'
 import { tratarHook } from '../runtime/hook-contexto.mjs'
 import { criarSolicitacaoDelegacao } from '../runtime/porta-delegacao.mjs'
+// Namespace: na base sem a constante o arquivo ainda carrega e o teste fica vermelho pela asserção.
+import * as portaDelegacao from '../runtime/porta-delegacao.mjs'
 
 const contextoDe = (saida) => saida?.hookSpecificOutput?.additionalContext ?? ''
 const PERSONA_OU_AUTONOMIA = /personalidade|assistente genérico|não transfira manutenção|pergunta contextual/i
@@ -155,4 +162,185 @@ test('N1: rebriefing de job já pendente, com o turno auditado fechado, adia sem
   assert.equal(job.dispatchBriefings, 1, 'adiar não conta briefing')
   assert.equal(job.delegationId, primeiro.delegation.id, 'o vínculo segue o mesmo')
   assert.equal(JSON.stringify((await lerCicloOperacional(casa)).delegations), delegacoesAntes, 'nenhuma delegação tocada')
+}))
+
+// N1b (janela residual): a consulta prévia vê o turno ativo e o turno fecha antes da leitura da própria
+// porta. A intercalação é explícita: a costura `aposConsultaDeTurno` roda entre as duas leituras e fecha
+// o turno pela parada auditada. Sem sleep e sem relógio. Produção nunca passa a costura.
+const fecharTurnoNaJanela = (casa, sessionId, registro) => async () => {
+  registro.chamadas += 1
+  const parada = await auditarParada(casa, { session_id: sessionId, last_assistant_message: 'Pronto.' })
+  registro.paradas.push(parada.result)
+}
+
+const erroComoResultado = (erro) => ({ result: `erro: ${erro.message}`, code: erro.code ?? null })
+
+test('N1b: candidata nova, turno fechado entre a consulta prévia e a porta, adia estruturado sem tocar candidata nem delegação, e o próximo turno despacha uma vez', () => comCasa(async (ctx) => {
+  const { casa } = ctx
+  const sessionId = 'sessao-n1b-candidata'
+  await sessaoComCandidata(ctx, sessionId)
+  await abrirTurnoAuditoria(casa, { session_id: sessionId, prompt: 'Como funciona um buraco negro?' })
+  assert.equal((await resolverTurnoAtivoAuditoria(casa, sessionId)).result, 'active', 'pré-condição: a consulta prévia vai ver o turno ativo')
+
+  const registro = { chamadas: 0, paradas: [] }
+  const adiado = await prepararDespachoAutomaticoFalha(casa, { sessionId }, {
+    aposConsultaDeTurno: fecharTurnoNaJanela(casa, sessionId, registro)
+  }).catch(erroComoResultado)
+  assert.equal(registro.chamadas, 1, 'a costura rodou uma vez, entre a consulta prévia e a porta')
+  assert.deepEqual(registro.paradas, ['verified'], 'a parada fechou o turno dentro da janela')
+  assert.equal((await resolverTurnoAtivoAuditoria(casa, sessionId)).result, 'active-turn-not-found')
+
+  // Mesmo formato do adiamento da consulta prévia: é o que o adaptador reconhece, logo o hook sai sem
+  // DEGRADADO e sem persona (a rota do hook com esse formato está provada no primeiro teste N1).
+  assert.equal(adiado.result, 'deferred', 'a recusa da porta sem turno vira adiamento, não erro')
+  assert.equal(adiado.reason, ADIAMENTO_SEM_TURNO_AUDITADO)
+  assert.equal(adiado.request, null)
+  assert.equal(adiado.delegation, null)
+  assert.equal(adiado.prompt, null)
+  assert.ok(adiado.job, 'o adiamento devolve a candidata que espera')
+
+  assert.equal((await lerCicloOperacional(casa)).delegations.length, 0, 'nenhuma delegação criada, logo nenhum evento')
+  const jobs = (await lerAutomacaoFalhas(casa)).jobs
+  assert.equal(jobs.length, 1)
+  const [job] = jobs
+  assert.equal(job.id, adiado.job.id)
+  assert.equal(job.state, 'queued', 'a candidata continua pendente')
+  assert.equal(job.dispatchState, 'not-requested', 'adiar não marca como despachado')
+  assert.equal(job.delegationId, null, 'sem vínculo inventado')
+  assert.equal(job.dispatchRequestedAt, null)
+  assert.equal(job.dispatchSessionFingerprint, null)
+  assert.equal(job.dispatchBriefings, 0, 'zero briefing')
+  assert.equal(job.dispatchGeneration, adiado.job.dispatchGeneration, 'a geração não avança')
+  assert.equal(job.attempts, 0, 'zero avanço')
+
+  // Próximo turno auditado válido: a mesma candidata sai, uma vez só.
+  await abrirTurnoAuditoria(casa, { session_id: sessionId, prompt: 'corrija falhas locais recorrentes' })
+  const despacho = await prepararDespachoAutomaticoFalha(casa, { sessionId })
+  assert.equal(despacho.result, 'dispatch-required')
+  assert.equal(despacho.job.id, job.id)
+  const repetido = await prepararDespachoAutomaticoFalha(casa, { sessionId })
+  assert.notEqual(repetido.result, 'dispatch-required', 'sem mudança de estado o briefing não volta')
+  const delegacoes = (await lerCicloOperacional(casa)).delegations
+  assert.equal(delegacoes.length, 1, 'um despacho único')
+  const depois = (await lerAutomacaoFalhas(casa)).jobs.find((item) => item.id === job.id)
+  assert.equal(depois.dispatchState, 'requested')
+  assert.equal(depois.delegationId, delegacoes[0].id)
+  assert.equal(depois.dispatchBriefings, 1)
+}))
+
+test('N1b: rebriefing de job pendente, turno fechado entre a consulta prévia e a porta, adia sem contar briefing nem tocar o vínculo', () => comCasa(async (ctx) => {
+  const { casa } = ctx
+  const sessionId = 'sessao-n1b-rebriefing'
+  await sessaoComCandidata(ctx, sessionId)
+  await abrirTurnoAuditoria(casa, { session_id: sessionId, prompt: 'Como funciona um buraco negro?' })
+  const primeiro = await prepararDespachoAutomaticoFalha(casa, { sessionId })
+  assert.equal(primeiro.result, 'dispatch-required', 'pré-condição: o despacho saiu com o turno aberto')
+  assert.equal((await resolverTurnoAtivoAuditoria(casa, sessionId)).result, 'active', 'pré-condição: o turno segue aberto')
+  const delegacoesAntes = JSON.stringify((await lerCicloOperacional(casa)).delegations)
+  const jobAntes = JSON.stringify((await lerAutomacaoFalhas(casa)).jobs.find((item) => item.id === primeiro.job.id))
+
+  const registro = { chamadas: 0, paradas: [] }
+  const adiado = await prepararDespachoAutomaticoFalha(casa, { sessionId, briefingAfterStateChange: true }, {
+    aposConsultaDeTurno: fecharTurnoNaJanela(casa, sessionId, registro)
+  }).catch(erroComoResultado)
+  assert.equal(registro.chamadas, 1, 'a costura rodou uma vez, entre a consulta prévia e a porta')
+  assert.deepEqual(registro.paradas, ['verified'])
+  assert.equal(adiado.result, 'deferred', 'a recusa da porta sem turno vira adiamento, não erro')
+  assert.equal(adiado.reason, ADIAMENTO_SEM_TURNO_AUDITADO)
+  assert.equal(adiado.request, null)
+  assert.equal(adiado.delegation, null)
+  const job = (await lerAutomacaoFalhas(casa)).jobs.find((item) => item.id === primeiro.job.id)
+  assert.equal(JSON.stringify(job), jobAntes, 'job intacto: briefing, vínculo, geração e expiração')
+  assert.equal(JSON.stringify((await lerCicloOperacional(casa)).delegations), delegacoesAntes, 'nenhuma delegação tocada')
+
+  // Próximo turno auditado: o rebriefing sai pela mesma delegação, sem delegação nova.
+  await abrirTurnoAuditoria(casa, { session_id: sessionId, prompt: 'corrija falhas locais recorrentes' })
+  const despacho = await prepararDespachoAutomaticoFalha(casa, { sessionId, briefingAfterStateChange: true })
+  assert.equal(despacho.result, 'dispatch-required')
+  assert.equal(despacho.delegation.id, primeiro.delegation.id)
+  assert.equal((await lerCicloOperacional(casa)).delegations.length, 1, 'um despacho único')
+}))
+
+// AC2: só o code da porta sem turno vira adiamento. Outro erro da porta, sem code ou com outro code,
+// continua subindo. A costura troca o store da auditoria na janela para a porta falhar por outro motivo.
+const CENARIOS_DE_OUTRO_ERRO = [
+  {
+    nome: 'sem code (store de auditoria de versão futura)',
+    quebrar: async (caminho) => {
+      const store = JSON.parse(await readFile(caminho, 'utf8'))
+      await writeFile(caminho, JSON.stringify({ ...store, schemaVersion: 999 }), 'utf8')
+    },
+    esperado: /Auditoria v999/,
+    code: undefined
+  },
+  {
+    nome: 'com outro code (store de auditoria virou pasta)',
+    quebrar: async (caminho) => {
+      await rm(caminho, { force: true })
+      await mkdir(caminho)
+    },
+    esperado: (erro) => typeof erro.code === 'string' && erro.code !== 'OMNI_DELEGACAO_SEM_TURNO_AUDITADO',
+    code: 'string'
+  }
+]
+
+for (const cenario of CENARIOS_DE_OUTRO_ERRO) {
+  test(`N1b guarda: outro erro da porta ${cenario.nome} sobe e não vira adiamento, na candidata nova e no rebriefing`, () => comCasa(async (ctx) => {
+    const { casa } = ctx
+    const sessionId = `sessao-n1b-outro-erro-${cenario.code ?? 'sem'}`
+    await sessaoComCandidata(ctx, sessionId)
+    await abrirTurnoAuditoria(casa, { session_id: sessionId, prompt: 'Como funciona um buraco negro?' })
+    const caminho = caminhoDaAuditoriaAutocorrecao(casa)
+    const original = await readFile(caminho, 'utf8')
+    let chamadas = 0
+    const quebrarNaJanela = async () => {
+      chamadas += 1
+      await cenario.quebrar(caminho)
+    }
+
+    await assert.rejects(
+      prepararDespachoAutomaticoFalha(casa, { sessionId }, { aposConsultaDeTurno: quebrarNaJanela }),
+      (erro) => {
+        if (cenario.code === undefined) assert.equal(erro.code, undefined)
+        return typeof cenario.esperado === 'function' ? cenario.esperado(erro) : cenario.esperado.test(erro.message)
+      },
+      'candidata nova: o erro sobe'
+    )
+    assert.equal(chamadas, 1, 'a costura rodou na janela')
+    assert.equal((await lerCicloOperacional(casa)).delegations.length, 0)
+
+    // Store restaurado: o despacho sai, e o rebriefing do job pendente passa pela mesma guarda.
+    await rm(caminho, { recursive: true, force: true })
+    await writeFile(caminho, original, 'utf8')
+    const primeiro = await prepararDespachoAutomaticoFalha(casa, { sessionId })
+    assert.equal(primeiro.result, 'dispatch-required', 'pré-condição do rebriefing')
+    await assert.rejects(
+      prepararDespachoAutomaticoFalha(casa, { sessionId, briefingAfterStateChange: true }, { aposConsultaDeTurno: quebrarNaJanela }),
+      (erro) => typeof cenario.esperado === 'function' ? cenario.esperado(erro) : cenario.esperado.test(erro.message),
+      'rebriefing: o erro sobe'
+    )
+    assert.equal(chamadas, 2)
+  }))
+}
+
+test('N1b: a porta sem turno auditado recusa com o mesmo texto e um code estável exportado', () => comCasa(async ({ casa }) => {
+  const sessionId = 'sessao-n1b-code'
+  assert.equal(portaDelegacao.ERRO_DELEGACAO_SEM_TURNO_AUDITADO, 'OMNI_DELEGACAO_SEM_TURNO_AUDITADO', 'constante exportada')
+  const erro = await criarSolicitacaoDelegacao(casa, {
+    sessionId,
+    idempotencyKey: 'n1b-code-ficticia',
+    destinationCapability: 'executor-ficticio',
+    brief: {
+      objective: 'Validar com evidencia um padrao ficticio.',
+      scope: ['ler evidencia local ficticia'],
+      constraints: ['nao persistir conversa bruta'],
+      successCriteria: ['causa sustentada por evidencia']
+    },
+    effectClasses: ['read'],
+    risk: { reversibility: 'reversible', reach: 'local-isolated', data: 'personal', mode: 'proceed' }
+  }).then(() => null, (falha) => falha)
+  assert.ok(erro instanceof Error, 'a porta recusa')
+  assert.equal(erro.message, 'Delegacao exige turno auditado ativo do Omni.', 'o texto não muda')
+  assert.equal(erro.code, 'OMNI_DELEGACAO_SEM_TURNO_AUDITADO')
+  assert.equal((await lerCicloOperacional(casa)).delegations.length, 0)
 }))
