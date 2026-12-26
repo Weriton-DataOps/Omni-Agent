@@ -174,6 +174,21 @@ export async function commitarEntradaIsolada({
   }
 }
 
+/**
+ * EN5.10c: desfaz só o efeito próprio de um commit isolado que o dono vetou com o efeito em voo: a ref, e só
+ * ela, volta por CAS (ou é apagada por CAS, se não existia antes). Se outro a moveu, nada é tocado: o commit
+ * pode estar na história dele. Objeto Git nunca é apagado e o reflog nunca é reescrito (revisão do EN5.10c):
+ * no ODB compartilhado, outro worktree ou ref pode ter passado a usar o commit, a árvore ou o blob desde que
+ * foram gravados, e só o Git sabe disso; o reflog é endereçado por índice móvel (@{0}), e apagar por ele pode
+ * levar o passo de outro. O commit desfeito fica órfão e inerte, para o GC normal do Git; a ida e a volta ficam
+ * no reflog como registro do que aconteceu.
+ */
+export async function desfazerEfeitoIsolado(root, commit, git = executarGit) {
+  if (commit?.result !== 'committed') return { state: 'no-own-effect', ref: 'untouched' }
+  if (!desfazerRefIsolada(root, commit, git)) return { state: 'kept-foreign-move', ref: 'moved-by-other' }
+  return { state: 'undone', ref: commit.previousRef ? 'restored' : 'deleted' }
+}
+
 /** Desfaz a ref do ramo isolado (CAS), quando a materialização vazou: o commit fica órfão, inerte. */
 export function desfazerRefIsolada(root, { commitSha, previousRef }, git = executarGit) {
   const args = previousRef

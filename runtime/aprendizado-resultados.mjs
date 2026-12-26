@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
+import { lerCicloOperacionalSemGravar } from './ciclo-operacional.mjs'
 import { pareceConterSegredo, registrarAprendizado } from './memoria.mjs'
+import { leitorDecisoesDoDono } from './registro-entidades.mjs'
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const compact = text => String(text || '').replace(/\s+/g, ' ').trim()
@@ -34,16 +36,81 @@ export async function aprenderResultado(casa, input) {
   return { result: memoryIds.length ? 'learned' : 'refused', memoryIds }
 }
 
-export async function aprenderMelhoria(casa, candidate) {
+/** Referência da lição de uma candidata na evidência da memória (EN5.11: quem a retira confere a autoria). */
+export const referenciaDaLicao = candidate => hash([candidate.id, candidate.fingerprint])
+
+/** O enunciado que vira lição, ou null se a candidata não grava lição (EN5.11: quem ativa só relê a decisão do dono das que gravam). */
+export function enunciadoDaLicao(candidate) {
   if (!['personality', 'procedure', 'eval'].includes(candidate?.destination)
     || !['ready', 'materialized-pending-release', 'installed-verified', 'loaded-verified'].includes(candidate.status)
     || !(candidate.occurrences >= 2) || (candidate.artifactRef && candidate.artifactRef.kind !== 'portable-entry')) return null
   const statement = compact(candidate.statement)
   if (statement.length < 25 || statement.length > 900 || authority.test(statement) || pareceConterSegredo(statement)) return null
+  return statement
+}
+
+export async function aprenderMelhoria(casa, candidate) {
+  const statement = enunciadoDaLicao(candidate)
+  if (!statement) return null
   const result = await registrarAprendizado(casa, {
     text: `Lição operacional observada: ${statement} Aplicar conforme a tarefa e as preferências atuais do proprietário; não amplia autorização.`,
-    type: 'procedural', scope: { type: 'user' }, reference: hash([candidate.id, candidate.fingerprint]),
+    type: 'procedural', scope: { type: 'user' }, reference: referenciaDaLicao(candidate),
     reasons: ['repeated-operational-observation', `candidate:${candidate.id}`, `occurrences:${candidate.occurrences}`]
   })
   return result.memory ? { memoryId: result.memory.id, candidateFingerprint: candidate.fingerprint } : null
+}
+
+export const FONTE_LICAO_ATRIBUIDA = 'runtime-attributed-learning-v1'
+const CANDIDATA_DA_LICAO = /^candidate:(improvement-[A-Za-z0-9-]{1,80})$/
+
+/**
+ * G5 gate de recuperação (revisão do EN5.11): o turno não consome a lição de entidade vetada ou rejeitada só
+ * porque a última ativação foi anterior à decisão do dono. Só a memória atribuída pelo runtime (fonte
+ * runtime-attributed-learning-v1) é conferida; a do dono, ainda que com o mesmo texto ou a mesma referência
+ * na evidência, entra como sempre. A lição é ligada à candidata pela referência exata (referenciaDaLicao) ou,
+ * para a candidata que já saiu do ciclo, pelo ID gravado no motivo (candidate:<id>); a decisão é a do mesmo
+ * leitor do portão (registro e ledger, com o veto só no ledger e o recibo sem entityId pelo sujeito), sem
+ * segundo motor. Custo: sem memória atribuída, nada é lido; com ela, uma leitura do ciclo e uma do registro (o
+ * ledger só se preciso) por turno, não por memória. Falha fechada: sem conseguir ler, nenhuma atribuída entra.
+ */
+export async function filtrarLicoesVetadasDoTurno(casa, memoria, {
+  lerCandidatas = async () => (await lerCicloOperacionalSemGravar(casa)).store.improvementCandidates,
+  lerDecisoes = () => leitorDecisoesDoDono(casa, { porApelido: true })
+} = {}) {
+  const confirmadas = Array.isArray(memoria?.confirmed) ? memoria.confirmed : []
+  const atribuidas = confirmadas.filter((item) => item?.source === FONTE_LICAO_ATRIBUIDA)
+  if (!atribuidas.length) return { memory: memoria, excluded: [], error: null }
+  const fora = new Set()
+  let error = null
+  try {
+    const [candidatas, decisao] = await Promise.all([lerCandidatas(), lerDecisoes()])
+    const porReferencia = new Map()
+    const porId = new Map()
+    for (const candidate of Array.isArray(candidatas) ? candidatas : []) {
+      porReferencia.set(referenciaDaLicao(candidate), candidate)
+      porId.set(candidate.id, candidate)
+    }
+    for (const item of atribuidas) {
+      const ligadas = new Map()
+      for (const evidencia of Array.isArray(item.evidence) ? item.evidence : []) {
+        const candidate = porReferencia.get(evidencia?.reference)
+        if (candidate) ligadas.set(candidate.id, candidate)
+      }
+      for (const motivo of Array.isArray(item.validation?.reasons) ? item.validation.reasons : []) {
+        const id = CANDIDATA_DA_LICAO.exec(String(motivo))?.[1]
+        if (id && !ligadas.has(id)) ligadas.set(id, porId.get(id) ?? { id })
+      }
+      for (const candidate of ligadas.values()) {
+        if (await decisao(candidate)) {
+          fora.add(item.id)
+          break
+        }
+      }
+    }
+  } catch (erro) {
+    error = erro
+    for (const item of atribuidas) fora.add(item.id)
+  }
+  if (!fora.size) return { memory: memoria, excluded: [], error }
+  return { memory: { ...memoria, confirmed: confirmadas.filter((item) => !fora.has(item.id)) }, excluded: [...fora], error }
 }

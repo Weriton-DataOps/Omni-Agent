@@ -28,7 +28,7 @@ import {
 import { criarEvidenciaPromocao } from './rodada-personalidade.mjs'
 import { RESULTADO_AGUARDANDO_AUTORIDADE, RESULTADO_AUTORIDADE_INCERTA, decidirPreparo } from './publicacao.mjs'
 import { verificarArtefatoIsolado } from './ramo-isolado.mjs'
-import { entidadeDaCandidata } from './registro-entidades.mjs'
+import { entidadeDaCandidata, recusaPorRecuperacaoPendente } from './registro-entidades.mjs'
 
 const STORE_SCHEMA_VERSION = 1
 const STORE_CONTRACT = 'omni-autonomous-release-state-v1'
@@ -1495,6 +1495,10 @@ export async function prepararReleaseAutonomaPersonalidade({
     root = configured.sourceRepository
   }
   root = validarRaiz(root)
+  // G5 (revisão do EN5.10c): a release da personalidade também publica a árvore inteira; com recuperação
+  // pendente de um efeito vetado no repositório canônico, recusa antes da trava e de qualquer escrita.
+  const recuperacao = await recusaPorRecuperacaoPendente(casa, { root, at })
+  if (recuperacao) return { ...recuperacao, roundFingerprint: run?.id ? sha256(run.id) : null }
   const release = await adquirirLock(root)
   if (!release) return { result: 'release-in-progress' }
 
@@ -1624,6 +1628,14 @@ export async function prepararReleaseAutonomaPersonalidade({
             await restaurar(before)
             before = null
             return resultadoRecusadoNaTrava(recusaDoCommit, transaction, 'restored')
+          }
+          // G5 (revisão Trama a699): a pendência pode nascer depois da conferência do despacho, enquanto esta
+          // release prepara; reconfere sob a trava, no ponto do efeito, e devolve a árvore antes de qualquer commit.
+          const recuperacaoNoCommit = await recusaPorRecuperacaoPendente(casa, { root, at })
+          if (recuperacaoNoCommit) {
+            await restaurar(before)
+            before = null
+            return { ...recuperacaoNoCommit, stage: transaction?.stage ?? null, workingTree: 'restored', roundFingerprint: run?.id ? sha256(run.id) : null }
           }
           const commit = await repository.commit(root, {
             paths: changedPaths,
@@ -2243,6 +2255,10 @@ export async function prepararReleaseAutonomaOperacional({
     !candidate.artifactRef) {
     return { result: 'not-awaiting-release', candidateFingerprint: candidate?.fingerprint ?? null }
   }
+  // G5 (revisão do EN5.10c): a release publica a árvore do repositório canônico. Com a entrada de um efeito
+  // vetado ainda lá (recuperação pendente), nada é preparado, commitado nem publicado até a resolução.
+  const recuperacao = await recusaPorRecuperacaoPendente(casa, { root, at })
+  if (recuperacao) return { ...recuperacao, candidateFingerprint: candidate.fingerprint }
   // EN3.5: o artefato do ramo isolado (registro de entidades, EN3.3) não está na árvore de trabalho.
   const entidade = candidate.artifactRef.kind === 'portable-entry' && candidate.status === 'materialized-pending-release'
     ? await entidadeDaCandidata(casa, candidate)
@@ -2399,6 +2415,14 @@ export async function prepararReleaseAutonomaOperacional({
           await restaurar(before)
           before = null
           return resultadoRecusadoNaTrava(recusaDoCommit, transaction, 'restored')
+        }
+        // G5 (revisão Trama a699): a pendência pode nascer depois da conferência do despacho, enquanto esta
+        // release prepara; reconfere sob a trava, no ponto do efeito, e devolve a árvore antes de qualquer commit.
+        const recuperacaoNoCommit = await recusaPorRecuperacaoPendente(casa, { root, at })
+        if (recuperacaoNoCommit) {
+          await restaurar(before)
+          before = null
+          return { ...recuperacaoNoCommit, stage: transaction?.stage ?? null, workingTree: 'restored', candidateFingerprint: candidate.fingerprint }
         }
         const commit = await repository.commit(root, {
           paths: changedPaths,

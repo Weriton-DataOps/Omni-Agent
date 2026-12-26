@@ -18,8 +18,10 @@ import {
   caminhoDoEstadoReleaseAutonoma,
   capturarBaselineReleaseOperacional,
   identidadePublicacaoOperacional,
-  prepararReleaseAutonomaOperacional
+  prepararReleaseAutonomaOperacional,
+  prepararReleaseAutonomaPersonalidade
 } from '../runtime/release-autonoma.mjs'
+import * as entidades from '../runtime/registro-entidades.mjs'
 import { comandoDePublicacao, concederPreparoDaRotina } from './autoridade-fixture.mjs'
 
 // Forma antiga (EN1.5): a autorização declarada pelo próprio chamador. Desde o EN2.1 (P0-1) é o
@@ -533,6 +535,206 @@ test('rotina operacional sem concessao vigente espera autoridade: nada escrito, 
     const candidate = (await lerCicloOperacional(casa)).improvementCandidates.find((item) => item.id === candidateId)
     assert.equal(candidate.status, 'materialized-pending-release')
     await assert.rejects(readFile(caminhoDoEstadoReleaseAutonoma(casa)), (error) => error.code === 'ENOENT')
+  } finally {
+    await cleanup(root, casa)
+  }
+})
+
+// ===== G5 (revisão do EN5.10c): a recuperação pendente segura a release até ser resolvida =====
+// O dono edita o arquivo com o efeito do Omni em voo e veta: nada é regravado e a entrada do Omni fica no
+// arquivo do checkout (recovery-pending). Uma release publica a árvore: com a entrada vetada lá, não sai.
+
+const REGRA_VETADA_EM_VOO = Object.freeze({
+  category: 'owner-correction',
+  destination: 'operational-rule',
+  statement: 'Regra ficticia vetada com o efeito em voo, que fica no arquivo (fixture G5).'
+})
+
+async function recuperacaoPendenteNoArquivo(casa, root) {
+  await proporMelhoriaOperacional(casa, REGRA_VETADA_EM_VOO, { at: '2026-08-29T10:03:00.000Z' })
+  const { candidate } = await proporMelhoriaOperacional(casa, REGRA_VETADA_EM_VOO, { at: '2026-08-29T10:03:30.000Z' })
+  const caminho = join(root, ...ARTIFACT.split('/'))
+  const resultado = await materializarMelhoriaConfigurada(casa, candidate.id, {
+    aoEfetuar: async () => {
+      const documento = JSON.parse(await readFile(caminho, 'utf8'))
+      documento.rules.push({ id: 'regra-do-dono-g5', destination: 'operational-rule', text: 'Regra escrita a mao pelo dono (fixture G5).', status: 'active' })
+      await writeFile(caminho, `${JSON.stringify(documento, null, 2)}\n`, 'utf8')
+      await entidades.vetarEntidadeDoRecibo(casa, { id: 'receipt-0c0c0c0c-0000-4000-8000-00000000c0a5', subjectId: candidate.id })
+    }
+  })
+  assert.equal(resultado.undo, 'recovery-pending', 'a fixture deixa a recuperação pendente')
+  assert.ok(JSON.parse(await readFile(caminho, 'utf8')).rules.some((item) => item.id === candidate.id), 'a entrada vetada do Omni ficou no arquivo')
+  return candidate
+}
+
+async function donoTiraAEntradaDoOmni(root, candidate) {
+  const caminho = join(root, ...ARTIFACT.split('/'))
+  const documento = JSON.parse(await readFile(caminho, 'utf8'))
+  documento.rules = documento.rules.filter((item) => item.id !== candidate.id)
+  await writeFile(caminho, `${JSON.stringify(documento, null, 2)}\n`, 'utf8')
+}
+
+test('G5 recuperacao pendente: a release operacional recusa com owner-veto-recovery-pending e segue depois de resolvida', async () => {
+  const { root, casa, candidateId } = await fixture()
+  const git = repositoryFixture()
+  try {
+    const captured = await capturarBaselineReleaseOperacional({ casa, repository: git.adapter })
+    const candidate = await prepararCandidata(casa, candidateId)
+    const vetada = await recuperacaoPendenteNoArquivo(casa, root)
+    const metadataBefore = await Promise.all(METADATA.map((path) => readFile(join(root, ...path.split('/')), 'utf8')))
+    let gateCalls = 0
+    const pedido = {
+      casa,
+      candidateId,
+      baseline: captured.baseline,
+      allowedArtifacts: [candidate.artifactRef],
+      repository: git.adapter,
+      runGates: async (...args) => { gateCalls += 1; return gates()(...args) },
+      installAndReadback: async () => { throw new Error('nao instala com a recuperacao pendente') },
+      at: '2026-08-29T10:10:00.000Z'
+    }
+    const recusada = await prepararReleaseAutonomaOperacional(pedido)
+    assert.equal(recusada.result, 'owner-veto-recovery-pending', 'a release recusa e nomeia o motivo estável')
+    assert.equal(recusada.reason, 'owner-veto-recovery-pending')
+    assert.deepEqual(recusada.recovery?.pending?.map((item) => [item.path, item.entryId]), [[ARTIFACT, vetada.id]], 'a recusa nomeia o caminho e a entrada pendentes')
+    assert.equal(gateCalls, 0, 'nenhum gate roda')
+    assert.equal(git.calls.commit + git.calls.push, 0, 'nada é commitado nem publicado')
+    assert.deepEqual(await Promise.all(METADATA.map((path) => readFile(join(root, ...path.split('/')), 'utf8'))), metadataBefore, 'nenhum metadado de versão muda')
+    await assert.rejects(readFile(caminhoDoEstadoReleaseAutonoma(casa)), (error) => error.code === 'ENOENT')
+    // Ainda pendente (a entrada continua lá): a segunda tentativa também recusa.
+    assert.equal((await prepararReleaseAutonomaOperacional(pedido)).result, 'owner-veto-recovery-pending')
+
+    await donoTiraAEntradaDoOmni(root, vetada)
+    const segue = await prepararReleaseAutonomaOperacional(pedido)
+    assert.equal(segue.result, 'prepared-awaiting-owner', 'resolvida a recuperação, a release segue o caminho de sempre (B1)')
+    assert.equal(gateCalls, 1)
+    const entidade = await entidades.entidadeDaCandidata(casa, vetada)
+    assert.equal(entidade.effectVeto.undo, 'recovery-resolved', 'a recuperação fica anotada como resolvida no registro da entidade')
+    assert.equal(entidade.effectVeto.entryId, vetada.id)
+    assert.match(entidade.effectVeto.resolvedAt ?? '', /^\d{4}-\d{2}-\d{2}T/)
+  } finally {
+    await cleanup(root, casa)
+  }
+})
+
+test('G5 recuperacao pendente: a release da personalidade tambem recusa ate a resolucao', async () => {
+  const { root, casa } = await fixture()
+  try {
+    const vetada = await recuperacaoPendenteNoArquivo(casa, root)
+    let statusCalls = 0
+    const pedido = {
+      casa,
+      run: { id: 'rodada-ficticia-g5', status: 'passed', trust: { promotable: true } },
+      sourceRepository: root,
+      repository: { async status() { statusCalls += 1; return [{ status: ' M', path: ARTIFACT }] } },
+      runGates: async () => { throw new Error('nao roda gate com a recuperacao pendente') },
+      at: '2026-08-29T10:10:00.000Z'
+    }
+    const recusada = await prepararReleaseAutonomaPersonalidade(pedido)
+    assert.equal(recusada.result, 'owner-veto-recovery-pending', 'a release da personalidade publica a árvore: recusa com o motivo estável')
+    assert.equal(statusCalls, 0, 'recusa antes de olhar o repositório')
+    await donoTiraAEntradaDoOmni(root, vetada)
+    const segue = await prepararReleaseAutonomaPersonalidade(pedido)
+    assert.equal(segue.result, 'repository-not-clean', 'resolvida a recuperação, segue para os portões de sempre')
+  } finally {
+    await cleanup(root, casa)
+  }
+})
+
+test('G5 recuperacao pendente: conferida a partir de outro repositorio, a ausencia do arquivo la nao resolve a pendencia', async () => {
+  const { root, casa } = await fixture()
+  const outro = await mkdtemp(join(tmpdir(), 'omni-operational-release-outro-'))
+  try {
+    const vetada = await recuperacaoPendenteNoArquivo(casa, root)
+    const anotada = await entidades.entidadeDaCandidata(casa, vetada)
+    assert.equal(anotada.effectVeto.undo, 'recovery-pending')
+    const conferida = await entidades.conferirRecuperacoesPendentes(casa, { root: outro, at: '2026-08-29T10:09:00.000Z' })
+    assert.equal(conferida.result, 'recovery-pending', 'o arquivo ausente em outro repositorio nao prova que o dono tirou a entrada')
+    await mkdir(join(outro, '.git'), { recursive: true })
+    let statusCalls = 0
+    const pedido = {
+      casa,
+      run: { id: 'rodada-ficticia-g5-outro-repositorio', status: 'passed', trust: { promotable: true } },
+      sourceRepository: outro,
+      repository: { async status() { statusCalls += 1; return [] } },
+      runGates: async () => { throw new Error('nao roda gate com a recuperacao pendente em outro repositorio') },
+      at: '2026-08-29T10:10:00.000Z'
+    }
+    const recusada = await prepararReleaseAutonomaPersonalidade(pedido)
+    assert.equal(recusada.result, 'owner-veto-recovery-pending', 'o arquivo ausente em outro repositorio nao prova que o dono tirou a entrada')
+    assert.equal(statusCalls, 0)
+    const depois = await entidades.entidadeDaCandidata(casa, vetada)
+    assert.equal(depois.effectVeto.undo, 'recovery-pending', 'a pendencia nao vira recovery-resolved por leitura em outro repositorio')
+    // No repositorio onde a entrada foi escrita, a resolucao segue valendo.
+    await donoTiraAEntradaDoOmni(root, vetada)
+    const segue = await prepararReleaseAutonomaPersonalidade({ ...pedido, sourceRepository: root, repository: { async status() { return [{ status: ' M', path: ARTIFACT }] } } })
+    assert.equal(segue.result, 'repository-not-clean', 'no repositorio de origem, sem a entrada, a recuperacao resolve')
+    assert.equal((await entidades.entidadeDaCandidata(casa, vetada)).effectVeto.undo, 'recovery-resolved')
+  } finally {
+    await cleanup(root, casa, outro)
+  }
+})
+
+test('G5 recuperacao pendente: pendencia que nasce com a release em preparo (depois do despacho) e recusada sob a trava, antes do commit', async () => {
+  const { root, casa, candidateId } = await fixture()
+  const git = repositoryFixture()
+  const ESPERA = 'contratos/operacao/fixture-g5-espera.json'
+  try {
+    const captured = await capturarBaselineReleaseOperacional({ casa, repository: git.adapter })
+    const candidate = await prepararCandidata(casa, candidateId)
+    const metadataBefore = await Promise.all(METADATA.map((path) => readFile(join(root, ...path.split('/')), 'utf8')))
+    const { candidate: outra } = await proporMelhoriaOperacional(casa, {
+      category: 'owner-correction', destination: 'operational-rule',
+      statement: 'Regra ficticia cuja recuperacao fica pendente no meio da release (fixture G5 a699).'
+    }, { at: '2026-08-29T10:05:00.000Z' })
+    let pendenciaCriada = false
+    const runGates = async (...args) => {
+      // Outro processo: veto com o efeito em voo deixa a entrada dele no checkout enquanto esta release prepara.
+      await writeFile(join(root, ...ESPERA.split('/')), `${JSON.stringify({ rules: [{ id: outra.id, text: 'entrada do Omni pendente' }] }, null, 2)}\n`, 'utf8')
+      await entidades.registrarEfeitoVetadoDaEntidade(casa, outra, { kind: 'working-tree-file', path: ESPERA, undo: 'recovery-pending', entryId: outra.id, root })
+      pendenciaCriada = true
+      return gates()(...args)
+    }
+    const result = await prepararReleaseAutonomaOperacional({
+      casa,
+      candidateId,
+      baseline: captured.baseline,
+      sourceRepository: root,
+      allowedArtifacts: [candidate.artifactRef],
+      repository: git.adapter,
+      runGates,
+      installAndReadback: async () => { throw new Error('nao instala com a recuperacao pendente') },
+      publicacao: await classeC(casa, candidateId, captured.baseline),
+      at: '2026-08-29T10:10:00.000Z'
+    })
+    assert.equal(pendenciaCriada, true, 'a pendencia nasceu depois da conferencia do despacho')
+    assert.equal(result.result, 'owner-veto-recovery-pending', 'a pendencia que nasceu no preparo segura o commit sob a trava')
+    assert.deepEqual(result.recovery?.pending?.map((item) => [item.path, item.entryId]), [[ESPERA, outra.id]])
+    assert.equal(result.workingTree, 'restored')
+    assert.equal(git.calls.commit + git.calls.push, 0, 'nada e commitado nem publicado')
+    assert.deepEqual(await Promise.all(METADATA.map((path) => readFile(join(root, ...path.split('/')), 'utf8'))), metadataBefore, 'os metadados de versao voltam ao que eram')
+  } finally {
+    await cleanup(root, casa)
+  }
+})
+
+test('G5 recuperacao pendente: sem conseguir ler o registro de entidades, a release recusa (falha fechada)', async () => {
+  const { root, casa } = await fixture()
+  try {
+    await mkdir(join(casa, 'learning'), { recursive: true })
+    await writeFile(entidades.caminhoDoRegistroEntidades(casa), '{ registro quebrado (fixture G5)', 'utf8')
+    let statusCalls = 0
+    const recusada = await prepararReleaseAutonomaPersonalidade({
+      casa,
+      run: { id: 'rodada-ficticia-g5-ilegivel', status: 'passed', trust: { promotable: true } },
+      sourceRepository: root,
+      repository: { async status() { statusCalls += 1; return [] } },
+      runGates: async () => { throw new Error('nao roda gate sem conferir a recuperacao') },
+      at: '2026-08-29T10:10:00.000Z'
+    })
+    assert.equal(recusada.result, 'owner-veto-recovery-pending', 'sem ler o registro, a release não segue')
+    assert.equal(recusada.reason, 'owner-veto-recovery-unverified', 'o motivo diz que a recuperação não pôde ser conferida')
+    assert.equal(statusCalls, 0)
   } finally {
     await cleanup(root, casa)
   }
