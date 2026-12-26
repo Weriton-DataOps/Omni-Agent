@@ -11,6 +11,8 @@
   },
   "stopGate": {
     "enabled": true,
+    "mode": "advise",
+    "maximumAdvicesPerTurn": 1,
     "maximumBlocksPerTurn": 1,
     "requireVerificationAfterMutation": true,
     "requireVerificationAfterDelegation": true,

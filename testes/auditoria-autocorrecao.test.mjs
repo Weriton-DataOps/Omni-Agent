@@ -167,7 +167,7 @@ test('produção textual e análise discursiva não exigem ferramenta, mas traba
         session_id: session,
         last_assistant_message: 'Resposta sem executar o trabalho.'
       })
-      assert.equal(stopped.decision, 'block', text)
+      assert.equal(stopped.decision, 'advise', text)
       assert.ok(stopped.turn.findings.some((item) => item.code === 'requested-action-not-executed'), text)
     }
   } finally {
@@ -187,8 +187,9 @@ test('mutação sem leitura posterior bloqueia uma vez e permanece recuperavel s
       last_assistant_message: 'Pronto, corrigi e está funcionando.'
     })
     assert.equal(first.result, 'repair-required')
-    assert.equal(first.decision, 'block')
-    assert.equal(first.turn.stopBlocksIssued, 1)
+    assert.equal(first.decision, 'advise')
+    assert.equal(first.turn.stopAdvicesIssued, 1)
+    assert.equal(first.turn.stopBlocksIssued, 0)
     assert.ok(first.turn.findings.some((item) => item.code === 'mutation-without-readback'))
 
     const second = await auditarParada(casa, {
@@ -203,7 +204,8 @@ test('mutação sem leitura posterior bloqueia uma vez e permanece recuperavel s
     assert.equal(second.turn.closedAt, null)
     assert.ok(second.turn.findings.every((item) => item.state === 'open'))
     assert.ok(second.turn.corrections.every((item) => item.state === 'requested'))
-    assert.equal(second.turn.stopBlocksIssued, 1)
+    assert.equal(second.turn.stopAdvicesIssued, 1)
+    assert.equal(second.turn.stopBlocksIssued, 0)
     assert.equal(
       new Set(second.turn.findings.map((item) => item.fingerprint)).size,
       second.turn.findings.length
@@ -223,7 +225,7 @@ test('correção orientada é idempotente e só fecha depois de verificação re
       session_id: session,
       last_assistant_message: 'Feito.'
     })
-    assert.equal(first.decision, 'block')
+    assert.equal(first.decision, 'advise')
     const correctionIds = first.turn.corrections.map((item) => item.id)
 
     await registrarAcaoAuditoria(casa, tool(session, { id: 'read-1', name: 'Read', input: { file_path: 'contrato.json' } }))
@@ -262,7 +264,7 @@ test('leitura de outro alvo não finge verificar a mutação', async () => {
       session_id: session,
       last_assistant_message: 'Corrigi, ficou pronto.'
     })
-    assert.equal(result.decision, 'block')
+    assert.equal(result.decision, 'advise')
     assert.ok(result.turn.findings.some((item) => item.code === 'mutation-without-readback'))
   } finally {
     await rm(casa, { recursive: true, force: true })
@@ -285,7 +287,7 @@ test('pedido de mutacao nao fecha quando a unica acao foi git status', async () 
       session_id: session,
       last_assistant_message: 'Corrigi, feito.'
     })
-    assert.equal(result.decision, 'block')
+    assert.equal(result.decision, 'advise')
     assert.ok(result.turn.findings.some((item) => item.code === 'requested-action-not-executed'))
   } finally {
     await rm(casa, { recursive: true, force: true })
@@ -315,7 +317,7 @@ test('executores indiretos e geradores sao tratados como mutacao que exige readb
         session_id: session,
         last_assistant_message: 'Alteracao aplicada.'
       })
-      assert.equal(result.decision, 'block', command)
+      assert.equal(result.decision, 'advise', command)
       assert.ok(result.turn.findings.some((item) => item.code === 'mutation-without-readback'), command)
     }
   } finally {
@@ -343,7 +345,7 @@ test('mutacao indireta sem alvo recusa leitura arbitraria e aceita readback de e
       session_id: session,
       last_assistant_message: 'Corrigi os artefatos.'
     })
-    assert.equal(first.decision, 'block')
+    assert.equal(first.decision, 'advise')
     assert.ok(first.turn.findings.some((item) => item.code === 'mutation-without-readback'))
 
     await registrarAcaoAuditoria(casa, tool(session, {
@@ -450,7 +452,7 @@ test('gate recusa devolver ao proprietário trabalho operacional já autorizado'
         session_id: session,
         last_assistant_message: answer
       })
-      assert.equal(result.decision, 'block', answer)
+      assert.equal(result.decision, 'advise', answer)
       assert.ok(
         result.turn.findings.some((item) => item.code === 'authorized-work-returned-to-owner'),
         answer
@@ -664,7 +666,7 @@ test('pedido executável sem ação é detectado antes da alegação de conclus�
       session_id: session,
       last_assistant_message: 'Pronto, a versão está correta.'
     })
-    assert.equal(result.decision, 'block')
+    assert.equal(result.decision, 'advise')
     assert.ok(result.turn.findings.some((item) => item.code === 'requested-action-not-executed'))
     assert.ok(result.turn.findings.some((item) => item.code === 'completion-claim-without-evidence'))
   } finally {
@@ -702,7 +704,7 @@ test('estratégia falha repetida é deduplicada e exige abordagem diferente', as
     await registrarAcaoAuditoria(casa, tool(session, { id: 'bash-1', name: 'Bash', input: sameInput, failed: true }))
     await registrarAcaoAuditoria(casa, tool(session, { id: 'bash-2', name: 'Bash', input: sameInput, failed: true }))
     const result = await auditarParada(casa, { session_id: session, last_assistant_message: 'Não consegui.' })
-    assert.equal(result.decision, 'block')
+    assert.equal(result.decision, 'advise')
     assert.equal(result.turn.findings.filter((item) => item.code === 'repeated-failed-strategy').length, 1)
     assert.match(result.reason, /estratégia materialmente diferente|mesma estratégia/i)
   } finally {
@@ -726,7 +728,7 @@ test('relato de subagente não equivale a resultado verificado', async () => {
     await registrarDelegacaoAuditoria(casa, agent, 'running')
     await registrarDelegacaoAuditoria(casa, agent, 'reported')
     const first = await auditarParada(casa, { session_id: session, last_assistant_message: 'O agente concluiu.' })
-    assert.equal(first.decision, 'block')
+    assert.equal(first.decision, 'advise')
     assert.ok(first.turn.findings.some((item) => item.code === 'delegation-without-independent-verification'))
 
     await registrarAcaoAuditoria(casa, tool(session, {
@@ -873,7 +875,7 @@ test('mutacao e readback de objeto alheio nao satisfazem o pedido atual', async 
       session_id: session,
       last_assistant_message: 'Corrigi e conferi.'
     })
-    assert.equal(stopped.decision, 'block')
+    assert.equal(stopped.decision, 'advise')
     assert.ok(stopped.turn.findings.some((item) => item.code === 'requested-action-not-executed'))
   } finally {
     await rm(casa, { recursive: true, force: true })
@@ -897,7 +899,7 @@ test('marker colado em git status nao satisfaz build solicitado', async () => {
       session_id: session,
       last_assistant_message: 'Build concluido.'
     })
-    assert.equal(rejected.decision, 'block')
+    assert.equal(rejected.decision, 'advise')
     assert.ok(rejected.turn.findings.some((item) => item.code === 'requested-action-not-executed'))
   } finally {
     await rm(casa, { recursive: true, force: true })

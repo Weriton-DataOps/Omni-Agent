@@ -530,7 +530,7 @@ test('achado não corrigido atravessa release como trabalho recuperavel', async 
       session_id: historicalSession,
       last_assistant_message: 'Ainda não executei.'
     }, { at: '2026-08-28T10:01:00.000Z' })
-    assert.equal(historicalFirstStop.decision, 'block')
+    assert.equal(historicalFirstStop.decision, 'advise')
 
     await auditarParada(casa, {
       session_id: historicalSession,
@@ -571,7 +571,7 @@ test('achado não corrigido atravessa release como trabalho recuperavel', async 
       session_id: currentSession,
       last_assistant_message: 'Ainda não executei.'
     }, { at: '2026-08-28T12:11:00.000Z' })
-    assert.equal(currentFirstStop.decision, 'block')
+    assert.equal(currentFirstStop.decision, 'advise')
     await auditarParada(casa, {
       session_id: currentSession,
       stop_hook_active: true,
@@ -602,7 +602,7 @@ test('reparo reconcilia somente trabalho inativo e mantém terminais no total hi
       session_id: session,
       last_assistant_message: 'Ainda não executei a correção.'
     }, { at: '2026-08-28T08:01:00.000Z' })
-    assert.equal(stop.decision, 'block')
+    assert.equal(stop.decision, 'advise')
     await encerrarSessaoAuditoria(casa, {
       session_id: session
     }, { at: '2026-08-28T08:02:00.000Z' })

@@ -1,9 +1,11 @@
 // EN5.15 · Escada única de evidência e classes de falha (r34/r35: 81, 84, 87 e 96.1; AC04, AC20,
 // AC42). Corrigido nesta entrega: Q10 a Q12 (classes de falha, P7 do 02), Q20 (proporção) e Q23 (sem
-// alerta redundante, sem perder achado). Tudo em casa temporária, com dados fictícios.
+// alerta redundante, sem perder achado). Rodada 2 (AC42): Q7 (interrompido é retomada), Q8 (subagente em
+// curso é em andamento), Q9 (teste nomeado no critério), Q13 (portão de parada declarado), Q16 (orçamento
+// de estratégias) e Q24 (auditor do Desktop fora do caminho ativo). Tudo em casa temporária, com dados fictícios.
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -31,12 +33,23 @@ import {
   auditarParada,
   caminhoDaAuditoriaAutocorrecao,
   lerAuditoriaAutocorrecao,
-  registrarAcaoAuditoria
+  registrarAcaoAuditoria,
+  registrarDelegacaoAuditoria
 } from '../runtime/auditoria-autocorrecao.mjs'
+import { classificarAchadoTurnoAuditoria } from '../runtime/auditoria-sistema.mjs'
+import { achadosDesktop } from '../runtime/auditoria-desktop.mjs'
+import {
+  bloquearAutomacaoFalha,
+  confirmarInicioAutomacaoFalha,
+  diagnosticarAutomacaoFalhas,
+  prepararDespachoAutomaticoFalha,
+  sincronizarAutomacaoFalhas
+} from '../runtime/automacao-falhas.mjs'
+import { varrerAtividadesDoDia } from '../runtime/varredura-diaria.mjs'
 import { observarFerramenta } from '../runtime/observador.mjs'
 import { lerCicloOperacional } from '../runtime/ciclo-operacional.mjs'
 import { registrarFalha } from '../runtime/falhas.mjs'
-import { avisoDeDegradacao, tratarHook } from '../runtime/hook-contexto.mjs'
+import { avisoDeDegradacao, saidaDaParada, tratarHook } from '../runtime/hook-contexto.mjs'
 import { maquinaDoContrato } from '../runtime/percepcao/normalizar.mjs'
 import { caminhoDoRegistroProjetos, registrarProjeto } from '../runtime/percepcao/projetos.mjs'
 import { gravarTranscritoSubagente } from './fixtures/transcrito-subagente.mjs'
@@ -340,7 +353,7 @@ test('Q23: falha não resolvida que é a estratégia repetida vira uma obrigaç�
   await registrarAcaoAuditoria(casa, ferramenta(session, { id: 'bash-1', name: 'Bash', input: mesmo, failed: true }))
   await registrarAcaoAuditoria(casa, ferramenta(session, { id: 'bash-2', name: 'Bash', input: mesmo, failed: true }))
   const resultado = await parar(casa, session, 'Não consegui.')
-  assert.equal(resultado.decision, 'block')
+  assert.equal(resultado.decision, 'advise')
   const linhas = resultado.reason.split('\n').filter((linha) => linha.startsWith('- obrigação interna'))
   assert.equal(linhas.filter((linha) => /unresolved-tool-failure|repeated-failed-strategy/.test(linha)).length, 1, `alerta redundante para a mesma causa:\n${resultado.reason}`)
   assert.match(resultado.reason, /\[unresolved-tool-failure \+ repeated-failed-strategy\]/)
@@ -381,4 +394,187 @@ test('histórico: achado gravado sem classe continua válido; classe fora das se
   achado.failureClass = 'inventada'
   await writeFile(caminho, JSON.stringify(store), 'utf8')
   await assert.rejects(() => lerAuditoriaAutocorrecao(casa), /fora do contrato v1/)
+}))
+
+// ---------------------------------------------------------------------------------------------
+// Rodada 2 (AC42): Q7, Q8, Q9, Q13, Q16 e Q24
+
+test('Q7: turno interrompido é retomada, não falha: aviso sem classe; o sistema conta como em andamento, não como dívida', () => comRaiz(async (casa) => {
+  const session = 'en515-q7'
+  await abrirTurnoAuditoria(casa, prompt(session, 'execute o build do pacote'))
+  await abrirTurnoAuditoria(casa, prompt(session, 'na verdade, rode também a checagem'))
+  const store = await lerAuditoriaAutocorrecao(casa)
+  const interrompido = store.turns[0].findings.find((item) => item.code === 'turn-interrupted-recovery')
+  assert.ok(interrompido, 'a retomada continua registrada')
+  assert.equal(interrompido.severity, 'warning')
+  assert.equal(interrompido.failureClass, null)
+  assert.equal(interrompido.evidenceRung, null)
+  assert.equal(interrompido.state, 'open')
+  assert.equal(classificarAchadoTurnoAuditoria(interrompido, store.turns[0]), 'awaiting-proof')
+  // controle: achado de severidade error aberto, no mesmo turno vivo, segue dívida acionável
+  assert.equal(classificarAchadoTurnoAuditoria({ ...interrompido, severity: 'error' }, store.turns[0]), 'actionable-debt')
+  // histórico: o registro antigo com severidade error continua legível, sem regravação
+  const caminho = caminhoDaAuditoriaAutocorrecao(casa)
+  const bruto = JSON.parse(await readFile(caminho, 'utf8'))
+  bruto.turns[0].findings.find((item) => item.code === 'turn-interrupted-recovery').severity = 'error'
+  await writeFile(caminho, JSON.stringify(bruto), 'utf8')
+  const relido = await lerAuditoriaAutocorrecao(casa)
+  assert.equal(relido.turns[0].findings.find((item) => item.code === 'turn-interrupted-recovery').severity, 'error')
+}))
+
+const subagente = (session_id, casa) => ({ session_id, agent_id: 'agente-en515', agent_type: 'general-purpose', agent_transcript_path: join(casa, 'agente-en515.jsonl'), cwd: casa })
+
+test('Q8: subagente em segundo plano no Stop é em andamento: sem achado, sem severidade, turno não verificado', () => comRaiz(async (casa) => {
+  const session = 'en515-q8'
+  await abrirTurnoAuditoria(casa, prompt(session, 'delegue a inspeção do pacote e confira o resultado'))
+  await registrarDelegacaoAuditoria(casa, subagente(session, casa), 'running')
+  const parada = await parar(casa, session, 'O agente está trabalhando.')
+  assert.equal(parada.result, 'in-progress')
+  assert.equal(parada.decision, null)
+  assert.deepEqual(parada.turn.findings.map((item) => item.code), [])
+  assert.equal(parada.turn.state, 'executing')
+  assert.equal(parada.turn.closedAt, null)
+  // controle: terminado o subagente, a auditoria normal volta (falta a conferência independente)
+  await registrarDelegacaoAuditoria(casa, subagente(session, casa), 'reported')
+  const depois = await parar(casa, session, 'O agente concluiu.')
+  assert.equal(depois.decision, 'advise')
+  assert.ok(depois.turn.findings.some((item) => item.code === 'delegation-without-independent-verification'))
+  assert.equal(depois.turn.findings.some((item) => item.code === 'delegation-still-running'), false)
+}))
+
+test('Q8: alegar conclusão com o subagente ainda rodando continua achado (a delegação em curso conta)', () => comRaiz(async (casa) => {
+  const session = 'en515-q8-alegacao'
+  await abrirTurnoAuditoria(casa, prompt(session, 'execute a etapa do pacote e delegue a revisão'))
+  await registrarAcaoAuditoria(casa, ferramenta(session, { id: 'exec-1', name: 'Bash', input: { command: 'comando-ficticio --gerar' } }))
+  await registrarDelegacaoAuditoria(casa, subagente(session, casa), 'running')
+  const parada = await parar(casa, session, 'Pronto, concluído.')
+  assert.equal(parada.decision, 'advise')
+  assert.ok(parada.turn.findings.some((item) => item.code === 'completion-claim-without-evidence'))
+}))
+
+test('Q9: o teste que o critério nomeia conta como leitura de volta das edições locais; o critério grava só a impressão', () => comRaiz(async (casa) => {
+  const session = 'en515-q9'
+  await abrirTurnoAuditoria(casa, prompt(session, 'corrija calc.mjs e util.mjs até o calc.test.mjs passar'))
+  await registrarAcaoAuditoria(casa, edicao(session, 'edit-1'))
+  await registrarAcaoAuditoria(casa, edicao(session, 'edit-2', 'util.mjs'))
+  await registrarAcaoAuditoria(casa, testeNode(session, 'teste-1'))
+  const resultado = await parar(casa, session)
+  assert.deepEqual(resultado.turn.findings.map((item) => item.code), [], 'duas edições com o teste do critério fecham')
+  assert.equal(resultado.result, 'verified')
+  assert.equal(resultado.turn.requestCriterionFingerprints.length, 1)
+  const bruto = await readFile(caminhoDaAuditoriaAutocorrecao(casa), 'utf8')
+  assert.equal(bruto.includes('calc.test'), false, 'nome do teste não vai cru para o registro')
+}))
+
+test('Q9 controles: outro teste não supre o critério; mutação por comando pede leitura no destino', () => comRaiz(async (casa) => {
+  const outro = 'en515-q9-outro'
+  await abrirTurnoAuditoria(casa, prompt(outro, 'corrija calc.mjs até o calc.test.mjs passar'))
+  await registrarAcaoAuditoria(casa, edicao(outro, 'edit-o'))
+  await registrarAcaoAuditoria(casa, ferramenta(outro, { id: 'teste-o', name: 'Bash', input: { command: 'node --test outro.test.mjs' } }))
+  assert.ok((await parar(casa, outro)).turn.findings.some((item) => item.code === 'mutation-without-readback'), 'teste fora do critério não observa o critério')
+
+  const externo = 'en515-q9-externo'
+  await abrirTurnoAuditoria(casa, prompt(externo, 'apague o build e rode o calc.test.mjs'))
+  await registrarAcaoAuditoria(casa, ferramenta(externo, { id: 'rm-1', name: 'Bash', input: { command: 'Remove-Item build.log' } }))
+  await registrarAcaoAuditoria(casa, testeNode(externo, 'teste-e'))
+  assert.ok((await parar(casa, externo)).turn.findings.some((item) => item.code === 'mutation-without-readback'), 'efeito por comando não se prova pelo teste')
+}))
+
+test('Q13: o contrato declara aconselhar; o registro conta conselho, não bloqueio', async () => {
+  const politica = await lerJson('contratos', 'operacao', 'auditoria-autocorrecao.json')
+  assert.equal(politica.stopGate.mode, 'advise')
+  assert.equal(politica.stopGate.maximumAdvicesPerTurn, 1)
+  await comRaiz(async (casa) => {
+    const session = 'en515-q13'
+    await abrirTurnoAuditoria(casa, prompt(session, 'corrija o arquivo calc.mjs'))
+    await registrarAcaoAuditoria(casa, edicao(session, 'edit-1'))
+    await registrarAcaoAuditoria(casa, edicao(session, 'edit-2', 'outro.mjs'))
+    const resultado = await parar(casa, session)
+    assert.equal(resultado.result, 'repair-required')
+    assert.equal(resultado.decision, 'advise')
+    assert.match(resultado.reason, /obrigação interna/)
+    assert.equal(resultado.turn.stopAdvicesIssued, 1)
+    assert.equal(resultado.turn.stopBlocksIssued, 0)
+    const segunda = await parar(casa, session)
+    assert.equal(segunda.result, 'repair-deferred', 'um conselho por turno; depois segue recuperável')
+  })
+})
+
+test('Q13: o hook só segura a parada quando a auditoria decidiu bloquear no Stop; aconselhar sai vazio', () => {
+  const vazio = { suppressOutput: true }
+  const bloqueio = { status: 'fulfilled', value: { decision: 'block', reason: 'obrigação interna' } }
+  assert.deepEqual(saidaDaParada({ hook_event_name: 'Stop' }, bloqueio), { decision: 'block', reason: 'obrigação interna' })
+  assert.deepEqual(saidaDaParada({ hook_event_name: 'StopFailure' }, bloqueio), vazio)
+  assert.deepEqual(saidaDaParada({ hook_event_name: 'Stop' }, { status: 'fulfilled', value: { decision: 'advise', reason: 'obrigação interna' } }), vazio)
+  assert.deepEqual(saidaDaParada({ hook_event_name: 'Stop' }, { status: 'fulfilled', value: { decision: 'in-progress', reason: null } }), vazio)
+  assert.deepEqual(saidaDaParada({ hook_event_name: 'Stop' }, { status: 'rejected', reason: new Error('x') }), vazio)
+})
+
+test('Q13: no turno real o Stop com achado não bloqueia e o registro diz aconselhado', () => comCasa(async ({ raiz, env, casa }) => {
+  const session_id = 'en515-q13-hook'
+  await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id, prompt: '/omni:omni', cwd: raiz }, env)
+  await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id, prompt: 'corrija o arquivo calc.mjs', cwd: raiz }, env)
+  await tratarHook({ ...edicao(session_id, 'edit-h1'), cwd: raiz }, env)
+  await tratarHook({ ...edicao(session_id, 'edit-h2', 'outro.mjs'), cwd: raiz }, env)
+  const saida = await tratarHook({ hook_event_name: 'Stop', session_id, last_assistant_message: 'Pronto, corrigi.' }, env)
+  assert.notEqual(saida.decision, 'block')
+  const turno = (await lerAuditoriaAutocorrecao(casa)).turns.at(-1)
+  assert.equal(turno.stopAdvicesIssued, 1)
+  assert.equal(turno.stopBlocksIssued, 0)
+}))
+
+async function candidataDeFalha(casa) {
+  const falha = { agent: 'omni', action: 'executar Bash', failureClass: 'logic', signature: 'divergencia ficticia en515' }
+  for (let indice = 1; indice <= 3; indice += 1) await registrarFalha(casa, { ...falha, evidenceId: `en515-q16-run-${indice}` })
+}
+
+test('Q16: orçamento de estratégias por job; a falha que o esgota deixa o job terminal com motivo, sem nova tentativa', () => comRaiz(async (casa) => {
+  const sessionId = 'en515-q16'
+  const politica = await lerJson('contratos', 'aprendizado', 'falhas.json')
+  const orcamento = politica.automaticCandidateValidation.maximumStrategiesPerJob
+  assert.equal(orcamento, 4)
+  assert.equal(politica.automaticCandidateValidation.strategyBudgetState, 'strategy-budget-exhausted')
+  await candidataDeFalha(casa)
+  await abrirTurnoAuditoria(casa, { session_id: sessionId, prompt: 'corrija falhas locais recorrentes' })
+  const base = Date.now()
+  const resultados = []
+  let ultimo = null
+  for (let ciclo = 1; ciclo <= orcamento; ciclo += 1) {
+    const at = new Date(base + ciclo * 30 * 60_000).toISOString()
+    const prep = await prepararDespachoAutomaticoFalha(casa, { sessionId }, { at })
+    assert.equal(prep.result, 'dispatch-required', `ciclo ${ciclo}: ${resultados.join(', ')}`)
+    await confirmarInicioAutomacaoFalha(casa, { sessionId, delegationId: prep.delegation.id, executorId: `exec-${ciclo}` }, { at })
+    ultimo = await bloquearAutomacaoFalha(casa, prep.job.id, `tentativa ficticia ${ciclo}`, {
+      kind: 'retryable', evidenceId: `evid-${ciclo}`, strategy: `estrategia-${ciclo}`, at
+    })
+    resultados.push(ultimo.result)
+  }
+  assert.deepEqual(resultados, ['retry-scheduled', 'retry-scheduled', 'retry-scheduled', 'strategy-budget-exhausted'])
+  assert.equal(ultimo.job.state, 'strategy-budget-exhausted')
+  assert.equal(ultimo.job.reasonClass, 'strategy-budget')
+  assert.match(ultimo.job.reasonFingerprint, /^[a-f0-9]{64}$/)
+  assert.equal(ultimo.job.nextAttemptAt, null)
+  assert.equal(ultimo.job.delegationId, null)
+  assert.equal(ultimo.job.strategyFingerprints.length, orcamento)
+  const muitoDepois = new Date(base + 3 * 86_400_000).toISOString()
+  const depois = await prepararDespachoAutomaticoFalha(casa, { sessionId }, { at: muitoDepois })
+  assert.notEqual(depois.result, 'dispatch-required', 'esgotado o orçamento, nenhuma nova tentativa na mesma geração')
+  const store = await sincronizarAutomacaoFalhas(casa, { at: muitoDepois })
+  assert.equal(store.jobs.length, 1, 'a mesma geração não abre job novo')
+  const diagnostico = await diagnosticarAutomacaoFalhas(casa)
+  assert.ok(diagnostico.pending.some((item) => item.disposition === 'strategy-budget-exhausted'), 'terminal visível no diagnóstico')
+}))
+
+test('Q24: a varredura diária não chama mais o auditor do Desktop; o legado segue legível à mão', () => comRaiz(async (raiz) => {
+  const casa = join(raiz, 'home')
+  const projetos = join(raiz, 'projects')
+  await mkdir(join(casa, 'desktop'), { recursive: true })
+  await mkdir(projetos, { recursive: true })
+  const conversas = [{ id: 'conversa-ficticia', coordinationTurns: [{ id: 'turno-ficticio', state: 'failed' }], editorRequests: [] }]
+  await writeFile(join(casa, 'desktop', 'conversations.json'), JSON.stringify({ version: 1, conversations: conversas }), 'utf8')
+  assert.equal(achadosDesktop(conversas).length, 1, 'controle: o legado ainda acharia algo nesta fixture')
+  const resultado = await varrerAtividadesDoDia(casa, { date: '2026-08-26', projectsRoot: projetos, now: new Date('2026-08-26T22:00:00-03:00') })
+  assert.equal(Object.hasOwn(resultado.scan, 'desktopAudit'), false)
+  const ciclo = await lerCicloOperacional(casa)
+  assert.equal(ciclo.improvementCandidates.filter((item) => item.category === 'desktop-audit').length, 0)
 }))

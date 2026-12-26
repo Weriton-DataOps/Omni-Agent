@@ -112,8 +112,11 @@ export function classificarAchadoTurnoAuditoria(item = {}, turn = {}) {
   }
   if (item.state === 'corrected') return CLASSIFICACOES_AUDITORIA.verified
   if (item.state === 'open' || item.state === 'unresolved') {
-    return TERMINAL_TURN_STATES.has(turn.state)
-      ? CLASSIFICACOES_AUDITORIA.terminalWithoutSuccess
+    if (TERMINAL_TURN_STATES.has(turn.state)) return CLASSIFICACOES_AUDITORIA.terminalWithoutSuccess
+    // EN5.15 (Q7): aviso aberto (turno interrompido à espera de retomada) é trabalho em andamento, não dívida
+    // de falha; só o achado de severidade error entra em unresolved-turn-findings.
+    return item.severity === 'warning'
+      ? CLASSIFICACOES_AUDITORIA.awaitingProof
       : CLASSIFICACOES_AUDITORIA.actionableDebt
   }
   return CLASSIFICACOES_AUDITORIA.historicalUnverifiable
@@ -666,6 +669,7 @@ export async function auditarSaudeSistema(casa, {
     delegationVerified: verifiedDelegations,
     turnFindingHistoricalTotal: allFindings.length,
     turnFindingActionableDebt: unresolvedTurnFindings,
+    turnFindingAwaitingResume: turnFindingClassifications[CLASSIFICACOES_AUDITORIA.awaitingProof],
     turnFindingTerminalWithoutSuccess: turnFindingClassifications[CLASSIFICACOES_AUDITORIA.terminalWithoutSuccess],
     turnFindingHistoricalUnverifiable: turnFindingClassifications[CLASSIFICACOES_AUDITORIA.historicalUnverifiable],
     turnFindingSuperseded: turnFindingClassifications[CLASSIFICACOES_AUDITORIA.superseded],

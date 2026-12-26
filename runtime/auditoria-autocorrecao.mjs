@@ -39,6 +39,12 @@ const HISTORICAL_FINDING_POLICY = Object.freeze({
   'completion-claim-without-evidence': 'superseded'
 })
 
+const SEVERIDADE_RETOMADA = 'warning'
+// EN5.15 (Q13; 85): o portão de parada declara no contrato se bloqueia ou aconselha. O acordado é aconselhar
+// (owner-stop-nao-bloqueia): o achado é gravado, a razão volta ao chamador e a correção segue pela rota de
+// recuperação; nada desliga a autoridade nem as checagens antes da ferramenta. Bloquear é decisão do dono.
+const MODOS_PORTAO_PARADA = new Set(['advise', 'block'])
+
 function now(value) {
   return value ? new Date(value).toISOString() : new Date().toISOString()
 }
@@ -106,6 +112,8 @@ async function contract() {
     !Number.isInteger(retention?.findingsPerTurn) || retention.findingsPerTurn < 5 ||
     !Number.isInteger(retention?.correctionsPerTurn) || retention.correctionsPerTurn < 5 ||
     stopGate?.enabled !== true ||
+    !MODOS_PORTAO_PARADA.has(stopGate.mode) ||
+    stopGate.maximumAdvicesPerTurn !== 1 ||
     stopGate.maximumBlocksPerTurn !== 1 ||
     stopGate.recursionGuardRequired !== true ||
     correction?.producesRepairDirectiveOnly !== false ||
@@ -186,6 +194,8 @@ function actionValid(item) {
       (item.bindingMode === undefined || ['target', 'scope', 'none'].includes(item.bindingMode)) &&
       typeof item.toolName === 'string' && item.toolName.length > 0 && item.toolName.length <= 80 &&
       (item.actionFamily === undefined || (typeof item.actionFamily === 'string' && item.actionFamily.length > 0 && item.actionFamily.length <= 40)) &&
+      (item.observedTestFingerprints === undefined ||
+        (Array.isArray(item.observedTestFingerprints) && item.observedTestFingerprints.every(fingerprintValid))) &&
       EFFECTS.has(item.effect) &&
       ACTION_STATES.has(item.state) &&
       dateValid(item.recordedAt)
@@ -267,6 +277,8 @@ function turnValid(item) {
         item.requestFingerprintAlgorithm === OBJECTIVE_FINGERPRINT_ALGORITHM) &&
       (item.requestTargetFingerprints === undefined ||
         (Array.isArray(item.requestTargetFingerprints) && item.requestTargetFingerprints.every(fingerprintValid))) &&
+      (item.requestCriterionFingerprints === undefined ||
+        (Array.isArray(item.requestCriterionFingerprints) && item.requestCriterionFingerprints.every(fingerprintValid))) &&
       (item.requestActionFamily === undefined ||
         (typeof item.requestActionFamily === 'string' && item.requestActionFamily.length > 0 && item.requestActionFamily.length <= 40)) &&
       ['conversation', 'inspection', 'execution', 'mutation'].includes(item.requestKind) &&
@@ -280,6 +292,8 @@ function turnValid(item) {
       TURN_STATES.has(item.state) &&
       Number.isInteger(item.stopAttempts) && item.stopAttempts >= 0 &&
       Number.isInteger(item.stopBlocksIssued) && item.stopBlocksIssued >= 0 && item.stopBlocksIssued <= 1 &&
+      (item.stopAdvicesIssued === undefined ||
+        (Number.isInteger(item.stopAdvicesIssued) && item.stopAdvicesIssued >= 0 && item.stopAdvicesIssued <= 1)) &&
       dateValid(item.openedAt) &&
       dateValid(item.updatedAt) &&
       (item.closedAt === null || dateValid(item.closedAt))
@@ -1050,11 +1064,13 @@ function preserveTurnForRecovery(turn, policy, timestamp) {
       item.code === 'turn-interrupted-recovery' && ['open', 'unresolved'].includes(item.state)
     ) ??
     turn.findings.find((item) => item.code === 'turn-interrupted-recovery')
+  // EN5.15 (Q7): turno interrompido é estado de retomada, não falha: aviso, sem classe de falha (84) nem
+  // degrau (81). O registro antigo com severidade error continua válido e não é regravado.
   if (!finding) {
     finding = {
       id: `audit-finding-${randomUUID()}`,
       code: 'turn-interrupted-recovery',
-      severity: 'error',
+      severity: SEVERIDADE_RETOMADA,
       ...classeDoAchado('turn-interrupted-recovery'),
       fingerprint,
       state: 'open',
@@ -1122,6 +1138,7 @@ export async function abrirTurnoAuditoria(casa, input, { at } = {}) {
       requestFingerprint: fingerprintObjetivo(prompt),
       requestFingerprintAlgorithm: OBJECTIVE_FINGERPRINT_ALGORITHM,
       requestTargetFingerprints: requestTargetFingerprints(prompt, input?.cwd),
+      requestCriterionFingerprints: testesNomeados(prompt),
       requestActionFamily: requestActionFamily(prompt),
       requestKind,
       requestLength: prompt.length,
@@ -1133,6 +1150,7 @@ export async function abrirTurnoAuditoria(casa, input, { at } = {}) {
       state: 'open',
       stopAttempts: 0,
       stopBlocksIssued: 0,
+      stopAdvicesIssued: 0,
       openedAt: timestamp,
       updatedAt: timestamp,
       closedAt: null
@@ -1157,6 +1175,20 @@ function commandFrom(input) {
     if (typeof input.tool_input[field] === 'string') return input.tool_input[field]
   }
   return ''
+}
+
+// EN5.15 (Q9; 81, 88): o critério declarado antes, no mínimo que o plano pede, é o arquivo de teste que o
+// pedido nomeia (x.test.mjs, x.spec.ts, test_x.py, x_test.go). Grava-se só a impressão do nome do arquivo,
+// nunca o texto; o mesmo vale para o teste que o comando roda. Sem motor novo: é a extração de alvo de sempre.
+const ARQUIVO_DE_TESTE = /^(?:test_[\w.-]+\.py|[\w-][\w.-]*\.(?:test|spec)\.[a-z0-9]{1,8}|[\w-][\w.-]*_test\.[a-z0-9]{1,8})$/i
+
+function testesNomeados(texto) {
+  const nomes = new Set()
+  for (const bruto of String(texto ?? '').split(/[\s`"'<>,;()[\]{}|&]+/)) {
+    const nome = bruto.split('::')[0].replace(/[.:!?]+$/, '').replace(/\\/g, '/').split('/').pop()
+    if (nome && ARQUIVO_DE_TESTE.test(nome)) nomes.add(hash(`test-file:${normalized(nome)}`))
+  }
+  return [...nomes].sort()
 }
 
 function commandTokens(command) {
@@ -1411,6 +1443,8 @@ function recordAction(turn, input, policy, timestamp, override = {}) {
   const toolUseFingerprint = hash(sourceId)
   const strategyFingerprint = hash({ toolName, effect, input: input?.tool_input ?? null })
   const binding = override.binding ?? bindingFor(input)
+  const family = override.actionFamily ?? actionFamily(input, effect)
+  const observedTests = family === 'test' ? testesNomeados(commandFrom(input)) : []
   let action = turn.actions.find((item) => item.toolUseFingerprint === toolUseFingerprint)
   const state = override.state ?? (input?.hook_event_name === 'PostToolUseFailure' ? 'failed' : 'succeeded')
   if (!action) {
@@ -1420,10 +1454,11 @@ function recordAction(turn, input, policy, timestamp, override = {}) {
       strategyFingerprint,
       semanticBindingFingerprint: semanticBindingFrom(input),
       requestBindingFingerprint: override.requestBindingFingerprint ?? requestBindingFrom(input, turn.requestFingerprint),
-      actionFamily: override.actionFamily ?? actionFamily(input, effect),
+      actionFamily: family,
       scopeFingerprint: binding.scopeFingerprint,
       targetFingerprints: binding.targetFingerprints,
       bindingMode: binding.bindingMode,
+      ...(observedTests.length > 0 ? { observedTestFingerprints: observedTests } : {}),
       toolName,
       effect,
       state,
@@ -1434,7 +1469,8 @@ function recordAction(turn, input, policy, timestamp, override = {}) {
     action.state = state
     action.semanticBindingFingerprint = semanticBindingFrom(input)
     action.requestBindingFingerprint = override.requestBindingFingerprint ?? requestBindingFrom(input, turn.requestFingerprint)
-    action.actionFamily = override.actionFamily ?? actionFamily(input, effect)
+    action.actionFamily = family
+    if (observedTests.length > 0) action.observedTestFingerprints = observedTests
     action.scopeFingerprint = binding.scopeFingerprint
     action.bindingMode = binding.bindingMode
     if (binding.targetFingerprints.length > 0) action.targetFingerprints = binding.targetFingerprints
@@ -1579,6 +1615,18 @@ function turnoSimplesReversivel(turn) {
 // teste antes da edição seguem pedindo a leitura do mesmo objeto.
 function edicaoComTeste(turn, mutation, verifications) {
   const mutations = turn.actions.filter((item) => item.effect === 'mutation')
+  // EN5.15 (Q9): com critério declarado (teste nomeado no pedido), só esse teste conta, e conta só para
+  // edições de arquivo local: é a leitura de volta do que o teste observa. Outro teste não supre o critério,
+  // e mutação por comando (efeito externo) segue pedindo a leitura no destino.
+  const criterio = new Set(turn.requestCriterionFingerprints ?? [])
+  if (criterio.size > 0) {
+    return mutations.every((item) => EDICAO_LOCAL.has(normalized(item.toolName))) &&
+      verifications.some((item) =>
+        item.actionFamily === 'test' &&
+        actionAfter(turn, item, mutation) &&
+        (item.observedTestFingerprints ?? []).some((fingerprint) => criterio.has(fingerprint))
+      )
+  }
   return turnoSimplesReversivel(turn) &&
     mutations.length === 1 && mutations[0] === mutation &&
     EDICAO_LOCAL.has(normalized(mutation.toolName)) &&
@@ -1615,8 +1663,9 @@ function currentFindings(turn, input, policy) {
   ) findings.push({ code: 'mutation-without-readback', severity: 'error', subject: lastMutation.toolUseFingerprint })
 
   const delegations = turn.actions.filter((item) => item.effect === 'delegation')
+  // EN5.15 (Q8): delegação em curso no Stop não é achado; auditarParada devolve "em andamento". O código
+  // delegation-still-running fica só no histórico (HISTORICAL_FINDING_POLICY) e não é mais aberto.
   const running = delegations.find((item) => item.state === 'running')
-  if (running) findings.push({ code: 'delegation-still-running', severity: 'error', subject: running.toolUseFingerprint })
   const lastReported = delegations.filter((item) => item.state === 'reported' || item.state === 'succeeded').at(-1)
   if (
     policy.stopGate.requireVerificationAfterDelegation &&
@@ -1666,7 +1715,7 @@ function currentFindings(turn, input, policy) {
     policy.stopGate.rejectUnverifiedCompletionClaims &&
     turn.requestKind !== 'conversation' &&
     claimsCompletion &&
-    (!hasEvidence || (material.length > 0 && findings.some((item) => /without|unresolved|still-running/.test(item.code))))
+    (!hasEvidence || (material.length > 0 && (Boolean(running) || findings.some((item) => /without|unresolved/.test(item.code)))))
   ) findings.push({ code: 'completion-claim-without-evidence', severity: 'error', subject: turn.requestFingerprint })
 
   return findings
@@ -1778,6 +1827,15 @@ export async function auditarParada(casa, input, { at } = {}) {
     }
     turn.stopAttempts += 1
     const detected = currentFindings(turn, input, policy)
+    // EN5.15 (Q8): com subagente ainda rodando, o pedido está entregue a ele e o Stop é "em andamento", sem
+    // severidade: nenhum achado abre, nenhum fecha, e o turno não é dado como verificado. Achado próprio do
+    // turno (alegação sem evidência, falha não resolvida) segue o caminho normal.
+    const delegacaoEmCurso = turn.actions.some((item) => item.effect === 'delegation' && item.state === 'running')
+    if (delegacaoEmCurso && detected.every((item) => item.code === 'requested-action-not-executed')) {
+      turn.state = 'executing'
+      turn.updatedAt = timestamp
+      return { result: 'in-progress', decision: null, reason: null, turn }
+    }
     const openFindings = reconcileFindings(turn, detected, policy, timestamp)
     turn.updatedAt = timestamp
     if (openFindings.length === 0) {
@@ -1790,10 +1848,14 @@ export async function auditarParada(casa, input, { at } = {}) {
     }
 
     const recursionActive = input?.stop_hook_active === true
-    const canBlock =
-      !recursionActive &&
-      turn.stopBlocksIssued < policy.stopGate.maximumBlocksPerTurn
-    if (canBlock) {
+    if (policy.stopGate.mode === 'advise') {
+      // Aconselhar: o registro conta conselho, não bloqueio, e o hook devolve a parada sem segurá-la.
+      if (!recursionActive && (turn.stopAdvicesIssued ?? 0) < policy.stopGate.maximumAdvicesPerTurn) {
+        turn.stopAdvicesIssued = (turn.stopAdvicesIssued ?? 0) + 1
+        turn.state = 'repairing'
+        return { result: 'repair-required', decision: 'advise', reason: repairReason(detected), turn }
+      }
+    } else if (!recursionActive && turn.stopBlocksIssued < policy.stopGate.maximumBlocksPerTurn) {
       turn.stopBlocksIssued += 1
       turn.state = 'repairing'
       return { result: 'repair-required', decision: 'block', reason: repairReason(detected), turn }

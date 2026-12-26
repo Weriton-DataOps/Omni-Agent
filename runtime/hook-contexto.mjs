@@ -69,12 +69,21 @@ const raiz = dirname(dirname(fileURLToPath(import.meta.url)))
 
 export {
   avisoDegradacao as avisoDeDegradacao,
+  saidaDaParada,
   limitLegacyAdditionalContext as limitarContextoAdicional,
   renderLegacyAdditionalContext as contextoAdicional
 }
 
 function saidaVazia() {
   return { suppressOutput: true }
+}
+
+// Parada: repassa o bloqueio só quando a auditoria, no modo "block" do contrato, decidiu bloquear no Stop.
+// Falha da auditoria, "advise", "in-progress" ou StopFailure devolvem a parada vazia (consultiva).
+function saidaDaParada(input, auditoria) {
+  const resultado = auditoria?.status === 'fulfilled' ? auditoria.value : null
+  if (input?.hook_event_name !== 'Stop' || resultado?.decision !== 'block' || !resultado.reason) return saidaVazia()
+  return { decision: 'block', reason: resultado.reason }
 }
 
 /**
@@ -517,14 +526,17 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
   // do proprietario: registram estado e aprendizado, mas nunca bloqueiam a
   // parada. O despacho de correcao acontece por rota propria, sem sequestrar a
   // conversa do dono. (owner-stop-nao-bloqueia)
+  // EN5.15 (Q13): o modo vem do contrato (stopGate.mode). Em "advise", o acordado, a auditoria devolve
+  // decision "advise" e a parada sai vazia; só o modo "block", decisão do dono, segura a parada, e só no
+  // Stop, nunca no StopFailure. Contrato, registro (stopAdvicesIssued × stopBlocksIssued) e hook dizem o mesmo.
   if (input.hook_event_name === 'Stop' || input.hook_event_name === 'StopFailure') {
-    await Promise.allSettled([
+    const [, , auditoriaParada] = await Promise.allSettled([
       exigirInicioDespachoAntesDaParada(casa, { sessionId: input.session_id, stopHookActive: input.stop_hook_active === true }),
       exigirInicioDespachoMelhoriaAntesDaParada(casa, { sessionId: input.session_id, stopHookActive: input.stop_hook_active === true }),
       auditarParada(casa, input),
       observarParada(casa, input)
     ])
-    return saidaVazia()
+    return saidaDaParada(input, auditoriaParada)
   }
 
   if (input.hook_event_name === 'TaskCompleted') {

@@ -12,7 +12,6 @@ import { assinaturaDiagnosticaFalha, observarFerramenta, observarPrompt, textoEh
 import { analisarExperiencias } from './pipeline-memoria.mjs'
 import { materializarMelhoriaComBaselineConfigurada } from './automacao-melhorias.mjs'
 import { fingerprintObjetivo } from './passe.mjs'
-import { auditarDesktop } from './auditoria-desktop.mjs'
 import { motivoDaMigracaoRecusada, registrarDegradacao } from './casa/banco.mjs'
 import { reconciliarDocumentosMd } from './documentos-md.mjs'
 import { reconciliarEstados } from './estados.mjs'
@@ -1571,7 +1570,9 @@ export async function varrerAtividadesDoDia(casa, {
     if (store.coverage.floor === null) store.coverage.floor = inicioDoDiaLocal(targetDate).toISOString()
     const floorMs = Date.parse(store.coverage.floor)
     const before = await contadores(casa, now)
-    const desktopAudit = await auditarDesktop(casa)
+    // EN5.15 (Q24): o auditor do Desktop saiu do caminho ativo. O Desktop foi aposentado na 0.36.0 e a
+    // fonte está parada; runtime/auditoria-desktop.mjs fica como legado e os candidatos já gravados
+    // (sourceRef desktop-audit) continuam legíveis no ciclo, sem regravação.
     const cycle = await lerCicloOperacional(casa)
     const activated = new Set([
       ...store.activatedSessionFingerprints,
@@ -1696,7 +1697,6 @@ export async function varrerAtividadesDoDia(casa, {
       activitiesProcessed: pending.length,
       activitiesAlreadyKnown: activitiesFound - pending.length,
       observations,
-      desktopAudit,
       before,
       after,
       changes: mudancas(before, after),

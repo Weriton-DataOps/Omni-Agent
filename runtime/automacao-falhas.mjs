@@ -25,10 +25,13 @@ const raiz = dirname(dirname(fileURLToPath(import.meta.url)))
 const POLICY_PATH = new URL('../contratos/aprendizado/falhas.json', import.meta.url)
 // start-unconfirmed: o teto de gerações sem início se esgotou. É estado incerto e explícito,
 // terminal na geração da evidência: não recebe briefing nem destinatário (X18).
-const STATES = new Set(['queued', 'running', 'needs-owner', 'completed', 'superseded', 'start-unconfirmed'])
+// strategy-budget-exhausted (EN5.15, Q16; 85): o orçamento de estratégias distintas do job acabou. Terminal
+// na geração da evidência, com motivo; nova evidência abre geração e orçamento novos.
+const STRATEGY_BUDGET_STATE = 'strategy-budget-exhausted'
+const STATES = new Set(['queued', 'running', 'needs-owner', 'completed', 'superseded', 'start-unconfirmed', STRATEGY_BUDGET_STATE])
 const DISPATCH_STATES = new Set(['not-requested', 'requested'])
 const REASON_CLASSES = new Set([
-  null, 'retryable', 'owner-authority', 'legacy-unverified', 'lease-expired', 'dispatch-ceiling'
+  null, 'retryable', 'owner-authority', 'legacy-unverified', 'lease-expired', 'dispatch-ceiling', 'strategy-budget'
 ])
 const TERMINAL_DELEGATION_STATES = new Set(['closed', 'failed', 'cancelled', 'archived'])
 const HASH = /^[a-f0-9]{64}$/
@@ -80,6 +83,9 @@ async function policy() {
     automation?.ownerDecisionOnlyForConcreteAuthorityExpansion !== true ||
     automation?.dispatchIdempotencyKey !== 'dispatch-generation' ||
     automation?.dispatchCeilingState !== 'start-unconfirmed' ||
+    automation?.strategyBudgetState !== STRATEGY_BUDGET_STATE ||
+    !Number.isInteger(automation.maximumStrategiesPerJob) ||
+    automation.maximumStrategiesPerJob < 1 ||
     !Number.isInteger(automation.maximumBriefingsPerDispatchGeneration) ||
     automation.maximumBriefingsPerDispatchGeneration < 1 ||
     !Number.isInteger(automation.maximumUnstartedDispatchGenerations) ||
@@ -356,6 +362,13 @@ function validJob(job) {
       job.reasonClass === 'owner-authority' && job.requiredEffectFingerprint !== null &&
       job.targetFingerprint !== null
   }
+  if (job.state === STRATEGY_BUDGET_STATE) {
+    return job.dispatchState === 'not-requested' && job.dispatchRequestedAt === null &&
+      job.dispatchExpiresAt === null && job.dispatchSessionFingerprint === null &&
+      job.delegationId === null && job.startedAt === null && job.leaseUntil === null &&
+      job.executorFingerprint === null && job.reasonClass === 'strategy-budget' &&
+      job.reasonFingerprint !== null && job.nextAttemptAt === null && job.strategyFingerprints.length >= 1
+  }
   if (job.state === 'start-unconfirmed') {
     return job.dispatchState === 'not-requested' && job.dispatchRequestedAt === null &&
       job.dispatchExpiresAt === null && job.dispatchSessionFingerprint === null &&
@@ -468,7 +481,7 @@ async function lerPedidoAutoridade(casa, job) {
 export async function diagnosticarAutomacaoFalhas(casa, store) {
   const current = store ?? await lerAutomacaoFalhas(casa)
   const pending = []
-  const visible = ['needs-owner', 'queued', 'running', 'start-unconfirmed']
+  const visible = ['needs-owner', 'queued', 'running', 'start-unconfirmed', STRATEGY_BUDGET_STATE]
   for (const job of current.jobs.filter(item => visible.includes(item.state))) {
     const request = job.state === 'needs-owner' ? await lerPedidoAutoridade(casa, job) : null
     pending.push({ jobId: job.id, patternId: job.patternId, state: job.state, attempts: job.attempts,
@@ -478,6 +491,7 @@ export async function diagnosticarAutomacaoFalhas(casa, store) {
       disposition: job.state === 'needs-owner'
         ? request ? 'concrete-authority-request' : 'diagnosis-required-not-proven-authority'
         : job.state === 'start-unconfirmed' ? 'start-unconfirmed'
+          : job.state === STRATEGY_BUDGET_STATE ? STRATEGY_BUDGET_STATE
           : job.diagnosisOnly ? 'read-only-diagnosis' : job.state,
       authorityRequest: request })
   }
@@ -1348,6 +1362,25 @@ export async function bloquearAutomacaoFalha(casa, id, reason, options = {}) {
       const strategy = safeText(options.strategy, 'Estratégia tentada', 3, 500)
       const strategyFingerprint = hash(strategy)
       if (job.strategyFingerprints.includes(strategyFingerprint)) return { result: 'strategy-repeated', job }
+      // EN5.15 (Q16; 85): teto por estratégia (a mesma não se repete) e orçamento de estratégias distintas
+      // por job, do contrato. Esgotado, o job fica terminal com motivo, sem nova tentativa nem destinatário.
+      if (job.strategyFingerprints.length + 1 >= contract.maximumStrategiesPerJob) {
+        job.state = STRATEGY_BUDGET_STATE
+        await clearDispatchAfterTerminal(casa, job, {
+          state: 'failed',
+          reason: 'Tentativa falhou e o orcamento de estrategias do job se esgotou.',
+          at: timestamp
+        })
+        job.reasonClass = 'strategy-budget'
+        job.reasonFingerprint = hash(`strategy-budget:${safeReason}|${evidenceId}`)
+        job.requiredEffectFingerprint = null
+        job.targetFingerprint = null
+        job.nextAttemptAt = null
+        job.strategyFingerprints.push(strategyFingerprint)
+        job.updatedAt = timestamp
+        await save(casa, store)
+        return { result: STRATEGY_BUDGET_STATE, job }
+      }
       job.state = 'queued'
       await clearDispatchAfterTerminal(casa, job, {
         state: 'failed',
