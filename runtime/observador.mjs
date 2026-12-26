@@ -328,18 +328,45 @@ function objetivoDeclarado(prompt) {
 
 // Sem objetivo declarado, o primeiro pedido de verdade descreve a sessao.
 // Pula saudacao, aceite curto e confirmacao ("ok", "pode fazer", "continua").
-// EN5.5b (K18, K21): pergunta também não vira objetivo, então não cria missão ("onde paramos?", "o que é X?"
-// são consulta e conversa, não trabalho com continuidade). Só a frase que não termina em interrogação conta;
-// a missão nasce do primeiro pedido de trabalho, do objetivo declarado ou do compromisso (prazo, próxima
-// ação). Escolha conservadora: o pedido de trabalho escrito como pergunta ("pode revisar o PR?") espera o
-// próximo pedido ou o objetivo declarado; nada se perde, só não nasce missão de uma pergunta.
+// EN5.5b (K18, K21): consulta não vira objetivo, então não cria missão ("onde paramos?", "o que é X?" são
+// consulta e conversa, não trabalho com continuidade); a missão nasce do primeiro pedido de trabalho, do
+// objetivo declarado ou do compromisso (prazo, próxima ação).
+// EN5.5c (revisão da Trama, a): o ponto de interrogação não decide sozinho. O dono pede trabalho em forma de
+// pergunta ("pode revisar o PR?", "você consegue ajustar o deploy?", "dá pra subir hoje?") e isso é intenção
+// de trabalho. A distinção é pela forma da frase, não por verbo ou fórmula específica (ver pedidoEmPergunta).
 const ACEITE_CURTO = /^(?:ok|okay|blz|beleza|sim|nao|não|vai|pode|pode ir|pode fazer|isso|certo|show|valeu|obrigado|obg|continua|contin[ue]a|segue|prossiga|manda|faz|feito|top|perfeito|otimo|ótimo|entendi|uhum|ta|tá|ta bom|tá bom)\b[\s.!]*$/i
 const PERGUNTA = /\?[\s"'”’)\]]*$/u
+// Classes gramaticais fechadas (não listas de pedido): pronomes e advérbios interrogativos, artigos e
+// demonstrativos. A pergunta que abre por interrogativo é consulta ("onde paramos?", "como faço X?"); a que
+// abre por artigo ou demonstrativo tem uma coisa como sujeito e pergunta pelo estado dela ("o build vai
+// passar?", "esse PR já foi?"); o interrogativo logo depois do infinitivo é pergunta indireta ("pode me
+// dizer o que é X?", "consegue ver se passou?"), consulta também.
+const INTERROGATIVO = /^(?:o\s+que|que|qu[eê]|qual|quais|quanto|quanta|quantos|quantas|quando|onde|aonde|donde|como|por\s*qu[eê]|pra\s+qu[eê]|para\s+qu[eê]|quem|cad[eê]|se)$/iu
+const DETERMINANTE = /^(?:o|a|os|as|um|uma|uns|umas|esse|essa|esses|essas|este|esta|estes|estas|isso|isto|aquele|aquela|aquilo|aqueles|aquelas|meu|minha|nosso|nossa|seu|sua)$/iu
+// Infinitivo pela morfologia (-ar, -er, -ir), com ênclise opcional ("revisar-me", "revisá-lo").
+const INFINITIVO = /^\p{L}{2,}(?:(?:ar|er|ir)(?:-(?:me|te|se|nos|vos|lhe|lhes))?|[áêí]-(?:lo|la|los|las))$/iu
+const palavrasDe = (frase) => frase.toLowerCase().replace(/[?!.,;:"'”“’‘()[\]]/gu, ' ').split(/\s+/u).filter(Boolean)
+
+// Pedido de trabalho em forma de pergunta: não abre por interrogativo nem por determinante, e traz um verbo
+// no infinitivo nas primeiras palavras (perífrase dirigida a quem executa: auxiliar ou expressão + infinitivo)
+// sem pergunta indireta logo depois dele.
+export function pedidoEmPergunta(frase) {
+  const palavras = palavrasDe(frase)
+  if (!palavras.length) return false
+  const abertura = palavras.slice(0, 3).join(' ')
+  if (INTERROGATIVO.test(palavras[0]) || INTERROGATIVO.test(palavras.slice(0, 2).join(' ')) || /^(?:por\s*qu|pra\s+qu|para\s+qu)/u.test(abertura)) return false
+  if (DETERMINANTE.test(palavras[0])) return false
+  const posicao = palavras.slice(0, 5).findIndex((palavra, indice) => indice > 0 && palavra.length >= 4 && INFINITIVO.test(palavra))
+  if (posicao < 0) return false
+  const seguintes = palavras.slice(posicao + 1, posicao + 3)
+  return !seguintes.some((palavra, indice) => INTERROGATIVO.test(palavra) || (indice === 0 && palavra === 'o' && seguintes[1] === 'que'))
+}
+
 function resumoDoPedido(prompt) {
   const sentence = prompt
     .split(/(?:\r?\n)+|(?<=[.!?])\s+/u)
     .map((item) => item.trim())
-    .find((item) => item.length >= 12 && /\p{L}/u.test(item) && !ACEITE_CURTO.test(item) && !PERGUNTA.test(item))
+    .find((item) => item.length >= 12 && /\p{L}/u.test(item) && !ACEITE_CURTO.test(item) && (!PERGUNTA.test(item) || pedidoEmPergunta(item)))
   return sentence ? texto(sentence, 240) : null
 }
 
