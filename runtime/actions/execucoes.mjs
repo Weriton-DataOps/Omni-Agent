@@ -149,18 +149,28 @@ export function criarExecucao(db, op, { slug = '', projeto = '', instrucao = '',
   const nota = importado
     ? `importada da caixa (${quem})`
     : c.ator === 'tela' ? 'mandada pela tela do Actions' : `aberta pela ponte (${quem})`
-  const ex = {
-    id: novoId(agora), slug, projeto, titulo: titulo || umaLinha(dito, 120) || projeto || 'sem projeto', instrucao: texto,
+  const montar = (id) => ({
+    id, slug, projeto, titulo: titulo || umaLinha(dito, 120) || projeto || 'sem projeto', instrucao: texto,
     estado: nasce, destino: null, criadoEm: agora, atualizadoEm: agora, vistoEm: null,
     ...(importado ? { importada: true } : {}),
     ...(projetoPendente ? { projetoPendente } : {}),
     eventos: [{ em: agora, estado: nasce, nota }]
-  }
-  const doc = idDoDocumento(ex.id)
-  escrever(db, c, [doc], (ler, gravar) => {
-    if (ler(doc, { opcional: true }) !== null) throw new Error('execução já existe')
-    gravar(doc, serializar(ex))
   })
+  // O id tem o segundo e 2 bytes de sorte: várias execuções no mesmo segundo (a ponte importando a caixa)
+  // podem sortear o mesmo sufixo. Com o id já usado, sorteia outro, como em resumos.mjs; o formato
+  // (ID_EXECUCAO) não muda. Só depois de 8 azares seguidos é que a execução não nasce.
+  let ex = null
+  for (let tentativa = 0; tentativa < 8 && !ex; tentativa++) {
+    const candidata = montar(novoId(agora))
+    const doc = idDoDocumento(candidata.id)
+    const gravou = escrever(db, c, [doc], (ler, gravar) => {
+      if (ler(doc, { opcional: true }) !== null) return false
+      gravar(doc, serializar(candidata))
+      return true
+    })
+    if (gravou) ex = candidata
+  }
+  if (!ex) throw new Error('execução já existe')
   rastro(db, op, ex, `mandada executar — "${texto.slice(0, 200)}"`)
   return ex
 }

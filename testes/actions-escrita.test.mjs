@@ -166,26 +166,25 @@ test('edição à mão no disco antes da escrita não se perde; visto limpa o Pr
 })
 
 // rodada de mutação de 06/11: tirar a trava "execução já existe" não derrubava nenhum teste. O id é o segundo
-// + 2 bytes aleatórios, então no mesmo segundo o sufixo repete (aniversário: ~300 criações dão 50%).
-// Com o relógio parado, a repetição é certa bem antes de 4000 (chance de não repetir: e^-122).
-test('execução: id repetido no mesmo segundo é recusado e nunca sobrescreve a anterior', () => {
+// + 2 bytes aleatórios, então no mesmo segundo o sufixo repete (aniversário: ~300 criações dão 50%; com 1000
+// a chance de não repetir é e^-7,6 em 1000). Desde 26/12 o sufixo repetido não recusa mais a execução (a ponte
+// importando a caixa no mesmo segundo perdia execução legítima, e o CI sorteava vermelho): sorteia outro.
+// A trava que importa continua: o id repetido nunca sobrescreve a execução anterior.
+test('execução: id repetido no mesmo segundo sorteia outro e nunca sobrescreve a anterior', () => {
   comCasa(({ banco, tela }) => {
     banco((db) => {
       const instrucao = new Map()
-      let recusa = null
-      for (let i = 0; i < 4000 && !recusa; i++) {
+      for (let i = 0; i < 1000; i++) {
         let ex
         try {
           ex = criarExecucao(db, tela, { projeto: 'Omni', instrucao: `tarefa ${i}` })
         } catch (e) {
-          recusa = e
-          break
+          assert.fail(`a criação ${i} no mesmo segundo foi recusada (${e.message}): sufixo repetido não pode derrubar execução legítima`)
         }
         assert.ok(!instrucao.has(ex.id), `id ${ex.id} repetido e a criação passou: a "${instrucao.get(ex.id)}" foi sobrescrita`)
         instrucao.set(ex.id, ex.instrucao)
       }
-      assert.ok(recusa, 'em 4000 criações no mesmo segundo o sufixo de 2 bytes tinha que repetir')
-      assert.equal(recusa.message, 'execução já existe')
+      assert.equal(instrucao.size, 1000, 'as 1000 execuções do mesmo segundo nasceram, cada uma com o seu id')
       for (const [id, texto] of instrucao) {
         const l = um(db, 'SELECT conteudo FROM documentos WHERE id = ? AND apagado_em IS NULL', `actions/execucoes/${id}.json`)
         assert.equal(JSON.parse(l.conteudo).instrucao, texto, `${id} mudou`)
