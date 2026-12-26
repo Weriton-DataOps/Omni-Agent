@@ -29,7 +29,8 @@ test('registro dos todo do G0: cabeçalho e campos de cada linha', async () => {
   const registro = await lerRegistro()
   assert.equal(registro.schemaVersion, 1)
   assert.equal(registro.contract, 'omni-fundacao-g0-todos-v1')
-  assert.ok(Array.isArray(registro.todos) && registro.todos.length > 0)
+  // EN5.1 e EN5.3 fecharam os dois ultimos todos do G0: a lista vazia e o estado final do portao
+  assert.ok(Array.isArray(registro.todos))
   for (const linha of registro.todos) {
     assert.deepEqual(Object.keys(linha).sort(), ['ac', 'arquivo', 'contrato', 'en', 'erro', 'mensagem', 'teste'])
     assert.match(linha.contrato, /^EN0\.[4-8]$/)

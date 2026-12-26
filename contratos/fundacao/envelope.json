@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "contract": "omni-fundacao-envelope-politica-v1",
+  "descricao": "EN0.4 (contrato) e EN5.3 (aplicacao, AC30). O envelope v1 segue fechado e intacto; o v2 e versao nova com autor obrigatorio, involucro, estado do projeto pelo registro e identidade da ocorrencia. A porta unica de percepcao e o unico modulo que importa a fundacao para montar e validar o envelope; o ciclo operacional o recebe da porta.",
+  "esquemas": {
+    "v1": "contratos/fundacao/envelope.schema.json",
+    "v2": "contratos/fundacao/envelope-v2.schema.json"
+  },
+  "produtor": "porta de percepcao (runtime/percepcao/porta.mjs), chamada pelo observador e pelo ciclo operacional (observarEvento)",
+  "guarda": "runs/operational-cycle.json: o evento guarda a decisao da percepcao em forma compacta (percepcao: maquina, versao do produtor, estado e ID do projeto, identidade, autor, involucro; o id do envelope e o evidenceFingerprint); envelope fora do contrato grava o motivo (envelopeRejection); o envelope inteiro volta a quem grava",
+  "projeto": "ID estavel do registro de projetos da casa (percepcao/projetos.json); caminho de cada maquina e nome sao apelidos; desconhecido ou ambiguo fica pendente com o valor exato, nunca adivinhado",
+  "custo": "normalizar, origem e classificar antes de qualquer leitura; evento que nao precisa de projeto sai sem ler o registro; o que precisa le uma vez (1 stat + 1 leitura, cache por processo)",
+  "aplicacao": {
+    "porta-unica-de-percepcao": { "en": "EN5.3", "modulo": "runtime/percepcao/porta.mjs", "exportacao": "perceber" }
+  }
+}

@@ -29,6 +29,9 @@ import {
 } from './compositor-turno.mjs'
 import { contextoFluxosOvercore } from './overcore-task-flow.mjs'
 import { casaDoOmni } from './memoria.mjs'
+import { registrarDegradacao } from './casa/banco.mjs'
+import { maquinaDoContrato } from './percepcao/normalizar.mjs'
+import { leitorDoRegistroProjetos, resolverProjeto } from './percepcao/projetos.mjs'
 import { processarExperiencia } from './pipeline-memoria.mjs'
 import { lerPersonalidadeAtiva } from './personalidade.mjs'
 import { resumirFeedbackPersonalidade } from './feedback-personalidade.mjs'
@@ -95,11 +98,19 @@ function mensagemDoErro(erro) {
   return codigo ? `${nome}/${codigo}` : nome
 }
 
-async function tentarComponente(nome, executar, falhas) {
+// P7 (EN5.3): a falha do componente fica no aviso do turno e também em degradacoes.jsonl da casa, para
+// o diagnóstico ver depois. O log leva só a classe e o código do erro (mensagemDoErro), nunca a mensagem
+// crua: ela pode trazer caminho, trecho de memória ou do pedido.
+async function tentarComponente(casa, nome, executar, falhas) {
   try {
     return await executar()
   } catch (erro) {
-    falhas.push({ nome, mensagem: mensagemDoErro(erro) || 'falha sem mensagem' })
+    const mensagem = mensagemDoErro(erro)
+    falhas.push({ nome, mensagem: mensagem || 'falha sem mensagem' })
+    registrarDegradacao(casa, `hook.${nome}`, {
+      code: typeof erro?.code === 'string' && /^[A-Z0-9_-]{1,40}$/.test(erro.code) ? erro.code : null,
+      message: mensagem
+    })
     return null
   }
 }
@@ -122,15 +133,16 @@ function avisoDegradacao(falhas) {
 // O `delivered` só vale para o briefing que entrou no texto final: o compositor pode tirá-lo
 // inteiro quando não cabe (EN1.2). Saiu: nada de entrega e a contagem do briefing volta.
 // Entrou mas a confirmação falhou: remonta sem ele, para visível e registrado não divergirem.
-async function montarComEntrega(montar, automacao, idDoBloco, falhas) {
+async function montarComEntrega(casa, montar, automacao, idDoBloco, falhas) {
   const montagem = montar(automacao?.context ?? null)
   const entrega = automacao?.entrega
   if (!entrega) return montagem
   if (!montagem.included.includes(idDoBloco)) {
-    const devolvida = await tentarComponente('adaptador-claude-entrega', () => entrega.devolver(), falhas)
+    const devolvida = await tentarComponente(casa, 'adaptador-claude-entrega', () => entrega.devolver(), falhas)
     return devolvida === null ? montar(automacao.context) : montagem
   }
   const confirmada = await tentarComponente(
+    casa,
     'adaptador-claude-entrega',
     async () => { await entrega.confirmar(); return true },
     falhas
@@ -177,6 +189,7 @@ function contextoCorrecaoImediata(correctionIds) {
 async function motivoDeBloqueioComPersonalidade(casa, motivo) {
   const falhas = []
   const persona = await tentarComponente(
+    casa,
     'personalidade',
     () => lerPersonalidadeAtiva({ pluginRoot: raiz }),
     falhas
@@ -251,17 +264,19 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
     const falhas = [...estadoSessao.falhas]
     const [persona, feedback] = await Promise.all([
       tentarComponente(
+        casa,
         'personalidade',
         () => lerPersonalidadeAtiva({ pluginRoot: raiz }),
         falhas
       ),
       tentarComponente(
+        casa,
         'feedback-personalidade',
         () => resumirFeedbackPersonalidade(casa),
         falhas
       )
     ])
-    const recibos = await tentarComponente('recibos-evolucao', () => recibosAtivos(casa), falhas)
+    const recibos = await tentarComponente(casa, 'recibos-evolucao', () => recibosAtivos(casa), falhas)
     const modo = ativadaPeloEscopo
       ? 'activate'
       : input.source === 'compact' ? 'compact' : 'resume'
@@ -286,11 +301,13 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
     const falhas = [...ativacao.falhas]
     const [persona, feedback] = await Promise.all([
       tentarComponente(
+        casa,
         'personalidade',
         () => lerPersonalidadeAtiva({ pluginRoot: raiz }),
         falhas
       ),
       tentarComponente(
+        casa,
         'feedback-personalidade',
         () => resumirFeedbackPersonalidade(casa),
         falhas
@@ -318,6 +335,7 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
   if (input.hook_event_name === 'SubagentStart') {
     const falhas = []
     const inicio = await tentarComponente(
+      casa,
       'adaptador-claude-delegacao-inicio',
       () => adaptarInicioSubagenteClaude(casa, input),
       falhas
@@ -349,6 +367,7 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
   if (input.hook_event_name === 'SubagentStop') {
     const falhas = []
     await tentarComponente(
+      casa,
       'adaptador-claude-delegacao-relato',
       () => adaptarFimSubagenteClaude(casa, input),
       falhas
@@ -364,6 +383,7 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
   ) {
     const falhas = []
     await tentarComponente(
+      casa,
       'auditoria-acao-delegada',
       () => registrarAcaoSubagenteClaude(casa, input),
       falhas
@@ -411,7 +431,7 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
   // tentativa: a saída é vazia, sem hookSpecificOutput.retry. Nada de persona, feedback nem registro.
   if (input.hook_event_name === 'PermissionDenied') {
     const falhas = [...estadoSessao.falhas]
-    await tentarComponente('observador-recusa', () => observarRecusaDePermissao(casa, input), falhas)
+    await tentarComponente(casa, 'observador-recusa', () => observarRecusaDePermissao(casa, input), falhas)
     return saidaVazia()
   }
 
@@ -421,9 +441,10 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
     // Efeitos colaterais primeiro (observar a ferramenta, auditoria da ação, cobertura ao vivo): rodam em
     // todo PostToolUse, com ou sem saída.
     const [observacao] = await Promise.all([
-      tentarComponente('observador-ferramenta', () => observarFerramenta(casa, eventoFerramenta), falhas),
-      tentarComponente('auditoria-acao', () => registrarAcaoAuditoria(casa, input), falhas),
+      tentarComponente(casa, 'observador-ferramenta', () => observarFerramenta(casa, eventoFerramenta), falhas),
+      tentarComponente(casa, 'auditoria-acao', () => registrarAcaoAuditoria(casa, input), falhas),
       tentarComponente(
+        casa,
         'cobertura-ao-vivo',
         () => registrarCoberturaAoVivo(casa, { toolUseId: input.tool_use_id }),
         falhas
@@ -433,6 +454,7 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
     if (!input.agent_id && !input.subagent_id && !input.agent_type &&
         (input.hook_event_name === 'PostToolUse' || observacao?.failure?.result === 'candidate')) {
       arbitration = await tentarComponente(
+        casa,
         'arbitro-automacoes',
         () => contextoProximaAutomacaoClaude(casa, {
           sessionId: input.session_id,
@@ -456,13 +478,14 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
     if (!automacao && falhas.length === 0) return saidaVazia()
     const [persona, feedback] = await Promise.all([
       tentarComponente(
+        casa,
         'personalidade',
         () => lerPersonalidadeAtiva({ pluginRoot: raiz }),
         falhas
       ),
-      tentarComponente('feedback-personalidade', () => resumirFeedbackPersonalidade(casa), falhas)
+      tentarComponente(casa, 'feedback-personalidade', () => resumirFeedbackPersonalidade(casa), falhas)
     ])
-    const montagem = await montarComEntrega((automation) => buildCompactEventContext({
+    const montagem = await montarComEntrega(casa, (automation) => buildCompactEventContext({
       persona,
       persistentDirection: renderPersistentPersonalityDirection(feedback),
       gallerySeed: input.tool_use_id ?? input.session_id,
@@ -508,11 +531,11 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
 
   const falhas = [...estadoSessao.falhas]
   const [experiencia, observacaoPrompt, auditoria] = contextOnly ? [] : await Promise.all([
-    tentarComponente('memoria-experiencia', () => processarExperiencia(casa, intencao), falhas),
-    tentarComponente('observador-prompt', () => observarPrompt(casa, input), falhas),
-    tentarComponente('auditoria-turno', () => abrirTurnoAuditoria(casa, input), falhas)
+    tentarComponente(casa, 'memoria-experiencia', () => processarExperiencia(casa, intencao), falhas),
+    tentarComponente(casa, 'observador-prompt', () => observarPrompt(casa, input), falhas),
+    tentarComponente(casa, 'auditoria-turno', () => abrirTurnoAuditoria(casa, input), falhas)
   ])
-  if (!contextOnly) await tentarComponente('aprendizado-operacional', () => ativarAprendizadosOperacionais(casa), falhas)
+  if (!contextOnly) await tentarComponente(casa, 'aprendizado-operacional', () => ativarAprendizadosOperacionais(casa), falhas)
   // Replicação durável de missões e aprendizado operacional saiu daqui: eram ~23s de N+1 ao
   // broker/PG no caminho quente de cada UserPromptSubmit (decapitados pelo timeout de 10s do hook).
   // Agora rodam na hook-varredura (async, SessionStart/Stop), sob lock que coalesce o enxame.
@@ -523,6 +546,7 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
     })
   }
   if (!contextOnly) await tentarComponente(
+    casa,
     'cobertura-ao-vivo',
     () => registrarCoberturaAoVivo(casa, {
       sessionId: input.session_id,
@@ -530,22 +554,42 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
     }),
     falhas
   )
+  // EN5.3 (C4, P5): o projeto do turno sai do registro da casa, pelo cwd desta máquina, só aqui, depois
+  // do portão do prompt vazio. O leitor é o mesmo, em cache por processo, que a porta de percepção do
+  // observador já usou neste evento: 1 stat a mais, nenhuma releitura. Registro ilegível degrada o
+  // turno (aviso e degradacoes.jsonl) e o turno segue com o cwd, como antes do registro.
+  const cwd = typeof input.cwd === 'string' ? input.cwd : undefined
+  const percepcaoDoProjeto = cwd === undefined ? null : await tentarComponente(
+    casa,
+    'percepcao-projeto',
+    async () => {
+      const registro = await leitorDoRegistroProjetos(casa)()
+      return { registro, resolucao: resolverProjeto(registro, { caminho: cwd, maquina: maquinaDoContrato() }) }
+    },
+    falhas
+  )
+  const projetoDoTurno = percepcaoDoProjeto?.resolucao?.estado === 'resolvido' ? percepcaoDoProjeto.resolucao.projetoId : null
   const [contexto, persona, automacao, auditoriaSistema, tarefasExternas] = await Promise.all([
     tentarComponente(
+      casa,
       'contexto-memoria',
       () => montarContexto(casa, {
         intent: intencao,
-        projectId: typeof input.cwd === 'string' ? input.cwd : undefined,
-        environmentId: typeof input.cwd === 'string' ? input.cwd : undefined
+        projectId: projetoDoTurno ?? cwd,
+        environmentId: cwd,
+        sessionId: typeof input.session_id === 'string' ? input.session_id : undefined,
+        registroProjetos: percepcaoDoProjeto?.registro ?? null
       }),
       falhas
     ),
     tentarComponente(
+      casa,
       'personalidade',
       () => lerPersonalidadeAtiva({ pluginRoot: raiz }),
       falhas
     ),
     contextOnly || !executorAvailable ? null : tentarComponente(
+      casa,
       'arbitro-automacoes',
       () => contextoProximaAutomacaoClaude(casa, {
         sessionId: input.session_id,
@@ -556,11 +600,12 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
       falhas
     ),
     contextOnly ? null : tentarComponente(
+      casa,
       'auditoria-sistema',
       () => consumirContextoAuditoriaSistema(casa),
       falhas
     ),
-    tentarComponente('tarefas-externas', () => contextoFluxosOvercore(casa, input.session_id, env, input.prompt), falhas)
+    tentarComponente(casa, 'tarefas-externas', () => contextoFluxosOvercore(casa, input.session_id, env, input.prompt), falhas)
   ])
   // Portão de emissão: o turno etiquetado só chegou até aqui para que o árbitro pudesse despachar uma
   // automação pendente. Sem despacho (`automacao.context` vazio) ele não é o loop do Omni e sim um
@@ -591,7 +636,7 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
     ? null
     : await identidadeDoTurnoOuNada(casa, { evento: 'user-prompt', sessao: input.session_id, idDoEvento: auditoria?.turn?.id ?? null }, env)
   const injetados = projecao === contexto?.projections?.[rotaDaProjecao]?.text ? memoriasAplicadas(contexto, rotaDaProjecao) : []
-  const montagem = await montarComEntrega((automation) => buildHookTurnContext({
+  const montagem = await montarComEntrega(casa, (automation) => buildHookTurnContext({
     persona,
     projection: projecao,
     record: identidadeDoRegistro,

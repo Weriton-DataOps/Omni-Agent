@@ -1,0 +1,266 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/fundacao/envelope-v2.schema.json",
+  "title": "Omni Fundacao Envelope V2",
+  "description": "EN5.3 (AC30; P1, P4, P5, P12 do 02). Envelope v2: o v1 com autor obrigatorio (sem fronteira verificada, desconhecido), involucro nao dono nomeado, estado do projeto resolvido pelo registro (projeto so quando resolvido, nunca adivinhado) e identidade do evento (nativa, ocorrencia ou incerta) separada da digital do conteudo. O v1 (envelope.schema.json) segue fechado e intacto.",
+  "$ref": "#/$defs/envelope",
+  "$defs": {
+    "idOpaco": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "pattern": "^\\S+$"
+    },
+    "idOpacoOuNulo": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/idOpaco"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "geracao": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "referencia": {
+      "type": "object",
+      "required": [
+        "tipo",
+        "valor"
+      ],
+      "properties": {
+        "tipo": {
+          "enum": [
+            "actions-execucao",
+            "actions-comentario",
+            "whatsapp-mensagem",
+            "tool-use",
+            "delegacao",
+            "missao",
+            "despacho",
+            "job",
+            "concessao"
+          ]
+        },
+        "valor": {
+          "$ref": "#/$defs/idOpaco"
+        },
+        "geracao": {
+          "$ref": "#/$defs/geracao"
+        }
+      },
+      "additionalProperties": false
+    },
+    "produtor": {
+      "type": "object",
+      "required": [
+        "componente",
+        "versao",
+        "raiz"
+      ],
+      "properties": {
+        "componente": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^\\S+$"
+        },
+        "versao": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+        },
+        "raiz": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "additionalProperties": false
+    },
+    "autor": {
+      "type": "object",
+      "required": [
+        "tipo",
+        "fronteira"
+      ],
+      "properties": {
+        "tipo": {
+          "enum": [
+            "dono",
+            "agente",
+            "automacao",
+            "terceiro",
+            "desconhecido"
+          ]
+        },
+        "fronteira": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120,
+              "pattern": "^\\S+$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "tipo": {
+            "const": "dono"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "fronteira": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "envelope": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "contract",
+        "id",
+        "canal",
+        "tipo",
+        "maquina",
+        "sessao",
+        "projeto",
+        "produtor",
+        "refs",
+        "registradoEm",
+        "autor",
+        "involucro",
+        "projetoEstado",
+        "identidade"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 2
+        },
+        "contract": {
+          "const": "omni-fundacao-envelope-v2"
+        },
+        "id": {
+          "$ref": "#/$defs/idOpaco"
+        },
+        "canal": {
+          "enum": [
+            "claude-code",
+            "whatsapp",
+            "actions",
+            "varredura",
+            "ilha"
+          ]
+        },
+        "tipo": {
+          "enum": [
+            "fala",
+            "ferramenta",
+            "parada",
+            "delegacao",
+            "sistema"
+          ]
+        },
+        "maquina": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,252}$"
+        },
+        "sessao": {
+          "$ref": "#/$defs/idOpacoOuNulo"
+        },
+        "projeto": {
+          "$ref": "#/$defs/idOpacoOuNulo"
+        },
+        "produtor": {
+          "$ref": "#/$defs/produtor"
+        },
+        "refs": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/referencia"
+          }
+        },
+        "registradoEm": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "autor": {
+          "$ref": "#/$defs/autor"
+        },
+        "involucro": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120,
+              "pattern": "^\\S+$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "projetoEstado": {
+          "enum": [
+            "resolvido",
+            "ambiguo-pendente",
+            "desconhecido-pendente",
+            "nao-consultado"
+          ]
+        },
+        "identidade": {
+          "enum": [
+            "nativa",
+            "ocorrencia",
+            "incerta"
+          ]
+        },
+        "digital": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "projetoEstado": {
+                "const": "resolvido"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "projeto": {
+                "$ref": "#/$defs/idOpaco"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "projeto": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

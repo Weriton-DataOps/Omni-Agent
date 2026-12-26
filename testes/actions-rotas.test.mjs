@@ -46,6 +46,40 @@ test('os três escopos e toda rota com pelo menos um deles; escrita nunca é de 
   assert.deepEqual(so('POST', '^/v1/actions/resumos$'), ['ponte'])
 })
 
+// EN5.3 RT7 (caso #15): até aqui o nome de projeto que a lista não tem era zerado em silêncio
+// (execucoes.mjs, criarExecucao). Agora a execução nasce sem projeto, ESPERA, e guarda a pendência com o
+// nome exato; nome que casa com dois projetos fica ambíguo; o cadastrado sai no nome canônico.
+test('EN5.3 RT7: projeto não cadastrado vira pendência explícita com o nome exato, nunca descarte silencioso', (t) => {
+  const pasta = mkdtempSync(join(tmpdir(), 'omni-actions-rt7-'))
+  t.after(() => rmSync(pasta, { recursive: true, force: true }))
+  const raiz = join(pasta, 'Actions')
+  mkdirSync(join(raiz, 'pontos'), { recursive: true })
+  writeFileSync(join(raiz, 'pontos', 'ideia.md'), PONTO)
+  const projeto = (nome) => `## ${nome}\n**Pasta:** —\n**Fase:** construção\n**Plano de origem:** —\n**Ideias ligadas:** —\n**Entregas:**\n- [ ] tela — 30/12/2026\n`
+  writeFileSync(join(raiz, 'projetos.md'), `# Projetos\n\n${projeto('Projeto Alfa')}\n${projeto('Duplo')}\n${projeto('DUPLO')}`)
+  const env = { ...process.env, OMNI_CASA_BANCO: join(pasta, 'banco') }
+  const actions = criarActions({ casa: pasta, env, raiz, relogio: () => AGORA, maquina: 'teste', aoDespachar: () => {} })
+  actions.reconciliar()
+  const criar = (projetoDito) => {
+    const r = actions.atender('POST', '/v1/actions/execucoes', { instrucao: '[rick] issue #15 — u\nsintético', titulo: '#15 — sintético', projeto: projetoDito }, 'ponte')
+    assert.equal(r.status, 200, JSON.stringify(r.corpo))
+    return actions.atender('GET', `/v1/actions/execucoes/${r.corpo.dados}`, undefined, 'tela').corpo
+  }
+  const squad = criar('Projeto Fantasma')
+  assert.equal(squad.projeto, '', 'sem projeto ela espera')
+  assert.deepEqual(squad.projetoPendente, { nome: 'Projeto Fantasma', estado: 'desconhecido-pendente' })
+  const duplo = criar('duplo')
+  assert.equal(duplo.projeto, '')
+  assert.deepEqual(duplo.projetoPendente, { nome: 'duplo', estado: 'ambiguo-pendente' })
+  const certo = criar('projeto alfa')
+  assert.equal(certo.projeto, 'Projeto Alfa')
+  assert.equal(certo.projetoPendente, undefined)
+  // pela tela, sem ponto, o projeto desconhecido é recusado dizendo qual nome não casou
+  const tela = actions.atender('POST', '/v1/actions/execucoes', { instrucao: 'fazer x', projeto: 'Projeto Fantasma' }, 'tela')
+  assert.equal(tela.status, 422)
+  assert.match(tela.corpo.erro, /projeto `Projeto Fantasma` não cadastrado/)
+})
+
 test('guardas: 404, 405 com os permitidos, 403 por escopo, escopo desconhecido e corpo que não é objeto', (t) => {
   const { actions } = preparar(t)
   assert.deepEqual(actions.atender('GET', '/v1/actions/nada', undefined, 'tela'), { status: 404, corpo: { ok: false, erro: 'rota desconhecida' } })

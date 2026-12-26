@@ -11,25 +11,31 @@ import { fileURLToPath } from 'node:url'
 import { observarEvento } from '../runtime/ciclo-operacional.mjs'
 import {
   CAMPOS_ENVELOPE,
+  CAMPOS_ENVELOPE_V2,
   CAMPOS_PRODUTOR,
   CANAIS,
   CONTRATO_ENVELOPE,
+  CONTRATO_ENVELOPE_V2,
+  ESTADOS_PROJETO,
+  IDENTIDADES,
   MAXIMO_REFERENCIAS,
   TIPOS_AUTOR,
   TIPOS_EVENTO,
   TIPOS_IDENTIDADE_GERADA,
   TIPOS_REFERENCIA,
   VERSAO_ENVELOPE,
+  VERSAO_ENVELOPE_V2,
   compararGeracao,
   validarEnvelope,
+  validarEnvelopeV2,
   validarIdentidadeGerada
 } from '../runtime/fundacao/envelope.mjs'
 
 const RAIZ_REPO = fileURLToPath(new URL('..', import.meta.url))
 const RAIZ = 'a'.repeat(64)
 
-// Mensagem exata registrada em contratos/fundacao/g0-todos-falhando.json.
-const MSG_EN04_CICLO = 'EN5.3/AC30: o evento que o ciclo operacional grava hoje (observarEvento) não passa no envelope v1: faltam esquema e contrato, máquina, produtor com versão e raiz, canal, tipo, sessão, projeto, referências e registradoEm'
+// Era o todo do G0; a linha saiu de contratos/fundacao/g0-todos-falhando.json quando a EN5.3 o tornou verde.
+const MSG_EN04_CICLO = 'EN5.3/AC30: o evento que o ciclo operacional grava (observarEvento) precisa carregar o envelope v2 válido'
 
 function envelopeValido(extra = {}) {
   return {
@@ -208,9 +214,10 @@ test('G0 só contrato: nenhum hook, servir, rotina ou adaptador importa runtime/
   assert.deepEqual(importadores.sort(), await aplicadoresDeclarados())
 })
 
-test('evento do ciclo atual carrega máquina, produtor com versão e referências e passa no envelope v1', {
-  todo: 'EN5.3 · AC30 — o produtor do evento (02/03) passa a emitir o envelope v1'
-}, async () => {
+// EN5.3 (AC30) tornou verde o todo do G0: o evento que o ciclo grava carrega o envelope v2, que é o v1
+// com os campos novos da porta de percepção (origem, estado do projeto, identidade da ocorrência). O v1
+// segue fechado e intacto acima; mudança de contrato é versão nova, nunca edição silenciosa.
+test('evento do ciclo atual carrega máquina, produtor com versão e referências e passa no envelope v2', async () => {
   const casa = await mkdtemp(join(tmpdir(), 'omni-g0-envelope-'))
   try {
     const gravado = await observarEvento(casa, {
@@ -222,8 +229,63 @@ test('evento do ciclo atual carrega máquina, produtor com versão e referência
       summary: 'tarefa sintética do G0'
     }, { at: '2026-12-24T12:00:00.000Z' })
     assert.equal(gravado.result, 'recorded')
-    assert.equal(validarEnvelope(gravado.event).ok, true, MSG_EN04_CICLO)
+    const envelope = gravado.envelope
+    assert.deepEqual(validarEnvelopeV2(envelope), { ok: true, erros: [] }, MSG_EN04_CICLO)
+    assert.equal(envelope.schemaVersion, VERSAO_ENVELOPE_V2)
+    assert.equal(envelope.sessao, 'sessao-teste-g0')
+    assert.equal(envelope.registradoEm, '2026-12-24T12:00:00.000Z')
+    assert.equal(envelope.projeto, null, 'o ciclo não adivinha projeto pelo cwd')
+    assert.equal(envelope.projetoEstado, 'nao-consultado')
+    assert.equal(envelope.produtor.componente, 'runtime/ciclo-operacional.mjs')
+    // o evento gravado carrega a decisão da percepção em forma compacta, presa ao envelope pelo id
+    const ciclo = JSON.parse(await readFile(join(casa, 'runs', 'operational-cycle.json'), 'utf8'))
+    assert.deepEqual(ciclo.events.at(-1).percepcao, {
+      maquina: envelope.maquina,
+      versao: envelope.produtor.versao,
+      projetoEstado: 'nao-consultado',
+      identidade: 'ocorrencia',
+      autor: 'desconhecido'
+    })
+    assert.ok(envelope.id.endsWith(ciclo.events.at(-1).evidenceFingerprint), 'o id do envelope é o da evidência do evento')
+    assert.equal(ciclo.events.at(-1).envelopeRejection, undefined)
   } finally {
     await rm(casa, { recursive: true, force: true })
   }
+})
+
+test('envelope v2: v1 com autor obrigatório, invólucro, estado do projeto e identidade; projeto só quando resolvido', () => {
+  const v2 = envelopeValido({
+    schemaVersion: 2,
+    contract: 'omni-fundacao-envelope-v2',
+    autor: { tipo: 'dono', fronteira: 'claude-code-prompt' },
+    involucro: null,
+    projetoEstado: 'resolvido',
+    identidade: 'nativa'
+  })
+  assert.deepEqual(validarEnvelopeV2(v2), { ok: true, erros: [] })
+  assert.deepEqual(validarEnvelopeV2({ ...v2, projeto: null }).erros, ['envelope.projeto: projeto só com estado resolvido, e resolvido exige projeto'])
+  assert.deepEqual(validarEnvelopeV2({ ...v2, projetoEstado: 'desconhecido-pendente' }).erros, ['envelope.projeto: projeto só com estado resolvido, e resolvido exige projeto'])
+  assert.deepEqual(validarEnvelopeV2(semCampo(v2, 'autor')).erros, ['envelope.autor: ausente'])
+  assert.deepEqual(validarEnvelopeV2({ ...v2, identidade: 'hash-do-texto' }).erros, [`envelope.identidade: precisa ser um de ${IDENTIDADES.join(', ')}`])
+  assert.equal(validarEnvelopeV2(envelopeValido()).ok, false, 'um v1 não passa por v2')
+  assert.equal(validarEnvelope(v2).ok, false, 'um v2 não passa por v1')
+})
+
+test('paridade: o esquema JSON v2 e o validador puro descrevem o mesmo envelope v2', async () => {
+  const esquema = JSON.parse(await readFile(join(RAIZ_REPO, 'contratos', 'fundacao', 'envelope-v2.schema.json'), 'utf8'))
+  const envelope = esquema.$defs.envelope
+  assert.deepEqual(envelope.required, CAMPOS_ENVELOPE_V2.obrigatorios)
+  assert.deepEqual(Object.keys(envelope.properties).sort(), [...CAMPOS_ENVELOPE_V2.obrigatorios, ...CAMPOS_ENVELOPE_V2.opcionais].sort())
+  assert.equal(envelope.additionalProperties, false)
+  assert.equal(envelope.properties.schemaVersion.const, VERSAO_ENVELOPE_V2)
+  assert.equal(envelope.properties.contract.const, CONTRATO_ENVELOPE_V2)
+  assert.deepEqual(envelope.properties.canal.enum, CANAIS)
+  assert.deepEqual(envelope.properties.tipo.enum, TIPOS_EVENTO)
+  assert.deepEqual(envelope.properties.projetoEstado.enum, ESTADOS_PROJETO)
+  assert.deepEqual(envelope.properties.identidade.enum, IDENTIDADES)
+  assert.deepEqual(esquema.$defs.referencia.properties.tipo.enum, TIPOS_REFERENCIA)
+  assert.deepEqual(esquema.$defs.autor.properties.tipo.enum, TIPOS_AUTOR)
+  for (const nome of ['referencia', 'produtor', 'autor']) assert.equal(esquema.$defs[nome].additionalProperties, false)
+  // o v1 continua o mesmo arquivo, intocado
+  assert.equal((await lerEsquema()).$defs.envelope.properties.contract.const, CONTRATO_ENVELOPE)
 })

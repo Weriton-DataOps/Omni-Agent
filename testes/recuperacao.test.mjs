@@ -7,6 +7,7 @@ import test from 'node:test'
 import { montarContexto } from '../runtime/contexto.mjs'
 import { lembrarExplicitamente, lerMemoria } from '../runtime/memoria.mjs'
 import { ranquearMemorias } from '../runtime/recuperacao.mjs'
+import { incluirProjeto, registroVazio } from '../runtime/percepcao/projetos.mjs'
 
 const NOW = Date.parse('2026-08-25T12:00:00.000Z')
 
@@ -124,13 +125,32 @@ test('escopo de projeto diferente é excluído antes do ranking', async () => {
   ])
 })
 
-test('caminho Windows preserva escopo entre barras e caixa sem misturar homônimos', async () => {
-  const result = await ranquearMemorias([
-    memory('mem-certo', 'o projeto usa mapas', { scope: { type: 'project', id: 'C:\\Projetos\\Omni\\' } }),
-    memory('mem-outro', 'o projeto usa mapas', { scope: { type: 'project', id: 'D:\\Projetos\\Omni' } })
-  ], { intent: 'mapa do projeto', projectId: 'c:/projetos/omni', now: NOW })
-  assert.deepEqual(result.ranked.map(entry => entry.memory.id), ['mem-certo'])
-  assert.deepEqual(result.excluded, [{ id: 'mem-outro', reason: 'scope-mismatch' }])
+// EN5.3 (P5): o caminho deixou de ser a identidade do projeto. Pelo registro, a memória gravada no
+// caminho de um PC entra no turno aberto no caminho de outro PC do mesmo projeto; o homônimo de pasta
+// (outro projeto) continua excluído. Antes, a comparação de caminhos excluía a memória legítima.
+test('escopo de projeto pelo registro: caminho de outro PC entra, homônimo de pasta fica excluído', async () => {
+  let registro = registroVazio()
+  registro = incluirProjeto(registro, { nome: 'Projeto Alfa', caminhos: [
+    { maquina: 'pc-um', caminho: 'C:\\Projetos\\Alfa' },
+    { maquina: 'pc-dois', caminho: '/home/dev/alfa' }
+  ] }, { at: '2026-08-25T00:00:00.000Z' }).registro
+  registro = incluirProjeto(registro, { nome: 'Projeto Beta', caminhos: [{ maquina: 'pc-um', caminho: 'D:\\Projetos\\Alfa' }] }, { at: '2026-08-25T00:00:00.000Z' }).registro
+  const memorias = [
+    memory('mem-certo', 'o projeto usa mapas', { scope: { type: 'project', id: 'C:\\Projetos\\Alfa\\' } }),
+    memory('mem-por-id', 'o projeto usa mapas e trilhas', { scope: { type: 'project', id: 'projeto-projeto-alfa' } }),
+    memory('mem-homonimo', 'o projeto usa mapas', { scope: { type: 'project', id: 'D:\\Projetos\\Alfa' } })
+  ]
+  const result = await ranquearMemorias(memorias, { intent: 'mapa do projeto', projectId: '/home/dev/alfa/src', registroProjetos: registro, now: NOW })
+  assert.deepEqual(result.ranked.map(entry => entry.memory.id).sort(), ['mem-certo', 'mem-por-id'])
+  assert.deepEqual(result.excluded, [{ id: 'mem-homonimo', reason: 'scope-mismatch' }])
+
+  // turno num caminho que o registro não conhece: nada de projeto entra por parecença de caminho
+  const desconhecido = await ranquearMemorias(memorias, { intent: 'mapa do projeto', projectId: 'C:\\Projetos\\Alfa-copia', registroProjetos: registro, now: NOW })
+  assert.deepEqual(desconhecido.ranked, [])
+
+  // sem registro (casa antiga), o comportamento legado segue: mesmo caminho, barras e caixa à parte
+  const legado = await ranquearMemorias(memorias.slice(0, 1).concat(memorias[2]), { intent: 'mapa do projeto', projectId: 'c:/projetos/alfa', now: NOW })
+  assert.deepEqual(legado.ranked.map(entry => entry.memory.id), ['mem-certo'])
 })
 
 test('recência, frequência, confiança e importância participam da ordem', async () => {

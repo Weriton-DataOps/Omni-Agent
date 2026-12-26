@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { resolverProjeto } from './percepcao/projetos.mjs'
+
 const raiz = dirname(dirname(fileURLToPath(import.meta.url)))
 const contratoPath = join(raiz, 'contratos', 'contexto', 'recuperacao.json')
 let contratoPromise
@@ -124,8 +126,26 @@ function contextoScore(memory, intentTypes) {
   return intentTypes.has(memory.type) ? 1 : 0
 }
 
+// EN5.3 (P5): com o registro de projetos, o escopo de projeto casa pelo ID estável; o caminho de cada
+// máquina e o nome são apelidos. Valor que o registro não resolve (desconhecido ou ambíguo) não casa
+// com nada por parecença. Sem registro (casa antiga), segue o legado abaixo: o mesmo caminho, barras e
+// caixa à parte. A memória pode guardar o ID do projeto, o caminho ou o nome.
+const PARECE_CAMINHO = /^(?:[a-z]:[\\/]|[\\/])/i
+function chaveDoProjeto(valor, registro) {
+  if (typeof valor !== 'string' || !valor) return null
+  const porId = resolverProjeto(registro, { id: valor })
+  if (porId.estado === 'resolvido') return porId.projetoId
+  const resolucao = resolverProjeto(registro, PARECE_CAMINHO.test(valor) ? { caminho: valor } : { nome: valor })
+  return resolucao.estado === 'resolvido' ? resolucao.projetoId : null
+}
+
 function escopoScore(memory, current) {
   if (memory.scope.type === 'user') return { eligible: true, score: 0.65 }
+  if (memory.scope.type === 'project' && current.registroProjetos?.projetos?.length) {
+    const daMemoria = chaveDoProjeto(memory.scope.id, current.registroProjetos)
+    const doTurno = chaveDoProjeto(current.projectId, current.registroProjetos)
+    return daMemoria && daMemoria === doTurno ? { eligible: true, score: 1 } : { eligible: false, score: 0 }
+  }
   const ids = {
     project: current.projectId,
     task: current.taskId,
@@ -198,6 +218,7 @@ export async function ranquearMemorias(memories, {
   projectId,
   taskId,
   environmentId,
+  registroProjetos = null,
   now = Date.now(),
   contract
 } = {}) {
@@ -234,7 +255,7 @@ export async function ranquearMemorias(memories, {
       excluded.push({ id: memory.id, reason: 'expired' })
       continue
     }
-    const scope = escopoScore(memory, { projectId, taskId, environmentId })
+    const scope = escopoScore(memory, { projectId, taskId, environmentId, registroProjetos })
     if (!scope.eligible) {
       excluded.push({ id: memory.id, reason: 'scope-mismatch' })
       continue
