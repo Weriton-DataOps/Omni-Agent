@@ -13,15 +13,17 @@
 // dependia dela vem null (desconhecida), nunca vazia nem inventada.
 import { createHash } from 'node:crypto'
 
-import { executarEfeitoComAutoridade, lerRegistroAutoridade } from './autoridade-efeito.mjs'
+import { executarEfeitoComAutoridade, lerRegistroAutoridade, maquinaAtual, reciboDeAutoridade } from './autoridade-efeito.mjs'
 import { comBancoDaCasa, registrarDegradacao } from './casa/banco.mjs'
 import {
   lerMissao,
   listarParaReconciliacao,
   pausarMissao,
   pulsarMissao,
+  reabrirMissao,
   reconciliarMissao,
   registrarEspera,
+  resolverConflitoEntreCasas,
   resolverEspera,
   retomarMissaoPausada
 } from './casa/loja-operacao.mjs'
@@ -237,7 +239,9 @@ const TRANSICOES = Object.freeze({
   retomar: retomarMissaoPausada,
   esperar: registrarEspera,
   'resolver-espera': resolverEspera,
-  pulsar: pulsarMissao
+  pulsar: pulsarMissao,
+  // EN5.5d (K20): a resolução explícita do conflito entre casas, pelo dono.
+  'resolver-entre-casas': resolverConflitoEntreCasas
 })
 
 /**
@@ -253,4 +257,48 @@ export function transicionarMissao(casa, tipo, entrada = {}) {
     registrarDegradacao(casa, `missoes.transicao.${tipo}`, erro)
     return { ok: false, motivo: 'fonte-indisponivel', faltando: [FALTA_OMNI_DB] }
   }
+}
+
+// EN5.5d (K10): reabrir uma missão é efeito B1 sobre as missões desta casa, autorizado pelo comando do dono para
+// a missão na geração terminal (o que reabre). Origem no contrato de estados: o portão (o avaliador único).
+export const OPERACAO_REABRIR_MISSAO = 'missao.reabrir'
+export const RECURSO_DAS_MISSOES = 'omni:missoes'
+export const ORIGEM_DA_REABERTURA = 'portao'
+
+/**
+ * EN5.5d (K10; AC32, AC09): o pedido explícito de reabrir passa pelo avaliador único nos três momentos
+ * (executarEfeitoComAutoridade): sem autoridade (sem comando do dono para a missão na geração terminal, origem
+ * indeterminada, revogada, fora da janela) é recusado e nada muda. Com ela, a loja grava a transição 'reopened'
+ * com geração nova, motivo, responsável e, como autorização, o ID da consulta que permitiu imediatamente antes.
+ * A versão-base é conferida antes de consultar (mudou desde a leitura: recusa sem consulta) e de novo na transação.
+ */
+export async function reabrirMissaoComAutoridade(casa, { missionId, versaoBase, responsavel, motivo, origem, maquina = maquinaAtual(), at } = {}) {
+  let linha
+  try {
+    linha = comBancoDaCasa(casa, 'omni', (db) => lerMissao(db, { missionId }))
+  } catch (erro) {
+    registrarDegradacao(casa, 'missoes.reabrir', erro)
+    return { ok: false, motivo: 'fonte-indisponivel', faltando: [FALTA_OMNI_DB] }
+  }
+  if (!linha) return { ok: false, motivo: 'inexistente' }
+  if (linha.version !== versaoBase) return { ok: false, motivo: 'conflito-de-versao', versaoBase, versaoAtual: linha.version }
+  if (!TERMINAIS.has(linha.state)) return { ok: false, motivo: 'reabertura-so-de-terminal', estado: linha.state }
+  const geracao = Number.isSafeInteger(linha.payload?.generation) && linha.payload.generation >= 1 ? linha.payload.generation : 1
+  const pedido = {
+    efeito: { classe: 'B1', operacao: OPERACAO_REABRIR_MISSAO, fronteiras: [] },
+    alvo: { recurso: RECURSO_DAS_MISSOES, ambiente: 'casa', maquina },
+    origem,
+    geracao: { tipo: 'missao', id: missionId, geracao }
+  }
+  const execucao = await executarEfeitoComAutoridade(casa, {
+    pedido,
+    at,
+    efeito: ({ consulta }) => comBancoDaCasa(casa, 'omni', (db) => reabrirMissao(db, {
+      missionId, responsavel, motivo, versaoBase, origem: ORIGEM_DA_REABERTURA, autorizacao: consulta.consultaId, at
+    })),
+    readback: () => comBancoDaCasa(casa, 'omni', (db) => lerMissao(db, { missionId }))
+  })
+  const autoridade = reciboDeAutoridade(execucao)
+  if (!execucao.efeitoExecutado) return { ok: false, motivo: 'sem-autoridade', negadoPor: execucao.motivo, autoridade }
+  return { ...execucao.resultado, autoridade, estadoDoEfeito: execucao.estado }
 }
