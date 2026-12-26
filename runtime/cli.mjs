@@ -81,7 +81,7 @@ import {
   materializarMelhoriaOperacional,
   registrarImplementacaoOperacional
 } from './evolucao.mjs'
-import { lerEstadoVarredura, varrerAtividadesDoDia } from './varredura-diaria.mjs'
+import { arquivarLacunaDaVarredura, lerEstadoVarredura, varrerAtividadesDoDia } from './varredura-diaria.mjs'
 import { auditarSaudeSistema, lerAuditoriaSistema } from './auditoria-sistema.mjs'
 import { resumirFeedbackPersonalidade } from './feedback-personalidade.mjs'
 import { abrirProjetoNoVscode } from './workspace-vscode.mjs'
@@ -476,6 +476,8 @@ async function main() {
         // EN5.12: cobertura por fonte (fim coberto, atraso, indisponibilidade) e lacunas abertas;
         // `degraded` diz quando a leitura foi só de leitura (estado mais novo ou migração recusada).
         coverage: dailyScan.coverage ?? null,
+        // EN5.12b: fim comprovado, cobertura nova e recuperação histórica, separados.
+        coverageSummary: dailyScan.coverageSummary ?? null,
         degraded: dailyScan.degraded ?? null,
         rawConversationStored: false
       },
@@ -508,8 +510,17 @@ async function main() {
         scans: store.scans,
         processedEvidence: store.processedEvidence.length,
         coverage: store.coverage ?? null,
+        coverageSummary: store.coverageSummary ?? null,
         degraded: store.degraded ?? null
       }
+    }
+  }
+  if (action === 'varredura-arquivar') {
+    // EN5.12b: lacuna (ou arquivo do trecho herdado) só sai da lista aberta arquivada, com motivo.
+    const { options } = lerOpcoes(parts)
+    return {
+      ok: true,
+      dailyAudit: await arquivarLacunaDaVarredura(home, { key: options.chave, motivo: options.motivo })
     }
   }
   if (action === 'personalidade') {

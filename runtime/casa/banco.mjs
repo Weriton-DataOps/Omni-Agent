@@ -177,6 +177,18 @@ const DDL_MIGRACOES = `CREATE TABLE IF NOT EXISTS _migracoes (
     aplicada_em TEXT NOT NULL
   )`
 
+// O que falta migrar e se o banco esta vazio, na MESMA fotografia. Lidas em duas consultas soltas, outro
+// processo podia concluir a migracao entre elas: sobrava pendente com banco nao vazio, a abertura tomava
+// o banco por atrasado e o abria somente leitura, e a primeira escrita estourava readonly (G5, #57).
+function fotografiaDoEsquema(db, migracoes) {
+  db.exec('BEGIN')
+  try {
+    return { pendentes: migracoesPendentes(db, migracoes), vazio: bancoVazio(db) }
+  } finally {
+    db.exec('COMMIT')
+  }
+}
+
 function bancoVazio(db) {
   return !db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get()
 }
@@ -285,8 +297,8 @@ export function abrirBanco(arquivo, migracoes = [], env = process.env) {
   let db = abrirComEspera(DatabaseSync, arquivo)
   try {
     let preparada = false
-    let pendentes = migracoesPendentes(db, migracoes)
-    if (pendentes.length > 0 && bancoVazio(db)) {
+    let { pendentes, vazio } = fotografiaDoEsquema(db, migracoes)
+    if (pendentes.length > 0 && vazio) {
       prepararConexao(db)
       preparada = true
       aplicarNaTrava(db, migracoes, { soSeVazio: true })
@@ -481,16 +493,79 @@ export function migrarBancosDaCasa({
 
 // Abre, usa e fecha. No Windows, conexão esquecida aberta segura o arquivo e impede apagar a pasta.
 // O uso é síncrono: uma promessa devolvida aqui seguiria usando a conexão depois do close.
+// Conexão por processo, só para processo curto que a pede (o executável do hook): cada chamada a
+// comBanco abria, conferia o esquema e fechava o omni.db; um UserPromptSubmit fazia isso uma dúzia de
+// vezes. Ligada, a conexão com o esquema em dia volta para cá ao fim do uso e a próxima chamada ao mesmo
+// arquivo a reaproveita; na saída do processo todas fecham. Só volta conexão limpa: em dia (nunca a de
+// migração pendente, que é só leitura e precisa reabrir), aberta e fora de transação. Uso que lança fecha
+// a conexão como antes. Durante o uso a conexão sai do mapa, então chamada aninhada ao mesmo arquivo abre
+// a sua própria e nunca fecha a de fora. Processo longo e teste não ligam: no Windows, conexão presa
+// impede apagar a pasta. A chave é o arquivo e o contrato de migrações com que a conexão foi conferida:
+// o mesmo arquivo pedido com outro conjunto de migrações nunca recebe a conexão "em dia" do conjunto antigo.
+let conexoesPorProcesso = null
+const contratos = new WeakMap()
+
+function contratoDasMigracoes(migracoes) {
+  let contrato = contratos.get(migracoes)
+  if (contrato === undefined) {
+    contrato = sha256(migracoes.map((migracao) => `${migracao.versao}:${sha256(migracao.sql)}`).join('\n'))
+    contratos.set(migracoes, contrato)
+  }
+  return contrato
+}
+
+export function ativarConexaoPorProcesso() {
+  if (conexoesPorProcesso === null) {
+    conexoesPorProcesso = new Map()
+    process.once('exit', fecharConexoesPorProcesso)
+  }
+  return desativarConexaoPorProcesso
+}
+
+export function fecharConexoesPorProcesso() {
+  if (conexoesPorProcesso === null) return
+  for (const { db } of conexoesPorProcesso.values()) fecharSemLancar(db)
+  conexoesPorProcesso.clear()
+}
+
+export function desativarConexaoPorProcesso() {
+  fecharConexoesPorProcesso()
+  conexoesPorProcesso = null
+  process.removeListener('exit', fecharConexoesPorProcesso)
+}
+
+function conexaoLimpa(db) {
+  try {
+    return situacoes.get(db)?.estado === ESQUEMA_EM_DIA && db.isOpen === true && db.isTransaction === false
+  } catch {
+    return false
+  }
+}
+
 export function comBanco(arquivo, migracoes, uso, env = process.env) {
-  const db = abrirBanco(arquivo, migracoes, env)
+  let db = null
+  if (conexoesPorProcesso !== null) {
+    carregarSqlite(env) // o desligamento por ambiente vale também para a conexão guardada
+    const guardada = conexoesPorProcesso.get(arquivo) ?? null
+    conexoesPorProcesso.delete(arquivo)
+    db = guardada?.db ?? null
+    if (db !== null && (guardada.contrato !== contratoDasMigracoes(migracoes) || !conexaoLimpa(db))) {
+      fecharSemLancar(db)
+      db = null
+    }
+  }
+  db ??= abrirBanco(arquivo, migracoes, env)
+  let devolver = false
   try {
     const resultado = uso(db)
     if (resultado !== null && typeof resultado?.then === 'function') {
       throw new Error('Uso do banco não pode ser assíncrono: a conexão fecha ao fim da chamada.')
     }
+    devolver = conexoesPorProcesso !== null && !conexoesPorProcesso.has(arquivo) && conexaoLimpa(db)
     return resultado
   } finally {
-    db.close()
+    if (devolver) conexoesPorProcesso.set(arquivo, { db, contrato: contratoDasMigracoes(migracoes) })
+    else db.close()
   }
 }
 
