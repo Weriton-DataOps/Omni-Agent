@@ -14,7 +14,8 @@
 // - estado terminal não regride na loja;
 // - K1: missão dormente (mais de 30 dias sem movimento) não entra sozinha; K5: SessionEnd não conclui;
 //   K9: a sincronização não encerra (sincronizacao-missoes-duraveis.test.mjs); Trama A: a seleção por ID e
-//   projeto vem antes do teto; Trama C: sessão nova adota a missão cujo ID exato o dono cita.
+//   projeto vem antes do teto; Trama C (rodada 3): citar o ID é consulta; só o comando de retomada no início do
+//   pedido transfere, com lease adquirido no omni.db por compare-and-set.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
@@ -535,59 +536,252 @@ test('Trama B: Alfa, mais de 8 projetos e Alfa de novo, sem varredura no meio: A
   })
 })
 
-test('Trama C: sessão nova que cita o ID exato de uma missão de Alfa a adota (mesmo ID, geração + 1, lease novo, campos); a antiga perde o lease e não sobrescreve; outro projeto, palavra parecida e falta de citação não adotam', async () => {
+// ---------------------------------------------------------------------------------------------------
+// EN5.5 · rodada 3 (revisão da Trama no 04e6d9d): lease atômico no omni.db, terminal e banco fora, consulta
+// diferente de transferência. A Trama C da rodada anterior (adoção por citação em qualquer lugar do texto,
+// com lease vivo) foi substituída por estes.
+
+// Sessão dona de uma missão de Alfa, com campos, sincronizada e fechada (K5: lease null = lease livre).
+async function missaoDeAlfaComLeaseLivre(env, casa, dirs, session_id, marca) {
+  await ativar(env, session_id, dirs.alfa)
+  await turno(env, session_id, dirs.alfa, `Meu objetivo é fechar o relatório ${marca} da diretoria. Próximo passo: revisar a planilha ACAO-${marca} até 15/03/2030.`)
+  await porPendenciaNoCiclo(casa, session_id, `PEND-${marca} conferir os anexos`)
+  await semLancar('sincronização da dona', () => sincronizarMissoesDuraveis(casa))
+  await semLancar(`SessionEnd de ${session_id}`, () => tratarHook({ hook_event_name: 'SessionEnd', session_id, cwd: dirs.alfa, reason: 'logout' }, env))
+  await semLancar('sincronização do fechamento', () => sincronizarMissoesDuraveis(casa))
+  const dona = await sessaoDe(casa, session_id)
+  assert.equal(linhaDaMissao(casa, dona.missionId)?.corpo?.lease, null, 'controle: a missão da sessão fechada tem lease livre')
+  return dona
+}
+
+test('rodada 3 (a): dois adotantes antes da varredura: o primeiro adquire o lease no banco; o segundo fica sem lease e sem geração; a antiga não retoma nem sobrescreve', async () => {
   await comCasa(async ({ raiz, env, casa }) => {
     const dirs = await registrarDoisProjetos(casa, raiz)
-    await ativar(env, 'sessao-c-antiga', dirs.alfa)
-    await turno(env, 'sessao-c-antiga', dirs.alfa, 'Meu objetivo é fechar o relatório OBJ-C-ANTIGA da diretoria. Próximo passo: revisar a planilha ACAO-C até 15/03/2030.')
-    await porPendenciaNoCiclo(casa, 'sessao-c-antiga', 'PEND-C conferir os anexos')
-    await ativar(env, 'sessao-c-beta', dirs.beta)
-    await turno(env, 'sessao-c-beta', dirs.beta, 'Meu objetivo é migrar o faturamento OBJ-C-BETA para o servidor novo.')
-    await semLancar('sincronização inicial', () => sincronizarMissoesDuraveis(casa))
-    const antiga = await sessaoDe(casa, 'sessao-c-antiga')
-    const idAlfa = antiga.missionId
-    const idBeta = (await sessaoDe(casa, 'sessao-c-beta')).missionId
+    const dona = await missaoDeAlfaComLeaseLivre(env, casa, dirs, 'sessao-r3-dona', 'OBJ-R3A')
+    const id = dona.missionId
 
-    // Sem citação: nada muda (K1); a missão de outra sessão também não entra sozinha.
-    await ativar(env, 'sessao-c-sem', dirs.alfa)
-    await turno(env, 'sessao-c-sem', dirs.alfa, 'onde paramos com o relatório da diretoria?')
-    const sem = await sessaoDe(casa, 'sessao-c-sem')
-    assert.notEqual(sem.missionId, idAlfa, 'sem citação, a sessão nova adotou a missão de Alfa')
-    assert.doesNotMatch(linhaDoObjetivoVivo(contextoDe(await perguntar(env, 'sessao-c-sem', dirs.alfa, 'onde paramos com o relatório?'))), /OBJ-C-ANTIGA/, 'K1: sem citação, a missão de outra sessão entrou sozinha')
-    // Palavra parecida (o ID com um caractere a mais): não é o token exato.
-    await ativar(env, 'sessao-c-quase', dirs.alfa)
-    await turno(env, 'sessao-c-quase', dirs.alfa, `retome a ${idAlfa}0 do relatório`)
-    assert.notEqual((await sessaoDe(casa, 'sessao-c-quase')).missionId, idAlfa, 'ID parecido adotou a missão')
-    // Missão de outro projeto citada numa sessão de Alfa (C4): não adota.
-    await ativar(env, 'sessao-c-outro', dirs.alfa)
-    await turno(env, 'sessao-c-outro', dirs.alfa, `retome a ${idBeta} por favor`)
-    const outro = await sessaoDe(casa, 'sessao-c-outro')
-    assert.notEqual(outro.missionId, idBeta, 'C4: a missão de Beta foi adotada numa sessão de Alfa')
-    assert.doesNotMatch(outro.objective ?? '', /OBJ-C-BETA/, 'C4: o objetivo de Beta veio para a sessão de Alfa')
+    await ativar(env, 'sessao-r3-um', dirs.alfa)
+    await ativar(env, 'sessao-r3-dois', dirs.alfa)
+    await turno(env, 'sessao-r3-um', dirs.alfa, `retome ${id}`)
+    await turno(env, 'sessao-r3-dois', dirs.alfa, `retome ${id}`)
+    const um = await sessaoDe(casa, 'sessao-r3-um')
+    const dois = await sessaoDe(casa, 'sessao-r3-dois')
+    assert.equal(um.missionId, id, 'o primeiro adotante não adotou')
+    assert.equal(um.generation, 2)
+    assert.equal(um.lease?.sessionId, um.id)
+    assert.deepEqual(um.openTasks, ['PEND-OBJ-R3A conferir os anexos'], 'as pendências da missão adotada não vieram')
+    const noBanco = linhaDaMissao(casa, id)
+    assert.equal(noBanco?.corpo?.generation, 2, 'a adoção precisa gravar a geração no banco antes da varredura')
+    assert.equal(noBanco.corpo.lease?.sessionId, um.id, 'a adoção precisa gravar o lease no banco antes da varredura')
+    assert.notEqual(dois.missionId, id, 'o segundo adotante tomou a missão com o lease vivo do primeiro')
+    assert.equal(dois.generation, 1, 'o segundo adotante ficou com geração local da missão alheia')
+    assert.equal(dois.lease?.sessionId, dois.id, 'o segundo adotante ficou com lease alheio')
+    assert.doesNotMatch(dois.objective ?? '', /OBJ-R3A/, 'o segundo adotante recebeu os campos da missão')
 
-    // Citação exata na sessão nova de Alfa: adota.
-    await ativar(env, 'sessao-c-nova', dirs.alfa)
-    await turno(env, 'sessao-c-nova', dirs.alfa, `retome a ${idAlfa} por favor`)
-    const nova = await sessaoDe(casa, 'sessao-c-nova')
-    assert.equal(nova.missionId, idAlfa, 'a citação exata não adotou a missão')
-    assert.equal(nova.generation, 2, 'adotar é retomar: geração + 1')
-    assert.equal(nova.lease?.sessionId, nova.id, 'o lease precisa ser da sessão que adota')
-    assert.match(nova.objective ?? '', /OBJ-C-ANTIGA/, 'o objetivo da missão adotada não veio')
-    assert.match(nova.nextAction ?? '', /ACAO-C/, 'a próxima ação da missão adotada não veio')
-    assert.match(nova.dueAt ?? '', /^2030-03-1[45]T/, 'o prazo da missão adotada não veio')
-    assert.deepEqual(nova.openTasks, ['PEND-C conferir os anexos'], 'as pendências da missão adotada não vieram')
-    assert.match(linhaDoObjetivoVivo(contextoDe(await perguntar(env, 'sessao-c-nova', dirs.alfa, 'onde paramos?'))), /OBJ-C-ANTIGA/, 'a missão adotada precisa entrar no turno da sessão nova')
+    // A dona antiga volta a trabalhar (sessão retomada): não retoma a missão adotada e não sobrescreve.
+    await turno(env, 'sessao-r3-dona', dirs.alfa, 'Meu objetivo é reescrever o relatório OBJ-R3A-SOBRESCRITA inteiro.')
+    await semLancar('sincronização depois dos dois', () => sincronizarMissoesDuraveis(casa))
+    const depois = linhaDaMissao(casa, id)
+    assert.match(depois?.objetivo ?? '', /OBJ-R3A da diretoria/, `a sessão antiga ou o segundo adotante sobrescreveu a missão: ${depois?.objetivo}`)
+    assert.equal(depois.corpo.generation, 2)
+    assert.equal(depois.corpo.lease?.sessionId, um.id)
+    const daDona = linhaDoObjetivoVivo(contextoDe(await perguntar(env, 'sessao-r3-dona', dirs.alfa, 'onde paramos com o relatório?')))
+    assert.doesNotMatch(daDona, /OBJ-R3A/, `a sessão antiga ainda pôs a missão adotada em foco (veio: ${daDona})`)
 
-    // A antiga segue trabalhando antes da varredura: não sobrescreve a missão adotada (a varredura manda só a
-    // de geração maior; a loja recusa geração menor) e não a põe mais em foco.
-    await turno(env, 'sessao-c-antiga', dirs.alfa, 'Meu objetivo é reescrever o relatório OBJ-C-SOBRESCRITA inteiro.')
-    await semLancar('sincronização depois da antiga', () => sincronizarMissoesDuraveis(casa))
-    const depois = linhaDaMissao(casa, idAlfa)
-    assert.match(depois?.objetivo ?? '', /OBJ-C-ANTIGA/, `a sessão antiga sobrescreveu a missão adotada: ${depois?.objetivo}`)
-    assert.equal(depois.corpo.generation, 2, 'a geração da missão adotada regrediu')
-    assert.equal(depois.corpo.lease?.sessionId, nova.id, 'a sessão antiga tomou o lease de volta')
-    assert.ok(ESTADOS_ATIVOS.has(depois.estado))
-    const daAntiga = linhaDoObjetivoVivo(contextoDe(await perguntar(env, 'sessao-c-antiga', dirs.alfa, 'onde paramos com o relatório?')))
-    assert.doesNotMatch(daAntiga, /OBJ-C-ANTIGA|OBJ-C-SOBRESCRITA/, `a sessão antiga perdeu o lease mas ainda pôs a missão em foco (veio: ${daAntiga})`)
+    // Dona que estacionou (lease null) e outra sessão adotou: na volta a Alfa, a dona não a retoma.
+    await ativar(env, 'sessao-r3-viaja', dirs.alfa)
+    await turno(env, 'sessao-r3-viaja', dirs.alfa, 'Meu objetivo é fechar o balanço OBJ-R3V do trimestre.')
+    const viaja = await sessaoDe(casa, 'sessao-r3-viaja')
+    await turno(env, 'sessao-r3-viaja', dirs.beta, 'Meu objetivo é migrar o faturamento OBJ-R3V-BETA para o servidor novo.')
+    await semLancar('sincronização da viagem', () => sincronizarMissoesDuraveis(casa))
+    assert.equal(linhaDaMissao(casa, viaja.missionId)?.corpo?.lease, null, 'controle: a estacionada tem lease livre')
+    await ativar(env, 'sessao-r3-tres', dirs.alfa)
+    await turno(env, 'sessao-r3-tres', dirs.alfa, `retome ${viaja.missionId}`)
+    assert.equal((await sessaoDe(casa, 'sessao-r3-tres')).missionId, viaja.missionId, 'controle: a missão estacionada foi adotada')
+    await turno(env, 'sessao-r3-viaja', dirs.alfa, 'onde paramos?')
+    const deVolta = await sessaoDe(casa, 'sessao-r3-viaja')
+    assert.notEqual(deVolta.missionId, viaja.missionId, 'a dona retomou na volta a missão adotada por outra')
+    assert.doesNotMatch(deVolta.objective ?? '', /OBJ-R3V do/, 'a dona trouxe de volta os campos da missão adotada por outra')
+    await semLancar('sincronização da volta', () => sincronizarMissoesDuraveis(casa))
+    assert.equal(linhaDaMissao(casa, viaja.missionId)?.corpo?.lease?.sessionId, (await sessaoDe(casa, 'sessao-r3-tres')).id, 'a volta da dona tomou o lease de volta')
+  })
+})
+
+test('rodada 3 (a): corrida residual: a dona volta ao projeto só no ciclo local e outra sessão adota antes da varredura; o turno da dona não a põe mais em foco', async () => {
+  await comCasa(async ({ raiz, env, casa }) => {
+    const dirs = await registrarDoisProjetos(casa, raiz)
+    await ativar(env, 'sessao-r3-corre', dirs.alfa)
+    await turno(env, 'sessao-r3-corre', dirs.alfa, 'Meu objetivo é fechar o inventário OBJ-R3C do almoxarifado.')
+    const corre = await sessaoDe(casa, 'sessao-r3-corre')
+    await turno(env, 'sessao-r3-corre', dirs.beta, 'Meu objetivo é migrar o cadastro OBJ-R3C-BETA para o servidor novo.')
+    await semLancar('sincronização da viagem', () => sincronizarMissoesDuraveis(casa))
+    assert.equal(linhaDaMissao(casa, corre.missionId)?.corpo?.lease, null, 'controle: a estacionada tem lease livre no banco')
+    // Volta a Alfa sem varredura: a geração 2 e o lease da volta existem só no ciclo local.
+    await turno(env, 'sessao-r3-corre', dirs.alfa, 'voltando ao inventário')
+    const deVolta = await sessaoDe(casa, 'sessao-r3-corre')
+    assert.equal(deVolta.missionId, corre.missionId, 'controle: a volta retomou a missão de Alfa')
+    assert.equal(deVolta.generation, 2, 'controle: a volta subiu a geração local')
+    assert.equal(linhaDaMissao(casa, corre.missionId)?.corpo?.generation, 1, 'controle: o banco ainda não tem a geração da volta')
+    await ativar(env, 'sessao-r3-ganha', dirs.alfa)
+    await turno(env, 'sessao-r3-ganha', dirs.alfa, `retome ${corre.missionId}`)
+    const ganha = await sessaoDe(casa, 'sessao-r3-ganha')
+    assert.equal(ganha.missionId, corre.missionId, 'controle: o lease livre no banco deixou a outra sessão adotar')
+    assert.equal(linhaDaMissao(casa, corre.missionId)?.corpo?.generation, 2, 'controle: empate de geração com o ciclo local da dona')
+    const daDona = linhaDoObjetivoVivo(contextoDe(await perguntar(env, 'sessao-r3-corre', dirs.alfa, 'onde paramos com o inventário?')))
+    assert.doesNotMatch(daDona, /OBJ-R3C do/, `a dona pôs em foco, na mesma geração, a missão cujo lease no banco é de outra sessão (veio: ${daDona})`)
+    const daNova = linhaDoObjetivoVivo(contextoDe(await perguntar(env, 'sessao-r3-ganha', dirs.alfa, 'onde paramos com o inventário?')))
+    assert.match(daNova, /OBJ-R3C do/, `a adotante perdeu a missão do turno (veio: ${daNova || 'nada'})`)
+    await semLancar('sincronização depois da corrida', () => sincronizarMissoesDuraveis(casa))
+    const depois = linhaDaMissao(casa, corre.missionId)
+    assert.equal(depois?.corpo?.lease?.sessionId, ganha.id, 'a varredura da dona tomou de volta o lease da adotante')
+    assert.match(depois?.objetivo ?? '', /OBJ-R3C do/)
+  })
+})
+
+test('rodada 3 (a): lease vivo não é tomado sem entrega; o comando vira só consulta', async () => {
+  await comCasa(async ({ raiz, env, casa }) => {
+    const dirs = await registrarDoisProjetos(casa, raiz)
+    await ativar(env, 'sessao-r3-viva', dirs.alfa)
+    await turno(env, 'sessao-r3-viva', dirs.alfa, 'Meu objetivo é fechar o relatório OBJ-R3VIVA da diretoria.')
+    await semLancar('sincronização', () => sincronizarMissoesDuraveis(casa))
+    const viva = await sessaoDe(casa, 'sessao-r3-viva')
+    await ativar(env, 'sessao-r3-quer', dirs.alfa)
+    await turno(env, 'sessao-r3-quer', dirs.alfa, `retome ${viva.missionId}`)
+    const quer = await sessaoDe(casa, 'sessao-r3-quer')
+    assert.notEqual(quer.missionId, viva.missionId, 'a missão com lease vivo foi tomada sem entrega')
+    assert.equal(linhaDaMissao(casa, viva.missionId)?.corpo?.lease?.sessionId, viva.id, 'o lease vivo mudou de dono')
+    assert.equal(linhaDaMissao(casa, viva.missionId)?.corpo?.generation, 1)
+    const consulta = linhaDoObjetivoVivo(contextoDe(await perguntar(env, 'sessao-r3-quer', dirs.alfa, `onde paramos com a ${viva.missionId}?`)))
+    assert.match(consulta, /OBJ-R3VIVA/, `a missão citada precisa entrar como consulta (veio: ${consulta || 'nada'})`)
+  })
+})
+
+test('rodada 3 (c): citar é consulta; só o comando no início transfere: negação e citação no meio não adotam; o comando adota com lease livre; outro projeto e ID parecido não', async () => {
+  await comCasa(async ({ raiz, env, casa }) => {
+    const dirs = await registrarDoisProjetos(casa, raiz)
+    const dona = await missaoDeAlfaComLeaseLivre(env, casa, dirs, 'sessao-r3c-dona', 'OBJ-R3C')
+    const id = dona.missionId
+    await ativar(env, 'sessao-r3c-beta', dirs.beta)
+    await turno(env, 'sessao-r3c-beta', dirs.beta, 'Meu objetivo é migrar o faturamento OBJ-R3C-BETA para o servidor novo.')
+    await semLancar('sincronização de Beta', () => sincronizarMissoesDuraveis(casa))
+    const idBeta = (await sessaoDe(casa, 'sessao-r3c-beta')).missionId
+    const intacta = () => {
+      const linha = linhaDaMissao(casa, id)
+      assert.equal(linha?.corpo?.generation, 1, 'a citação mudou a geração no banco')
+      assert.equal(linha.corpo.lease, null, 'a citação tomou o lease no banco')
+    }
+
+    await ativar(env, 'sessao-r3c-nega', dirs.alfa)
+    await turno(env, 'sessao-r3c-nega', dirs.alfa, `não retome ${id}`)
+    const nega = await sessaoDe(casa, 'sessao-r3c-nega')
+    assert.notEqual(nega.missionId, id, '"não retome" adotou a missão')
+    assert.equal(nega.generation, 1)
+    intacta()
+
+    await ativar(env, 'sessao-r3c-meio', dirs.alfa)
+    await turno(env, 'sessao-r3c-meio', dirs.alfa, `quero saber como está a ${id} antes de seguir`)
+    const meio = await sessaoDe(casa, 'sessao-r3c-meio')
+    assert.notEqual(meio.missionId, id, 'a citação no meio do texto adotou a missão')
+    intacta()
+    const consulta = linhaDoObjetivoVivo(contextoDe(await perguntar(env, 'sessao-r3c-meio', dirs.alfa, `onde paramos com a ${id}?`)))
+    assert.match(consulta, /OBJ-R3C da diretoria/, `a citação precisa entrar como consulta no turno (veio: ${consulta || 'nada'})`)
+    assert.equal((await sessaoDe(casa, 'sessao-r3c-meio')).missionId, meio.missionId, 'a consulta mudou a sessão')
+    intacta()
+
+    await ativar(env, 'sessao-r3c-quase', dirs.alfa)
+    await turno(env, 'sessao-r3c-quase', dirs.alfa, `retome ${id}0`)
+    assert.notEqual((await sessaoDe(casa, 'sessao-r3c-quase')).missionId, id, 'ID parecido adotou a missão')
+    await ativar(env, 'sessao-r3c-outro', dirs.alfa)
+    await turno(env, 'sessao-r3c-outro', dirs.alfa, `retome ${idBeta}`)
+    assert.notEqual((await sessaoDe(casa, 'sessao-r3c-outro')).missionId, idBeta, 'C4: a missão de Beta foi adotada numa sessão de Alfa')
+    assert.doesNotMatch(contextoDe(await perguntar(env, 'sessao-r3c-outro', dirs.alfa, `onde paramos com a ${idBeta}?`)), /OBJ-R3C-BETA/, 'C4: a missão de Beta entrou como consulta no turno de Alfa')
+    intacta()
+
+    await ativar(env, 'sessao-r3c-cmd', dirs.alfa)
+    await turno(env, 'sessao-r3c-cmd', dirs.alfa, `retome ${id}`)
+    const cmd = await sessaoDe(casa, 'sessao-r3c-cmd')
+    assert.equal(cmd.missionId, id, 'o comando no início do pedido não adotou a missão de lease livre')
+    assert.equal(cmd.generation, 2)
+    assert.match(cmd.objective ?? '', /OBJ-R3C/)
+    assert.match(cmd.nextAction ?? '', /ACAO-OBJ-R3C/)
+    assert.match(cmd.dueAt ?? '', /^2030-03-1[45]T/)
+    assert.equal(linhaDaMissao(casa, id)?.corpo?.lease?.sessionId, cmd.id)
+  })
+})
+
+test('rodada 3 (b): missão terminal no SQLite com ciclo ativo não entra no turno pela cópia local, e a volta ao projeto não a retoma nem reabre', async () => {
+  await comCasa(async ({ raiz, env, casa }) => {
+    const dirs = await registrarDoisProjetos(casa, raiz)
+    await ativar(env, 'sessao-r3-fim', dirs.alfa)
+    await turno(env, 'sessao-r3-fim', dirs.alfa, 'Meu objetivo é fechar o relatório OBJ-R3T da diretoria.')
+    await semLancar('sincronização', () => sincronizarMissoesDuraveis(casa))
+    const sessao = await sessaoDe(casa, 'sessao-r3-fim')
+    const linha = linhaDaMissao(casa, sessao.missionId)
+    const concluidaEm = new Date(Date.parse(linha.corpo.lastMovementAt) + 60_000).toISOString()
+    const conclusao = comBancoDaCasa(casa, 'omni', (db) => gravarMissoes(db, [{
+      id: sessao.missionId, objective: linha.objetivo, state: 'completed', priority: 70, payload: { ...linha.corpo, lease: null },
+      createdAt: sessao.missionStartedAt, updatedAt: concluidaEm, closedAt: concluidaEm
+    }]), {})
+    assert.equal(conclusao.aplicadas, 1, 'controle: o dono concluiu a missão no banco')
+    const antes = linhaDoObjetivoVivo(contextoDe(await perguntar(env, 'sessao-r3-fim', dirs.alfa, 'onde paramos com o relatório?')))
+    assert.doesNotMatch(antes, /OBJ-R3T/, `a missão concluída no banco entrou pela cópia local do ciclo (veio: ${antes})`)
+
+    await turno(env, 'sessao-r3-fim', dirs.beta, 'Meu objetivo é migrar o faturamento OBJ-R3T-BETA para o servidor novo.')
+    await turno(env, 'sessao-r3-fim', dirs.alfa, 'onde paramos?')
+    const deVolta = await sessaoDe(casa, 'sessao-r3-fim')
+    assert.notEqual(deVolta.missionId, sessao.missionId, 'a volta a Alfa retomou a missão concluída')
+    assert.doesNotMatch(deVolta.objective ?? '', /OBJ-R3T da/, 'a volta a Alfa trouxe os campos da missão concluída')
+    await semLancar('sincronização da volta', () => sincronizarMissoesDuraveis(casa))
+    const depois = linhaDaMissao(casa, sessao.missionId)
+    assert.equal(depois?.estado, 'completed', `a missão concluída foi reaberta: ${depois?.estado}`)
+    assert.equal(depois.fechada_em, concluidaEm)
+    const turnoDepois = linhaDoObjetivoVivo(contextoDe(await perguntar(env, 'sessao-r3-fim', dirs.alfa, 'onde paramos com o relatório?')))
+    assert.doesNotMatch(turnoDepois, /OBJ-R3T da/, 'a missão concluída voltou ao turno depois da volta')
+  })
+})
+
+test('rodada 3 (b): banco fora na volta a projeto leve: identidade conservada, nada gravado por cima; com o banco de volta, a missão é recuperada inteira', async () => {
+  await comCasa(async ({ casa }) => {
+    const evento = (i, projectId, extra = {}) => semLancar(`evento ${i} em ${projectId}`, () => observarEvento(casa, {
+      eventType: 'user-prompt', sessionId: 'sessao-r3-fora', summary: `passo ${i}`, projectId, projectState: 'resolvido', evidenceId: `ev-fora-${i}`, ...extra
+    }, { at: new Date(Date.now() - (100 - i) * 60_000).toISOString() }))
+    await evento(0, 'projeto-alfa', { objective: 'fechar o relatório OBJ-R3F', nextAction: 'revisar a planilha ACAO-R3F', dueAt: '2030-03-15T12:00:00.000Z' })
+    await porPendenciaNoCiclo(casa, 'sessao-r3-fora', 'PEND-R3F conferir os anexos')
+    const id = (await sessaoDe(casa, 'sessao-r3-fora')).missionId
+    for (let i = 1; i <= LIMITE_PROJETOS_ESTACIONADOS + 1; i += 1) await evento(i, `projeto-f${String(i).padStart(2, '0')}`, { objective: `cuidar do projeto ${i}` })
+    assert.equal((await sessaoDe(casa, 'sessao-r3-fora')).parkedProjects['projeto-alfa']?.leve, true, 'controle: Alfa ficou só com a identidade')
+    const duravel = linhaDaMissao(casa, id)
+    assert.match(duravel?.objetivo ?? '', /OBJ-R3F/, 'controle: a missão de Alfa está no banco')
+
+    const antes = process.env.OMNI_CASA_SEM_SQLITE
+    process.env.OMNI_CASA_SEM_SQLITE = '1'
+    try {
+      await evento(50, 'projeto-alfa')
+      await evento(51, 'projeto-alfa', { objectiveFallback: 'pedido no meio da queda do banco' })
+    } finally {
+      if (antes === undefined) delete process.env.OMNI_CASA_SEM_SQLITE
+      else process.env.OMNI_CASA_SEM_SQLITE = antes
+    }
+    const pendente = await sessaoDe(casa, 'sessao-r3-fora')
+    assert.equal(pendente.missionId, id, 'o banco fora fez a volta perder a identidade de Alfa')
+    assert.equal(pendente.recoveryPending?.missionId, id, 'a recuperação precisa ficar pendente com o banco fora')
+    assert.equal(pendente.objective, null, 'o pedido no meio da queda virou objetivo por cima da missão a recuperar')
+    await semLancar('sincronização com o banco de volta, antes da nova leitura', () => sincronizarMissoesDuraveis(casa))
+    assert.deepEqual(linhaDaMissao(casa, id), duravel, 'a linha durável mudou enquanto a recuperação estava pendente')
+
+    await evento(52, 'projeto-alfa')
+    const recuperada = await sessaoDe(casa, 'sessao-r3-fora')
+    assert.equal(recuperada.recoveryPending, undefined, 'a nova leitura não encerrou a pendência')
+    assert.equal(recuperada.missionId, id)
+    assert.equal(recuperada.objective, 'fechar o relatório OBJ-R3F', 'o objetivo não voltou depois do banco')
+    assert.equal(recuperada.nextAction, 'revisar a planilha ACAO-R3F')
+    assert.equal(recuperada.dueAt, '2030-03-15T12:00:00.000Z')
+    assert.deepEqual(recuperada.openTasks, ['PEND-R3F conferir os anexos'])
+    assert.equal(recuperada.generation, 2)
+    await semLancar('sincronização final', () => sincronizarMissoesDuraveis(casa))
+    const final = linhaDaMissao(casa, id)
+    assert.match(final?.objetivo ?? '', /OBJ-R3F/)
+    assert.deepEqual(final.corpo.openTasks, ['PEND-R3F conferir os anexos'])
+    assert.equal(final.corpo.generation, 2)
   })
 })

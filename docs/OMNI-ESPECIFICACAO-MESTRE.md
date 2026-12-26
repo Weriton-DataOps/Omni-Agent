@@ -169,8 +169,11 @@ teto. Fechar a sessão mantém a missão no estado de antes, sem lease e sem fec
 sincronização não encerra nada: a missão fora do ciclo local ou parada há mais de 30 dias vai para a
 lista de candidatas com motivo em `runs/mission-closure-candidates.json` (K9). O estacionamento guarda a
 identidade de todo projeto visitado e recupera os campos do banco na volta; a sessão nova adota a missão
-cujo ID exato o dono cita, e a anterior perde o lease (geração não regride na loja). O resto da EN5.5
-(K2 a K4, K6 a K8, K10 a K25) segue aberto.
+que o dono pede pelo ID exato, e a anterior perde o lease (geração não regride na loja). Citar o ID é
+consulta; transferir é só o comando que abre o pedido (`retome mission-...`), com o lease adquirido
+no omni.db por compare-and-set e só se estiver livre (null ou missão dormente). Missão terminal no
+banco não volta pela cópia local, e banco fora na volta deixa a recuperação pendente, sem gravar por
+cima. O resto da EN5.5 (K2 a K4, K6 a K8, K10 a K25) segue aberto.
 
 ## 6. Personalidade
 

@@ -22,6 +22,8 @@ import {
   renderTurnPersonalityAdjustment
 } from '../dist/core/personality/personality.js'
 import { montarContexto } from './contexto.mjs'
+import { citacoesDeMissao } from './missao-projeto.mjs'
+import { falaDoDono, fronteiraWhatsappDoProcesso, textoEhNaoDono } from './percepcao/origem.mjs'
 import {
   gravarRegistroDoTurno,
   identidadeDoTurnoOuNada,
@@ -578,7 +580,9 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
         projectId: projetoDoTurno ?? cwd,
         environmentId: cwd,
         sessionId: typeof input.session_id === 'string' ? input.session_id : undefined,
-        registroProjetos: percepcaoDoProjeto?.registro ?? null
+        registroProjetos: percepcaoDoProjeto?.registro ?? null,
+        // EN5.5 (rodada 3, c): o ID exato citado pelo dono é consulta no turno; texto de não dono não cita.
+        missoesCitadas: textoEhNaoDono(intencao, { fronteiraWhatsapp: fronteiraWhatsappDoProcesso() }) ? [] : citacoesDeMissao(falaDoDono(intencao))
       }),
       falhas
     ),

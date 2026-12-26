@@ -12,10 +12,10 @@ import { lerPersistenciaContexto } from './persistencia-contexto.mjs'
 import { lerPersonalidadeAtiva } from './personalidade.mjs'
 import { ranquearMemorias } from './recuperacao.mjs'
 import { comBancoDaCasa, registrarDegradacao } from './casa/banco.mjs'
-import { listarMissoesDoTurno } from './casa/loja-operacao.mjs'
+import { idsTerminais, listarMissoesDoTurno } from './casa/loja-operacao.mjs'
 import { escoparContextoEstruturado, escoparContinuidadeDoTurno } from './percepcao/escopo.mjs'
 import { sha256 } from './percepcao/privacidade.mjs'
-import { dormente, identidadeDaMissaoViva } from './missao-projeto.mjs'
+import { citacoesDeMissao, dormente, identidadeDaMissaoViva } from './missao-projeto.mjs'
 import { resolverProjeto } from './percepcao/projetos.mjs'
 
 const raiz = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -75,10 +75,13 @@ function missaoEmFocoDaSessao(sessao, projetoAtual) {
 // sessão a adotou pelo ID (e pode até já tê-la estacionado, com lease null). A sessão sempre conhece a
 // geração das próprias missões igual ou à frente do banco (o banco só aprende na varredura), então só a
 // adoção alheia produz isso. Esta perdeu o lease e não a põe mais em foco.
+// EN5.5 (rodada 3, a): também na mesma geração com lease VIVO de outra sessão: a sessão voltou ao projeto
+// só no ciclo local (o banco ainda tinha lease null) e outra a adotou no banco antes da varredura.
 function perdeuOLease(missao, sessao, foco) {
   const geracao = missao?.payload?.generation
-  return Boolean(sessao) && foco?.missionId === missao?.id && missao?.payload?.lease?.sessionId !== sessao.id &&
-    Number.isSafeInteger(geracao) && geracao > foco.generation
+  const dono = missao?.payload?.lease?.sessionId
+  if (!sessao || foco?.missionId !== missao?.id || dono === sessao.id || !Number.isSafeInteger(geracao)) return false
+  return geracao > foco.generation || (geracao === foco.generation && typeof dono === 'string' && dono !== '')
 }
 
 const projetoDeclarado = (valor) => (typeof valor === 'string' && valor ? valor : null)
@@ -90,7 +93,12 @@ const projetoDeclarado = (valor) => (typeof valor === 'string' && valor ? valor 
 // também não. O que o dono pede pelo canal explícito (projetosSolicitados) entra, dormente ou não:
 // continua retomável por pedido explícito. Checkpoints e backlog (carregarContextoEstruturadoDoTurno)
 // seguem a regra do 03, sem esta.
-async function carregarCicloDoTurno(home, { sessionId = null, projectId = null } = {}, registroProjetos = null, projetosSolicitados = [], agora = Date.now()) {
+// EN5.5 (rodada 3, c): citar o ID exato de uma missão do MESMO projeto é consulta: ela entra no turno como
+// contexto pedido (à frente, por ser o que o dono pediu agora), sem lease, sem geração e sem mudar a
+// sessão; a continuidade própria segue presente, só não à frente. Missão de outro projeto citada não entra
+// (C4). Transferir é outra coisa: só o comando de retomada no início do pedido (ciclo-operacional.mjs).
+// EN5.5 (rodada 3, b): missão em foco que o banco guarda como terminal não entra pela cópia local.
+async function carregarCicloDoTurno(home, { sessionId = null, projectId = null } = {}, registroProjetos = null, projetosSolicitados = [], agora = Date.now(), missoesCitadas = []) {
   const { store: local } = await lerCicloOperacionalSemGravar(home)
   const escopo = { sessaoAtual: sessionId, projetoAtual: projetoAtualDoTurno(projectId, registroProjetos), projetosSolicitados }
   const digitalDaSessao = typeof sessionId === 'string' && sessionId ? sha256(sessionId) : null
@@ -107,18 +115,23 @@ async function carregarCicloDoTurno(home, { sessionId = null, projectId = null }
     .filter((sessao) => (sessao.focused && !dormente(sessao, agora)) || solicitados.has(sessao.projectId))
   // Quando o banco não tem a missão (ou ainda não a recebeu da varredura), a sessão local entra no lugar.
   // Com a linha no banco, vale a linha (dormente ou com o lease perdido, nem a linha nem a local entram).
-  const locaisSemLinha = (linhas) => {
-    const ids = new Set(linhas.map((missao) => missao.id))
+  const locaisSemLinha = (linhas, terminais = []) => {
+    const ids = new Set([...linhas.map((missao) => missao.id), ...terminais])
     return locaisElegiveis.filter((sessao) => !ids.has(identidadeDaMissaoViva(sessao).missionId))
   }
   try {
     // EN5.5 (revisão da Trama, A): a consulta escolhe por ID e projeto ANTES do teto (listarMissoesDoTurno),
     // nunca as N globais mais recentes: missão própria antiga não some atrás das de outros projetos.
-    const linhas = comBancoDaCasa(home, 'omni', (db) => listarMissoesDoTurno(db, {
-      ids: foco ? [foco.missionId] : [],
-      sessionId: propria?.id ?? null,
-      projectId: escopo.projetoAtual,
-      projetos: [...solicitados]
+    const citadas = new Set(missoesCitadas)
+    const idsEmFoco = foco ? [foco.missionId] : []
+    const { linhas, terminais } = comBancoDaCasa(home, 'omni', (db) => ({
+      linhas: listarMissoesDoTurno(db, {
+        ids: [...idsEmFoco, ...citadas],
+        sessionId: propria?.id ?? null,
+        projectId: escopo.projetoAtual,
+        projetos: [...solicitados]
+      }),
+      terminais: idsTerminais(db, idsEmFoco)
     }))
     const { missoes } = escoparContinuidadeDoTurno({ sessoes, missoes: linhas }, escopo)
     const porId = foco !== null && missoes.some((missao) => missao.id === foco.missionId)
@@ -135,8 +148,14 @@ async function carregarCicloDoTurno(home, { sessionId = null, projectId = null }
     const elegiveis = missoes
       .map((missao) => ({ missao, focused: emFoco(missao) && !perdeuOLease(missao, propria, foco) }))
       .filter(({ missao, focused }) => (focused && !dormenteNoTurno(missao)) || solicitados.has(projetoDeclarado(missao.payload?.projectId)))
-    const sessions = elegiveis.map(({ missao, focused }) => ({ id: missao.id, state: missao.state, updatedAt: missao.updatedAt, objective: missao.objective, currentStep: typeof missao.payload.currentStep === 'string' ? missao.payload.currentStep : null, focused }))
-    return { ...local, sessions: [...sessions, ...locaisSemLinha(linhas)] }
+    const consultadas = escopo.projetoAtual === null ? [] : missoes.filter((missao) => citadas.has(missao.id) && projetoDeclarado(missao.payload?.projectId) === escopo.projetoAtual)
+    const comConsulta = consultadas.length > 0
+    const paraOTurno = (missao, focused) => ({ id: missao.id, state: missao.state, updatedAt: missao.updatedAt, objective: missao.objective, currentStep: typeof missao.payload.currentStep === 'string' ? missao.payload.currentStep : null, focused })
+    const proprias = [
+      ...elegiveis.filter(({ missao }) => !consultadas.includes(missao)).map(({ missao, focused }) => paraOTurno(missao, focused && !comConsulta)),
+      ...locaisSemLinha(linhas, terminais).map((sessao) => (comConsulta ? { ...sessao, focused: false } : sessao))
+    ]
+    return { ...local, sessions: [...consultadas.map((missao) => paraOTurno(missao, true)), ...proprias] }
   } catch (erro) {
     // Banco fora do ar não derruba o contexto: cai para o ciclo local e anota.
     registrarDegradacao(home, 'missoes.listar', erro)
@@ -203,10 +222,12 @@ export async function montarContexto(casa, options = {}) {
   // EN5.5 (K1): o relógio da dormência. options.agora (ms, Date ou ISO) só existe para quem monta o turno
   // com relógio próprio; o hook não passa e vale a hora da montagem.
   const agora = options.agora ?? Date.now()
+  // EN5.5 (rodada 3, c): IDs de missão citados pelo dono neste pedido (canal explícito; o hook preenche).
+  const missoesCitadas = citacoesDeMissao(Array.isArray(options.missoesCitadas) ? options.missoesCitadas.filter((id) => typeof id === 'string').join(' ') : '')
   const construirContexto = createBuildTurnContext({
     ...fontesFixas,
     loadStructuredContext: (home, opcoes) => carregarContextoEstruturadoDoTurno(home, opcoes, registroProjetos, projetosSolicitados),
-    loadOperationalCycle: (home, opcoes) => carregarCicloDoTurno(home, opcoes, registroProjetos, projetosSolicitados, agora),
+    loadOperationalCycle: (home, opcoes) => carregarCicloDoTurno(home, opcoes, registroProjetos, projetosSolicitados, agora, missoesCitadas),
     rankMemories: (confirmed, query) => ranquearMemorias(confirmed, { ...query, registroProjetos })
   })
   return construirContexto(casa, options)

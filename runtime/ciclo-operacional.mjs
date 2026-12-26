@@ -11,9 +11,9 @@ import {
   resolverVerificacaoTrabalhoDelegadoAuditoria
 } from './auditoria-autocorrecao.mjs'
 import { decisaoDoDonoDaCandidata } from './registro-entidades.mjs'
-import { adotarMissaoCitada, citacoesDeMissao, trocarProjetoDaSessao } from './missao-projeto.mjs'
+import { adotarMissaoPedida, comandoDeRetomada, recuperarPendente, trocarProjetoDaSessao } from './missao-projeto.mjs'
 import { comBancoDaCasa, registrarDegradacao } from './casa/banco.mjs'
-import { gravarMissoes, lerMissaoAtiva } from './casa/loja-operacao.mjs'
+import { adquirirLeaseDaMissao, gravarMissoes, lerMissao } from './casa/loja-operacao.mjs'
 
 export const OPERATIONAL_CYCLE_SCHEMA_VERSION = 1
 const CONTRACT_PATH = new URL('../contratos/operacao/ciclo.json', import.meta.url)
@@ -1013,18 +1013,28 @@ function percepcaoCompacta(envelope) {
 
 // EN5.5 (B, C): o banco das missões, para a regra pura de missao-projeto.mjs. Só é aberto quando a sessão
 // volta a um projeto que não está inteiro no estacionamento, quando um estacionado passa do limite ou
-// quando o dono cita uma missão pelo ID: nunca em todo evento. Lido dentro da trava do ciclo, para a
+// quando o dono pede para retomar uma missão pelo ID (e, com a recuperação pendente, a cada evento da
+// sessão até o banco responder): nunca em todo evento. Lido dentro da trava do ciclo, para a
 // decisão e a gravação do ciclo verem o mesmo estado; ninguém segura o banco esperando a trava do ciclo
 // (a sincronização lê o ciclo e solta a trava antes de abrir o banco), então a ordem é sempre ciclo →
-// banco. Banco fora do ar: anota e segue como antes (sem retomada do banco; estacionado fica inteiro).
+// banco. Banco fora do ar: anota e responde { ok: false } (rodada 3, b: a regra conserva o que tem).
 function missoesDoBanco(casa) {
   return {
     recuperar: (pedido) => {
       try {
-        return comBancoDaCasa(casa, 'omni', (db) => lerMissaoAtiva(db, pedido))
+        return { ok: true, linha: comBancoDaCasa(casa, 'omni', (db) => lerMissao(db, pedido)) }
       } catch (erro) {
         registrarDegradacao(casa, 'missoes.recuperar', erro)
-        return null
+        return { ok: false }
+      }
+    },
+    // EN5.5 (rodada 3, a): o lease da adoção é adquirido no omni.db (transação com compare-and-set).
+    adquirir: (pedido) => {
+      try {
+        return comBancoDaCasa(casa, 'omni', (db) => adquirirLeaseDaMissao(db, pedido))
+      } catch (erro) {
+        registrarDegradacao(casa, 'missoes.adquirir-lease', erro)
+        return { ok: false, motivo: 'banco-fora' }
       }
     },
     guardar: (missao) => {
@@ -1100,11 +1110,15 @@ export async function observarEvento(casa, input, { at } = {}) {
     if (!existing) trocarProjetoDaSessao(session, projectId, recordedAt, banco)
     session.updatedAt = recordedAt
     session.lastMovementAt = recordedAt
-    // EN5.5 (C): o dono citou o ID exato de uma missão ativa do projeto do turno; a sessão sem missão
-    // própria a adota (mesmo ID, geração + 1, lease desta sessão). Antes do objetivo do pedido, que manda.
+    // EN5.5 (rodada 3, b): volta a projeto leve com o banco fora deixou a recuperação pendente; cada evento
+    // da sessão tenta de novo, antes do objetivo do pedido.
+    if (existing && session.recoveryPending) recuperarPendente(session, recordedAt, banco)
+    // EN5.5 (C): o dono pediu, pelo comando de retomada, uma missão ativa do projeto do turno; a sessão sem
+    // missão própria a adota se o banco lhe der o lease. Antes do objetivo do pedido, que manda.
     if (eventType === 'user-prompt') {
-      const citacoes = citacoesDeMissao(Array.isArray(input?.missionRefs) ? input.missionRefs.filter((ref) => typeof ref === 'string').join(' ') : '')
-      if (citacoes.length > 0) adotarMissaoCitada(session, citacoes, projectId, recordedAt, banco)
+      // EN5.5 (rodada 3, c): só o comando estruturado transfere; o ID é conferido de novo aqui.
+      const pedida = typeof input?.missionResumeRequest === 'string' ? comandoDeRetomada(`retomar ${input.missionResumeRequest}`) : null
+      if (pedida) adotarMissaoPedida(session, pedida, projectId, recordedAt, banco)
     }
     if (eventType === 'user-prompt' && summary) {
       session.currentStep = summary
@@ -1113,7 +1127,9 @@ export async function observarEvento(casa, input, { at } = {}) {
       // pelos pedidos seguintes; assim toda sessao com trabalho ganha alvo.
       const objective = textoSeguro(input?.objective, 240)
       if (objective) session.objective = objective
-      else if (!session.objective) {
+      // EN5.5 (rodada 3, b): com a recuperação pendente, o primeiro pedido não vira objetivo: o objetivo é o
+      // da missão que vai voltar do banco.
+      else if (!session.objective && !session.recoveryPending) {
         const fallback = textoSeguro(input?.objectiveFallback, 240)
         if (fallback) session.objective = fallback
       }

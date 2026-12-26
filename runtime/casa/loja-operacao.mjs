@@ -76,27 +76,33 @@ function preparadasDeMissao(db) {
 // de terminal por uma gravação mais nova; conta como duplicada e não deixa evento.
 // EN5.5 (C): a geração não regride. A sessão que perdeu o lease (outra sessão adotou a missão pelo ID,
 // com geração + 1) segue com a geração antiga no ciclo local; a gravação dela é recusada como duplicada,
-// sem evento, mesmo mais nova. Corpo sem geração (legado, importação) não entra na regra.
-function geracaoDoCorpo(corpo) {
-  try {
-    const geracao = JSON.parse(corpo)?.generation
-    return Number.isSafeInteger(geracao) && geracao >= 1 ? geracao : null
-  } catch {
-    return null
-  }
-}
+// sem evento, mesmo mais nova.
+// EN5.5 (rodada 3, a): mais duas recusas, para o empate não virar posse dupla.
+// - Geração igual e escritor diferente do dono: o dono é o lease gravado ou, sem lease (estacionada,
+//   sessão fechada), a sessão que gravou por último (payload.sessionId). Assim duas sessões com a mesma
+//   geração não se sobrescrevem; a própria sessão continua estacionando, fechando e voltando.
+// - Corpo sem geração sobre linha que já tem geração (escritor legado ou importação não apaga a geração).
+// Linha gravada sem geração nem dono (legado, importação) segue sem estas regras.
+const geracaoDe = (corpo) => (Number.isSafeInteger(corpo?.generation) && corpo.generation >= 1 ? corpo.generation : null)
+const textoOuNull = (valor) => (typeof valor === 'string' && valor ? valor : null)
+const donoDe = (corpo) => textoOuNull(corpo?.lease?.sessionId) ?? textoOuNull(corpo?.sessionId)
 
-function regrideGeracao(atual, n) {
-  const gravada = geracaoDoCorpo(atual.corpo)
-  const nova = geracaoDoCorpo(n.corpo)
-  return gravada !== null && nova !== null && nova < gravada
+function recusaPorGeracao(atual, n) {
+  const gravado = corpoDe(atual.corpo)
+  const novo = corpoDe(n.corpo)
+  const gravada = geracaoDe(gravado)
+  const nova = geracaoDe(novo)
+  if (gravada === null) return false
+  if (nova === null || nova < gravada) return true
+  const dono = donoDe(gravado)
+  return nova === gravada && dono !== null && textoOuNull(novo.sessionId) !== dono
 }
 
 function gravarUmaMissao(p, n, maquina, { versaoInicial = 1, comEvento = true } = {}) {
   const atual = p.atual.get(n.id)
   if (atual && atual.atualizado_em >= n.atualizadoEm) return 'duplicada'
   if (atual && regrideTerminal(atual.estado, n.estado)) return 'duplicada'
-  if (atual && regrideGeracao(atual, n)) return 'duplicada'
+  if (atual && recusaPorGeracao(atual, n)) return 'duplicada'
   if (atual) p.atualizar.run(n.objetivo, n.estado, n.prioridade, n.corpo, n.fechadaEm, n.atualizadoEm, n.id)
   else p.inserir.run(n.id, n.objetivo, n.estado, n.prioridade, n.corpo, n.fechadaEm, maquina, n.criadoEm, n.atualizadoEm, versaoInicial)
   if (comEvento) p.evento.run(`mission-event-${md5(n.id + n.atualizadoEm)}`, n.id, tipoDoEvento(n.estado), n.corpo, n.atualizadoEm, maquina)
@@ -161,19 +167,71 @@ export function listarMissoesDoTurno(db, { ids = [], sessionId = null, projectId
 }
 
 /**
- * EN5.5 (B, C): a missão ativa pelo ID ou, sem ID, a mais recente da sessão no projeto. Lida pelo ciclo
- * só quando a sessão volta a um projeto que não está inteiro no estacionamento ou cita uma missão.
+ * EN5.5 (B, C; rodada 3, b): a missão pelo ID, em QUALQUER estado (o chamador precisa saber se ela é
+ * terminal para não retomá-la nem reabri-la), ou, sem ID, a ativa mais recente da sessão no projeto. Vem
+ * com `version` (a versão da linha), que a adoção usa no compare-and-set. Lida pelo ciclo só quando a
+ * sessão volta a um projeto do estacionamento ou pede para retomar uma missão.
  */
-export function lerMissaoAtiva(db, { missionId = null, sessionId = null, projectId = null } = {}) {
+export function lerMissao(db, { missionId = null, sessionId = null, projectId = null } = {}) {
+  const colunas = 'id, objetivo, estado, prioridade, corpo, criado_em, atualizado_em, versao'
+  const comVersao = (linha) => (linha ? { ...daLinhaDeMissao(linha), version: linha.versao } : null)
   if (typeof missionId === 'string' && missionId) {
-    const linha = db.prepare(`SELECT id, objetivo, estado, prioridade, corpo, criado_em, atualizado_em FROM missoes WHERE id = ? AND ${SQL_ATIVAS}`).get(missionId)
-    return linha ? daLinhaDeMissao(linha) : null
+    return comVersao(db.prepare(`SELECT ${colunas} FROM missoes WHERE id = ? AND apagado_em IS NULL`).get(missionId))
   }
   if (typeof sessionId !== 'string' || !sessionId || typeof projectId !== 'string' || !projectId) return null
-  const linha = db.prepare(`SELECT id, objetivo, estado, prioridade, corpo, criado_em, atualizado_em FROM missoes
+  return comVersao(db.prepare(`SELECT ${colunas} FROM missoes
     WHERE ${SQL_ATIVAS} AND ${campoDoCorpo('sessionId')} = ? AND ${campoDoCorpo('projectId')} = ?
-    ORDER BY atualizado_em DESC LIMIT 1`).get(sessionId, projectId)
-  return linha ? daLinhaDeMissao(linha) : null
+    ORDER BY atualizado_em DESC LIMIT 1`).get(sessionId, projectId))
+}
+
+// EN5.5 (rodada 3, b): dos IDs pedidos, os que o banco guarda como terminais. O turno não injeta pela cópia
+// local uma missão que o banco já concluiu ou cancelou (listarMissoesDoTurno só devolve ativas).
+export function idsTerminais(db, ids) {
+  const pedidos = textos(ids)
+  if (pedidos.length === 0) return []
+  return db.prepare(`SELECT id FROM missoes WHERE apagado_em IS NULL AND estado IN ('completed', 'cancelled')
+    AND id IN (SELECT value FROM json_each(?)) ORDER BY id`).all(JSON.stringify(pedidos)).map((linha) => linha.id)
+}
+
+/**
+ * EN5.5 (rodada 3, a): lease livre = lease null (estacionada, ou sessão fechada pelo K5) ou missão dormente
+ * pelo K1 (a expiração da sessão que morreu sem SessionEnd). Lease da própria sessão também serve. Corpo
+ * sem a chave lease (legado de antes da EN5.5) não prova que o dono soltou: só a dormência o libera.
+ */
+export function leaseLivre(missao, sessionId, agora) {
+  const corpo = objeto(missao?.payload) ? missao.payload : {}
+  if (Object.hasOwn(corpo, 'lease') && corpo.lease === null) return true
+  if (textoOuNull(corpo.lease?.sessionId) !== null && corpo.lease.sessionId === sessionId) return true
+  return dormente(missao, agora)
+}
+
+/**
+ * EN5.5 (rodada 3, a): adquire o lease da missão na fonte canônica, numa transação (BEGIN IMMEDIATE), com
+ * compare-and-set na versão, na geração e no dono do lease LIDOS antes (`lido`, da lerMissao). Só depois
+ * de gravar aqui a sessão local muda. Recusa (sem escrever nada) quando a linha não existe ou é terminal,
+ * é de outro projeto, mudou desde a leitura ou tem lease vivo. Grava: geração + 1, lease e escritor da
+ * sessão, último movimento, versão + 1 e o evento 'resumed'. Devolve { ok, missao } ou { ok: false, motivo }.
+ */
+export function adquirirLeaseDaMissao(db, { missionId, projectId, sessionId, lido, at = agoraIso(), maquina = maquinaAtual() }) {
+  return transacao(db, () => {
+    const linha = db.prepare('SELECT id, objetivo, estado, prioridade, corpo, criado_em, atualizado_em, versao FROM missoes WHERE id = ? AND apagado_em IS NULL').get(missionId)
+    if (!linha || !ESTADOS_ATIVOS.includes(linha.estado)) return { ok: false, motivo: 'inexistente-ou-terminal' }
+    const missao = daLinhaDeMissao(linha)
+    const corpo = missao.payload
+    if (corpo.projectId !== projectId) return { ok: false, motivo: 'outro-projeto' }
+    const geracao = geracaoDe(corpo)
+    if (linha.versao !== lido?.version || geracao !== geracaoDe(lido?.payload) || textoOuNull(corpo.lease?.sessionId) !== textoOuNull(lido?.payload?.lease?.sessionId)) {
+      return { ok: false, motivo: 'mudou-desde-a-leitura' }
+    }
+    if (!leaseLivre(missao, sessionId, at)) return { ok: false, motivo: 'lease-vivo' }
+    const quando = iso(at) > linha.atualizado_em ? iso(at) : new Date(Date.parse(linha.atualizado_em) + 1).toISOString()
+    const novoCorpo = JSON.stringify({ ...corpo, sessionId, generation: (geracao ?? 1) + 1, lease: { sessionId, acquiredAt: quando }, lastMovementAt: quando })
+    const troca = db.prepare('UPDATE missoes SET corpo = ?, atualizado_em = ?, versao = versao + 1 WHERE id = ? AND versao = ?').run(novoCorpo, quando, missionId, linha.versao)
+    if (Number(troca.changes) !== 1) return { ok: false, motivo: 'mudou-desde-a-leitura' }
+    db.prepare('INSERT OR IGNORE INTO missao_eventos (id, missao_id, tipo, corpo, em, origem_maquina) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(`mission-event-${md5(missionId + quando)}`, missionId, 'resumed', novoCorpo, quando, maquina)
+    return { ok: true, missao: { ...missao, payload: JSON.parse(novoCorpo), updatedAt: quando, version: linha.versao + 1 } }
+  })
 }
 
 // EN5.5 (K9): motivos estáveis da lista de candidatas a encerramento.

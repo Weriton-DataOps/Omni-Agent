@@ -79,7 +79,9 @@ async function gravarCandidatas(casa, candidatas, agora) {
 export async function sincronizarMissoesDuraveis(casa, { agora = new Date().toISOString() } = {}) {
   const cycle = await lerCicloOperacional(casa)
   const sessions = cycle.sessions ?? []
-  const missoes = umaPorId(sessions.flatMap((session) => [...(session.objective ? [missaoDaSessao(session)] : []), ...missoesEstacionadas(session)]))
+  // EN5.5 (rodada 3, b): sessão com a recuperação pendente não grava a missão viva: os campos dela ainda não
+  // voltaram do banco e a gravação apagaria a linha durável.
+  const missoes = umaPorId(sessions.flatMap((session) => [...(session.objective && !session.recoveryPending ? [missaoDaSessao(session)] : []), ...missoesEstacionadas(session)]))
   const inicios = sessions.map((session) => session.startedAt).filter((valor) => typeof valor === 'string').sort()
   const idsVivos = sessions.flatMap((session) => [idDaMissao(session), ...idsEstacionados(session)])
   const { gravadas, candidatas } = comBancoDaCasa(casa, 'omni', (db) => ({

@@ -51,7 +51,8 @@ test('missões do ciclo local vão para o omni.db e o contexto lê de volta as a
     // MESMA missão (mesmo ID) numa versão mais nova que só o banco tem (como se outra máquina a atualizasse).
     comBancoDaCasa(casa, 'omni', (db) => gravarMissoes(db, [{
       id, objective: 'objetivo que só o banco conhece', state: 'in-progress', priority: 70,
-      payload: { sessionId: ciclo.sessions[0].id },
+      // EN5.5 (rodada 3, a): mesma geração e mesmo escritor; corpo sem geração sobre linha com geração é recusado.
+      payload: { sessionId: ciclo.sessions[0].id, generation: 1 },
       createdAt: '2026-11-09T12:30:00.000Z', updatedAt: '2026-11-09T13:00:00.000Z', closedAt: null
     }]), {})
     // EN5.5 (K1): o turno usa o relógio do cenário (11/2026); com o relógio de hoje a missão estaria dormente.
