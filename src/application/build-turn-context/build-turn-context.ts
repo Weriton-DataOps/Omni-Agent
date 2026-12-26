@@ -54,6 +54,8 @@ interface Capability {
 interface StructuredCheckpoint {
   readonly id: string
   readonly createdAt: string
+  // EN5.5 (foco): checkpoint da própria sessão no projeto do turno, marcado por loadStructuredContext.
+  readonly focused: boolean
   readonly task: { readonly objective: string; readonly scope: readonly string[] }
   readonly state: {
     readonly summary: string
@@ -81,6 +83,8 @@ interface LiveSession {
   readonly updatedAt: string
   readonly objective: string | null
   readonly currentStep: string | null
+  // EN5.5 (foco): missão viva da própria sessão no projeto do turno, marcada por loadOperationalCycle.
+  readonly focused: boolean
 }
 
 interface Shortcut {
@@ -215,6 +219,7 @@ function parseStructuredContext(value: unknown): StructuredContext {
     return {
       id: nonEmptyText(item.id, `checkpoints[${index}].id`),
       createdAt: nonEmptyText(item.createdAt, `checkpoints[${index}].createdAt`),
+      focused: item.focused === true,
       task: {
         objective: text(task.objective, `checkpoints[${index}].task.objective`),
         scope: stringArray(task.scope, `checkpoints[${index}].task.scope`)
@@ -248,9 +253,15 @@ function parseLiveSessions(value: unknown): readonly LiveSession[] {
       state: nonEmptyText(item.state, `sessions[${index}].state`),
       updatedAt: nonEmptyText(item.updatedAt, `sessions[${index}].updatedAt`),
       objective: typeof item.objective === 'string' ? item.objective : null,
-      currentStep: typeof item.currentStep === 'string' ? item.currentStep : null
+      currentStep: typeof item.currentStep === 'string' ? item.currentStep : null,
+      focused: item.focused === true
     }
   })
+}
+
+// EN5.5 (foco): o item em foco vem antes; o resto segue a ordem de hoje.
+function focusFirst(left: { readonly focused: boolean }, right: { readonly focused: boolean }): number {
+  return Number(right.focused) - Number(left.focused)
 }
 
 function parseMemoryStore(value: unknown): readonly unknown[] {
@@ -360,7 +371,9 @@ function selectContinuity(store: StructuredContext, intent: string): {
       ].join(' '))
     }))
     .filter((entry) => wantsContinuity || entry.overlap >= 2)
+    // EN5.5 (foco): o checkpoint em foco ordena primeiro, mas não fura o filtro acima.
     .sort((left, right) =>
+      focusFirst(left.checkpoint, right.checkpoint) ||
       right.overlap - left.overlap || Date.parse(right.checkpoint.createdAt) - Date.parse(left.checkpoint.createdAt)
     )
   const selected = checkpoints[0]?.checkpoint ?? null
@@ -518,9 +531,10 @@ export function createBuildTurnContext(sources: TurnContextSources) {
     // EN5.3 (C4): loadOperationalCycle recebeu a sessão e o projeto do turno e devolveu só as sessões do
     // escopo (a própria e as do projeto resolvido pelo registro). A continuidade viva é a mais recente
     // ENTRE ELAS, nunca a mais recente de qualquer projeto.
+    // EN5.5 (foco): a missão em foco (a viva da própria sessão no projeto do turno) vem antes da recência.
     const scopedLiveSessions = liveSessions.filter((item) => item.state !== 'closed')
     const liveSession = [...scopedLiveSessions]
-      .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))[0]
+      .sort((left, right) => focusFirst(left, right) || Date.parse(right.updatedAt) - Date.parse(left.updatedAt))[0]
     if (liveSession?.objective && (CONTINUITY_PATTERN.test(intent) || textOverlap(intent, liveSession.objective) > 0)) {
       const liveItems: ProjectedItem[] = [
         { id: `live:${liveSession.id}:objective`, text: `Objetivo vivo: ${JSON.stringify(liveSession.objective)}` },

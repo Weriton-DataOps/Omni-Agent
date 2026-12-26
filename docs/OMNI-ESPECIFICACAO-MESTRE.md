@@ -156,8 +156,24 @@ A missão é um registro com ID estável, projeto, geração e lease. A retomada
 projeto e da sessão em curso, nunca as primeiras globais; missão parada há muito vira candidata a
 encerramento com motivo (proposta, não encerramento); estado terminal não regride. A identidade com
 geração está no envelope (`contratos/fundacao/envelope.schema.json`, tipo `missao`) e o terminal
-invariante em `contratos/fundacao/estados.json`. **[aplica: EN5.5]** projeto, lease e retomada por
-projeto e sessão.
+invariante em `contratos/fundacao/estados.json`. Projeto, lease e retomada por projeto e sessão
+(EN5.5, `runtime/missao-projeto.mjs`): a sessão que troca de projeto estaciona a missão do anterior
+(mesmo ID, sem lease, estado ativo preservado) e o projeto novo ganha missão própria; voltar a um
+projeto estacionado retoma o mesmo ID com a geração seguinte e lease da sessão. Trocar de cwd nunca
+conclui nem cancela missão, e missão concluída ou cancelada no banco não volta a ativa por gravação
+mais nova. Com duas missões ou checkpoints do mesmo projeto, a retomada põe à frente os da própria
+sessão (foco), sem tornar elegível o que o escopo do turno deixa de fora.
+No ciclo vivo, só a missão em foco e com movimento nos últimos 30 dias entra sozinha no turno (K1;
+a de outra sessão ou dormente só pelo canal explícito), escolhida no banco por ID e projeto antes do
+teto. Fechar a sessão mantém a missão no estado de antes, sem lease e sem fechamento (K5). A
+sincronização não encerra nada: a missão fora do ciclo local ou parada há mais de 30 dias vai para a
+lista de candidatas com motivo em `runs/mission-closure-candidates.json` (K9). O estacionamento guarda a
+identidade de todo projeto visitado e recupera os campos do banco na volta; a sessão nova adota a missão
+que o dono pede pelo ID exato, e a anterior perde o lease (geração não regride na loja). Citar o ID é
+consulta; transferir é só o comando que abre o pedido (`retome mission-...`), com o lease adquirido
+no omni.db por compare-and-set e só se estiver livre (null ou missão dormente). Missão terminal no
+banco não volta pela cópia local, e banco fora na volta deixa a recuperação pendente, sem gravar por
+cima. O resto da EN5.5 (K2 a K4, K6 a K8, K10 a K25) segue aberto.
 
 ## 6. Personalidade
 

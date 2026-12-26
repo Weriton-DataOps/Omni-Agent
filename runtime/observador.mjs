@@ -18,6 +18,7 @@ import { enfileirarItemDaFila, sanitizarTextoLivre } from './registro-entidades.
 import { pareceConterSegredo } from './memoria.mjs'
 import { materializarMelhoriaComBaselineConfigurada } from './automacao-melhorias.mjs'
 import { extrairPrazo, extrairProximaAcao } from './tempo-linguagem.mjs'
+import { comandoDeRetomada } from './missao-projeto.mjs'
 import {
   observarVotoPersonalidade,
   registrarUltimaRespostaPersonalidade
@@ -410,7 +411,10 @@ export async function observarPrompt(casa, input) {
       objective: ownerOrigin ? objetivoDeclarado(fala) : null,
       objectiveFallback: ownerOrigin ? resumoDoPedido(fala) : null,
       dueAt: ownerOrigin ? extrairPrazo(fala) : null,
-      nextAction: ownerOrigin ? extrairProximaAcao(fala) : null
+      nextAction: ownerOrigin ? extrairProximaAcao(fala) : null,
+      // EN5.5 (C; rodada 3, c): só o comando de retomada no início da fala do dono transfere a missão;
+      // citação simples é consulta (contexto.mjs) e texto de não dono nunca adota.
+      missionResumeRequest: ownerOrigin ? comandoDeRetomada(fala) : null
     })
     for (const signal of personalityFeedback?.candidateSignals ?? []) {
       const route = PERSONALITY_SIGNAL_ROUTES[signal.reasonCode]

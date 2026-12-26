@@ -11,6 +11,9 @@ import {
   resolverVerificacaoTrabalhoDelegadoAuditoria
 } from './auditoria-autocorrecao.mjs'
 import { decisaoDoDonoDaCandidata } from './registro-entidades.mjs'
+import { adotarMissaoPedida, comandoDeRetomada, recuperarPendente, trocarProjetoDaSessao } from './missao-projeto.mjs'
+import { comBancoDaCasa, registrarDegradacao } from './casa/banco.mjs'
+import { adquirirLeaseDaMissao, gravarMissoes, lerMissao } from './casa/loja-operacao.mjs'
 
 export const OPERATIONAL_CYCLE_SCHEMA_VERSION = 1
 const CONTRACT_PATH = new URL('../contratos/operacao/ciclo.json', import.meta.url)
@@ -1008,6 +1011,44 @@ function percepcaoCompacta(envelope) {
   }
 }
 
+// EN5.5 (B, C): o banco das missões, para a regra pura de missao-projeto.mjs. Só é aberto quando a sessão
+// volta a um projeto que não está inteiro no estacionamento, quando um estacionado passa do limite ou
+// quando o dono pede para retomar uma missão pelo ID (e, com a recuperação pendente, a cada evento da
+// sessão até o banco responder): nunca em todo evento. Lido dentro da trava do ciclo, para a
+// decisão e a gravação do ciclo verem o mesmo estado; ninguém segura o banco esperando a trava do ciclo
+// (a sincronização lê o ciclo e solta a trava antes de abrir o banco), então a ordem é sempre ciclo →
+// banco. Banco fora do ar: anota e responde { ok: false } (rodada 3, b: a regra conserva o que tem).
+function missoesDoBanco(casa) {
+  return {
+    recuperar: (pedido) => {
+      try {
+        return { ok: true, linha: comBancoDaCasa(casa, 'omni', (db) => lerMissao(db, pedido)) }
+      } catch (erro) {
+        registrarDegradacao(casa, 'missoes.recuperar', erro)
+        return { ok: false }
+      }
+    },
+    // EN5.5 (rodada 3, a): o lease da adoção é adquirido no omni.db (transação com compare-and-set).
+    adquirir: (pedido) => {
+      try {
+        return comBancoDaCasa(casa, 'omni', (db) => adquirirLeaseDaMissao(db, pedido))
+      } catch (erro) {
+        registrarDegradacao(casa, 'missoes.adquirir-lease', erro)
+        return { ok: false, motivo: 'banco-fora' }
+      }
+    },
+    guardar: (missao) => {
+      try {
+        const gravacao = comBancoDaCasa(casa, 'omni', (db) => gravarMissoes(db, [missao]))
+        return gravacao.aplicadas + gravacao.duplicadas === 1
+      } catch (erro) {
+        registrarDegradacao(casa, 'missoes.guardar-estacionada', erro)
+        return false
+      }
+    }
+  }
+}
+
 export async function observarEvento(casa, input, { at } = {}) {
   const eventType = textoSeguro(input?.eventType, 60)
   if (!eventType) return { result: 'ignored', reason: 'event-type' }
@@ -1040,9 +1081,16 @@ export async function observarEvento(casa, input, { at } = {}) {
     }
     store.events = [...store.events, event].slice(-policy.eventRetention)
     const existing = store.sessions.find((item) => item.sessionFingerprint === sessionFingerprint)
-    // EN5.3 (C4): a sessão guarda o projeto resolvido pelo registro (nunca o caminho como identidade);
-    // a sessão antiga sem projeto ganha o primeiro que for resolvido.
-    if (existing && !existing.projectId && projectId) existing.projectId = projectId
+    // EN5.3 (C4): a sessão guarda o projeto resolvido pelo registro (nunca o caminho como identidade) e
+    // segue o ÚLTIMO resolvido. Sem projeto, ganha o resolvido. Ao trocar de projeto (cwd de Alfa para
+    // Beta), o estado vivo do anterior sai do registro vivo para Alfa não vazar em Beta. Envelope ambíguo
+    // ou desconhecido não traz projectId, então não mexe em nada.
+    // EN5.5 (NM06): sair do registro vivo é ESTACIONAR, não apagar. O estado de Alfa vai para
+    // parkedProjects com a missão (ID e geração) e sem lease; voltar a Alfa retoma o mesmo ID com a geração
+    // seguinte; projeto novo ganha missão própria (runtime/missao-projeto.mjs).
+    // EN5.5 (B): projeto que saiu do estacionamento inteiro volta pelo banco (missoesDoBanco).
+    const banco = missoesDoBanco(casa)
+    if (existing) trocarProjetoDaSessao(existing, projectId, recordedAt, banco)
     const session = existing ?? {
       id: `session-${randomUUID()}`,
       sessionFingerprint,
@@ -1058,8 +1106,20 @@ export async function observarEvento(casa, input, { at } = {}) {
       startedAt: recordedAt,
       updatedAt: recordedAt
     }
+    // EN5.5: sessão nova nasce com a missão viva (id de hoje, geração 1, lease desde o início).
+    if (!existing) trocarProjetoDaSessao(session, projectId, recordedAt, banco)
     session.updatedAt = recordedAt
     session.lastMovementAt = recordedAt
+    // EN5.5 (rodada 3, b): volta a projeto leve com o banco fora deixou a recuperação pendente; cada evento
+    // da sessão tenta de novo, antes do objetivo do pedido.
+    if (existing && session.recoveryPending) recuperarPendente(session, recordedAt, banco)
+    // EN5.5 (C): o dono pediu, pelo comando de retomada, uma missão ativa do projeto do turno; a sessão sem
+    // missão própria a adota se o banco lhe der o lease. Antes do objetivo do pedido, que manda.
+    if (eventType === 'user-prompt') {
+      // EN5.5 (rodada 3, c): só o comando estruturado transfere; o ID é conferido de novo aqui.
+      const pedida = typeof input?.missionResumeRequest === 'string' ? comandoDeRetomada(`retomar ${input.missionResumeRequest}`) : null
+      if (pedida) adotarMissaoPedida(session, pedida, projectId, recordedAt, banco)
+    }
     if (eventType === 'user-prompt' && summary) {
       session.currentStep = summary
       // Objetivo explicito ("meu objetivo e...") sempre manda. Sem ele, o
@@ -1067,7 +1127,9 @@ export async function observarEvento(casa, input, { at } = {}) {
       // pelos pedidos seguintes; assim toda sessao com trabalho ganha alvo.
       const objective = textoSeguro(input?.objective, 240)
       if (objective) session.objective = objective
-      else if (!session.objective) {
+      // EN5.5 (rodada 3, b): com a recuperação pendente, o primeiro pedido não vira objetivo: o objetivo é o
+      // da missão que vai voltar do banco.
+      else if (!session.objective && !session.recoveryPending) {
         const fallback = textoSeguro(input?.objectiveFallback, 240)
         if (fallback) session.objective = fallback
       }
@@ -1080,7 +1142,13 @@ export async function observarEvento(casa, input, { at } = {}) {
       if (nextAction) session.nextAction = nextAction
     }
     if (eventType === 'stop') session.state = 'waiting-user'
-    if (eventType === 'session-end') session.state = 'closed'
+    // EN5.5 (K5): fechar a sessão não conclui a missão. O estado de antes do fechamento fica na sessão
+    // (só na transição para fechada; um segundo session-end não o apaga) e a sincronização grava a missão
+    // nesse estado, sem lease e sem closedAt (sincronizacao-missoes-duraveis.mjs).
+    if (eventType === 'session-end') {
+      if (session.state !== 'closed') session.stateBeforeClose = session.state
+      session.state = 'closed'
+    }
     if (!existing) store.sessions = [...store.sessions, session].slice(-policy.sessionRetention)
     return { result: 'recorded', event, session, envelope: envelope.envelope }
   })
