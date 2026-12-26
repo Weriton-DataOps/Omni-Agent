@@ -574,6 +574,8 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
   // EN5.5b (comparação explícita entre projetos): só a fala do dono cita, e só pelo ID exato do registro; o
   // montador valida contra o registro carregado (projetosSolicitadosValidos). É consulta: o projeto pedido
   // entra no contexto do turno, sem mudar o projeto da sessão nem transferir lease de nada.
+  // EN5.5c (revisão da Trama, b): o ID só vale com intenção explícita de consulta ou comparação na oração;
+  // mera citação e negação ("não consulte projeto-beta") não trazem o projeto (citacoesDeProjeto).
   const falaDoDonoNoTurno = textoEhNaoDono(intencao, { fronteiraWhatsapp: fronteiraWhatsappDoProcesso() }) ? null : falaDoDono(intencao)
   const [contexto, persona, automacao, auditoriaSistema, tarefasExternas] = await Promise.all([
     tentarComponente(

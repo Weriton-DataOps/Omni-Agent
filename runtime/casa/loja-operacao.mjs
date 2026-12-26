@@ -121,12 +121,24 @@ function vincular(lista, sessionId, em) {
   return ultimos([...vinculadas, { sessionId, linkedAt: em }])
 }
 
+// EN5.5c (K7, K15, K24): chaves que só a loja grava (transições do dono e do ciclo de vida): pausa, espera,
+// esperas resolvidas, progresso da pulsação, histórico de transições, conflitos resolvidos e a decisão de
+// manter. A gravação inteira do ciclo não as conhece: não as apaga nem as declara (uma sessão não se dá pausa
+// nem resolve espera por gravação).
+const CAMPOS_DA_LOJA = ['pause', 'waiting', 'resolvedWaits', 'progress', 'transitions', 'resolvedConflicts', 'keptBy']
+const pausada = (corpo) => objeto(corpo?.pause)
+const emEspera = (corpo) => objeto(corpo?.waiting)
+
 // EN5.5b (K22): o objetivo trocado numa gravação aceita vira versão nova; o anterior fica no histórico com o
 // motivo que o escritor declarou (objectiveReason) e quem trocou. Nada é sobrescrito calado.
 function corpoMesclado(atual, n) {
   const gravado = corpoDe(atual.corpo)
   const novo = corpoDe(n.corpo)
   const corpo = { ...novo }
+  for (const campo of CAMPOS_DA_LOJA) {
+    if (gravado[campo] !== undefined) corpo[campo] = gravado[campo]
+    else delete corpo[campo]
+  }
   corpo.linkedSessions = vincular(gravado.linkedSessions, novo.sessionId, n.atualizadoEm)
   for (const item of listaDe(novo.linkedSessions)) corpo.linkedSessions = vincular(corpo.linkedSessions, item.sessionId, item.linkedAt ?? n.atualizadoEm)
   if (listaDe(gravado.conflicts).length > 0) corpo.conflicts = listaDe(gravado.conflicts)
@@ -180,10 +192,15 @@ function registrarConflito(p, atual, n) {
   if (!sessionId) return false
   const base = p.baseDoEscritor.get(n.id, sessionId)?.em ?? null
   if (base !== null && n.atualizadoEm <= base) return false
-  return anexarConflito(p, n.id, atual, { sessionId, generation: geracaoDe(novo), campos: camposDoCorpo(n.objetivo, novo), em: n.atualizadoEm })
+  return anexarConflito(p, n.id, atual, { sessionId, generation: geracaoDe(novo), campos: camposDoCorpo(n.objetivo, novo), em: n.atualizadoEm, baseDoEscritorEm: base })
 }
 
-function anexarConflito(p, missionId, atual, { sessionId, generation, campos, em }) {
+// EN5.5c (revisão da Trama, d): a versão-base do conflito é real e verificável: `baseVersion` é a versão da
+// linha lida na mesma transação, imediatamente antes da escrita recusada (a gravação do conflito a leva a
+// baseVersion + 1). A versão que o escritor tinha lido não viaja na gravação do ciclo; dela só se sabe o
+// instante da última gravação aceita dele (`writerBaseAt`, pelos eventos) ou nada: aí fica null, desconhecida
+// por declaração (`writerBaseVersion: null`), nunca inventada.
+function anexarConflito(p, missionId, atual, { sessionId, generation, campos, em, baseDoEscritorEm = null }) {
   const gravado = corpoDe(atual.corpo)
   const vigentes = camposDoCorpo(atual.objetivo, gravado)
   const divergentes = Object.fromEntries(CAMPOS_DE_CONFLITO
@@ -194,18 +211,26 @@ function anexarConflito(p, missionId, atual, { sessionId, generation, campos, em
   const id = md5(`${missionId}|${sessionId}|${generation ?? ''}|${JSON.stringify(divergentes)}`).slice(0, 24)
   const conflitos = listaDe(gravado.conflicts)
   if (conflitos.some((item) => item.id === id)) return false
-  const conflito = { id, sessionId, generation: generation ?? null, storedGeneration: geracaoDe(gravado), storedLease: textoOuNull(gravado.lease?.sessionId), at: em, fields: divergentes }
+  const conflito = {
+    id, sessionId, generation: generation ?? null, storedGeneration: geracaoDe(gravado), storedLease: textoOuNull(gravado.lease?.sessionId), at: em, fields: divergentes,
+    baseVersion: atual.versao, writerBaseVersion: null, writerBaseAt: baseDoEscritorEm
+  }
   const corpo = JSON.stringify({ ...gravado, conflicts: ultimos([...conflitos, conflito]) })
   return Number(p.soCorpo.run(corpo, missionId, atual.versao).changes) === 1
 }
 
-function gravarUmaMissao(p, n, maquina, { versaoInicial = 1, comEvento = true } = {}) {
-  const atual = p.atual.get(n.id)
-  if (atual && regrideTerminal(atual.estado, n.estado)) return 'duplicada'
+function gravarUmaMissao(p, n0, maquina, { versaoInicial = 1, comEvento = true } = {}) {
+  const atual = p.atual.get(n0.id)
+  if (atual && regrideTerminal(atual.estado, n0.estado)) return 'duplicada'
+  // EN5.5c (K7): missão pausada não volta a andar por gravação do ciclo nem da sincronização; só a retomada
+  // explícita tira a pausa. O que a sessão mudou depois da pausa vira conflito explícito, nunca perda calada.
+  if (atual && pausada(corpoDe(atual.corpo))) return registrarConflito(p, atual, n0) ? 'conflito' : 'duplicada'
   // EN5.5b (K8): a posse vem antes do relógio. A escrita de quem perdeu a missão, feita antes da adoção e
   // enviada depois, tem instante anterior ao da linha; pela regra do relógio ela sumia calada.
-  if (atual && recusaPorGeracao(atual, n)) return registrarConflito(p, atual, n) ? 'conflito' : 'duplicada'
-  if (atual && atual.atualizado_em >= n.atualizadoEm) return 'duplicada'
+  if (atual && recusaPorGeracao(atual, n0)) return registrarConflito(p, atual, n0) ? 'conflito' : 'duplicada'
+  if (atual && atual.atualizado_em >= n0.atualizadoEm) return 'duplicada'
+  // EN5.5c (K15): com a espera registrada, a gravação do ciclo não tira a missão de bloqueada; só resolverEspera.
+  const n = atual && emEspera(corpoDe(atual.corpo)) && ESTADOS_ATIVOS.includes(n0.estado) ? { ...n0, estado: 'blocked' } : n0
   // A importação do PG (comEvento=false) preserva o corpo do dump como sempre.
   const corpo = comEvento ? corpoMesclado(atual ?? { corpo: '{}', objetivo: null }, n) : n.corpo
   if (atual) p.atualizar.run(n.objetivo, n.estado, n.prioridade, corpo, n.fechadaEm, n.atualizadoEm, n.id)
@@ -256,8 +281,11 @@ export function vincularSessaoAMissao(db, { missionId, projectId, sessionId, at 
     if (!linha || !ESTADOS_ATIVOS.includes(linha.estado)) return { ok: false, motivo: 'inexistente-ou-terminal' }
     const corpo = corpoDe(linha.corpo)
     if (corpo.projectId !== projectId) return { ok: false, motivo: 'outro-projeto' }
+    // EN5.5c (revisão da Trama, c): já vinculada é pela presença do ID, nunca pelo comprimento. Com a lista
+    // cheia (LIMITE_HISTORICO_DA_MISSAO), o vínculo novo expulsa o mais antigo e o comprimento fica igual: a
+    // comparação antiga devolvia ok sem gravar e o 21º vínculo sumia.
+    if (!textoOuNull(sessionId) || listaDe(corpo.linkedSessions).some((item) => item.sessionId === sessionId)) return { ok: true, vinculadas: listaDe(corpo.linkedSessions) }
     const vinculadas = vincular(corpo.linkedSessions, sessionId, iso(at) ?? agoraIso())
-    if (vinculadas.length === listaDe(corpo.linkedSessions).length) return { ok: true, vinculadas }
     const troca = db.prepare('UPDATE missoes SET corpo = ?, versao = versao + 1 WHERE id = ? AND versao = ?').run(JSON.stringify({ ...corpo, linkedSessions: vinculadas }), missionId, linha.versao)
     return Number(troca.changes) === 1 ? { ok: true, vinculadas } : { ok: false, motivo: 'mudou-desde-a-leitura' }
   })
@@ -355,7 +383,11 @@ export function leaseLivre(missao, sessionId, agora) {
  * é de outro projeto, mudou desde a leitura ou tem lease vivo. Grava: geração + 1, lease e escritor da
  * sessão, último movimento, versão + 1 e o evento 'resumed'. Devolve { ok, missao } ou { ok: false, motivo }.
  */
-export function adquirirLeaseDaMissao(db, { missionId, projectId, sessionId, lido, at = agoraIso(), maquina = maquinaAtual() }) {
+// EN5.5c (K7): `explicita` ({ responsavel }) é a retomada pedida pelo dono (o comando `retomar mission-...`):
+// só ela adquire uma missão pausada, tira a pausa e registra quem e quando no histórico e no evento. Sem ela,
+// a pausa recusa a aquisição (motivo 'pausada'): a volta a projeto, a recuperação pendente e a adoção sem
+// pedido nunca retomam a pausada sozinhas. Geração + 1 e lease seguem a regra da 5.5b (compare-and-set).
+export function adquirirLeaseDaMissao(db, { missionId, projectId, sessionId, lido, explicita = null, at = agoraIso(), maquina = maquinaAtual() }) {
   return transacao(db, () => {
     const linha = db.prepare('SELECT id, objetivo, estado, prioridade, corpo, criado_em, atualizado_em, versao FROM missoes WHERE id = ? AND apagado_em IS NULL').get(missionId)
     if (!linha || !ESTADOS_ATIVOS.includes(linha.estado)) return { ok: false, motivo: 'inexistente-ou-terminal' }
@@ -366,15 +398,196 @@ export function adquirirLeaseDaMissao(db, { missionId, projectId, sessionId, lid
     if (linha.versao !== lido?.version || geracao !== geracaoDe(lido?.payload) || textoOuNull(corpo.lease?.sessionId) !== textoOuNull(lido?.payload?.lease?.sessionId)) {
       return { ok: false, motivo: 'mudou-desde-a-leitura' }
     }
+    const retomaPausa = pausada(corpo)
+    if (retomaPausa && !objeto(explicita)) return { ok: false, motivo: 'pausada' }
     if (!leaseLivre(missao, sessionId, at)) return { ok: false, motivo: 'lease-vivo' }
     const quando = iso(at) > linha.atualizado_em ? iso(at) : new Date(Date.parse(linha.atualizado_em) + 1).toISOString()
     // EN5.5b (K4): quem adquire o lease fica também entre as sessões vinculadas.
-    const novoCorpo = JSON.stringify({ ...corpo, sessionId, generation: (geracao ?? 1) + 1, lease: { sessionId, acquiredAt: quando }, lastMovementAt: quando, linkedSessions: vincular(corpo.linkedSessions, sessionId, quando) })
-    const troca = db.prepare('UPDATE missoes SET corpo = ?, atualizado_em = ?, versao = versao + 1 WHERE id = ? AND versao = ?').run(novoCorpo, quando, missionId, linha.versao)
+    const base = { ...corpo, sessionId, generation: (geracao ?? 1) + 1, lease: { sessionId, acquiredAt: quando }, lastMovementAt: quando, linkedSessions: vincular(corpo.linkedSessions, sessionId, quando) }
+    if (retomaPausa) {
+      delete base.pause
+      base.transitions = ultimos([...listaDe(corpo.transitions), { kind: 'resumed', by: textoOuNull(explicita.responsavel) ?? sessionId, reason: 'retomada-explicita-pelo-comando', pausedReason: textoOuNull(corpo.pause.reason), at: quando, baseVersion: linha.versao }])
+    }
+    const estado = retomaPausa ? (emEspera(corpo) ? 'blocked' : 'in-progress') : linha.estado
+    const novoCorpo = JSON.stringify(base)
+    const troca = db.prepare('UPDATE missoes SET estado = ?, corpo = ?, atualizado_em = ?, versao = versao + 1 WHERE id = ? AND versao = ?').run(estado, novoCorpo, quando, missionId, linha.versao)
     if (Number(troca.changes) !== 1) return { ok: false, motivo: 'mudou-desde-a-leitura' }
     db.prepare('INSERT OR IGNORE INTO missao_eventos (id, missao_id, tipo, corpo, em, origem_maquina) VALUES (?, ?, ?, ?, ?, ?)')
       .run(`mission-event-${md5(missionId + quando)}`, missionId, 'resumed', novoCorpo, quando, maquina)
-    return { ok: true, missao: { ...missao, payload: JSON.parse(novoCorpo), updatedAt: quando, version: linha.versao + 1 } }
+    return { ok: true, missao: { ...missao, state: estado, payload: JSON.parse(novoCorpo), updatedAt: quando, version: linha.versao + 1 } }
+  })
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// EN5.5c · ciclo de vida das missões (K7, K15, K24). Toda transição do dono exige responsável e motivo, parte
+// da versão-base lida (compare-and-set na versão da linha: mudou desde a leitura vira conflito explícito, sem
+// escrever), deixa a transição no histórico do corpo (transitions) e um evento com quem, por quê e quando.
+// Nenhuma transição acontece por data, silêncio ou poda (K9): só por chamada explícita.
+// ---------------------------------------------------------------------------------------------------------
+
+export const ACOES_DE_RECONCILIACAO = Object.freeze(['encerrar', 'manter', 'resolver-conflitos', 'liberar-lease'])
+
+function textoDoDono(valor, minimo, maximo) {
+  if (typeof valor !== 'string') return null
+  const texto = valor.trim()
+  return texto.length >= minimo && texto.length <= maximo ? texto : null
+}
+
+const versaoBaseValida = (valor) => Number.isSafeInteger(valor) && valor >= 1
+
+// Validação comum, antes de abrir a transação: responsável, motivo e versão-base. Devolve a recusa ou null.
+function recusaDoDono({ responsavel, motivo, versaoBase }, { exigeMotivo = true } = {}) {
+  if (!textoDoDono(responsavel, 1, 160)) return { ok: false, motivo: 'sem-responsavel' }
+  if (exigeMotivo && !textoDoDono(motivo, 3, 400)) return { ok: false, motivo: 'sem-motivo' }
+  if (!versaoBaseValida(versaoBase)) return { ok: false, motivo: 'sem-versao-base' }
+  return null
+}
+
+const instanteDepois = (atualizadoEm, at) => (iso(at) && iso(at) > atualizadoEm ? iso(at) : new Date(Date.parse(atualizadoEm) + 1).toISOString())
+
+/**
+ * Executa uma transição do dono numa transação (BEGIN IMMEDIATE). `aplicar({ linha, corpo, quando })` devolve
+ * a recusa ({ ok: false, motivo }) ou { estado, corpo, tipo, kind }. A versão lida tem de ser a versão-base
+ * (senão 'conflito-de-versao', com as duas versões); terminal não transita (reabrir é da EN5.5d).
+ */
+function transicaoDoDono(db, { missionId, responsavel, motivo, versaoBase, at, maquina }, aplicar) {
+  return transacao(db, () => {
+    const linha = db.prepare('SELECT id, objetivo, estado, prioridade, corpo, criado_em, atualizado_em, versao FROM missoes WHERE id = ? AND apagado_em IS NULL').get(missionId)
+    if (!linha) return { ok: false, motivo: 'inexistente' }
+    if (linha.versao !== versaoBase) return { ok: false, motivo: 'conflito-de-versao', versaoBase, versaoAtual: linha.versao }
+    if (!ESTADOS_ATIVOS.includes(linha.estado)) return { ok: false, motivo: 'terminal', estado: linha.estado }
+    const corpo = corpoDe(linha.corpo)
+    const quando = instanteDepois(linha.atualizado_em, at)
+    const mudanca = aplicar({ linha, corpo, quando })
+    if (mudanca.ok === false) return mudanca
+    const estado = mudanca.estado ?? linha.estado
+    const transicao = { kind: mudanca.kind, by: textoDoDono(responsavel, 1, 160), reason: textoDoDono(motivo, 1, 400), at: quando, baseVersion: versaoBase }
+    const novoCorpo = { ...mudanca.corpo, transitions: ultimos([...listaDe(corpo.transitions), transicao]) }
+    const fechadaEm = FECHADOS.has(estado) ? quando : null
+    const troca = db.prepare('UPDATE missoes SET estado = ?, corpo = ?, fechada_em = ?, atualizado_em = ?, versao = versao + 1 WHERE id = ? AND versao = ?')
+      .run(estado, JSON.stringify(novoCorpo), fechadaEm, quando, missionId, versaoBase)
+    if (Number(troca.changes) !== 1) return { ok: false, motivo: 'conflito-de-versao', versaoBase, versaoAtual: null }
+    // O corpo do evento não leva o sessionId do escritor do ciclo: a transição do dono não é versão-base de sessão.
+    db.prepare('INSERT OR IGNORE INTO missao_eventos (id, missao_id, tipo, corpo, em, origem_maquina) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(`mission-event-${md5(`${missionId}|${mudanca.kind}|${quando}`)}`, missionId, mudanca.tipo, JSON.stringify({ transition: transicao, state: estado, version: versaoBase + 1 }), quando, maquina)
+    return { ok: true, missionId, estado, versao: versaoBase + 1, transicao }
+  })
+}
+
+/**
+ * K7: pausa com motivo. Sem motivo ou sem responsável é recusada sem escrever. A missão fica bloqueada, sem
+ * lease (ninguém a carrega enquanto pausada), com { reason, by, at } no corpo; geração intacta. Daí em diante
+ * nem a gravação do ciclo, nem a volta a projeto, nem a recuperação pendente a retomam (só a retomada explícita).
+ */
+export function pausarMissao(db, { missionId, responsavel, motivo, versaoBase, at = agoraIso(), maquina = maquinaAtual() } = {}) {
+  const recusa = recusaDoDono({ responsavel, motivo, versaoBase })
+  if (recusa) return recusa
+  return transicaoDoDono(db, { missionId, responsavel, motivo, versaoBase, at, maquina }, ({ corpo, quando }) => {
+    if (pausada(corpo)) return { ok: false, motivo: 'ja-pausada', pausa: corpo.pause }
+    return { kind: 'paused', tipo: 'blocked', estado: 'blocked', corpo: { ...corpo, lease: null, pause: { reason: textoDoDono(motivo, 3, 400), by: textoDoDono(responsavel, 1, 160), at: quando } } }
+  })
+}
+
+/**
+ * K7: retomada explícita pela CLI do dono: tira a pausa e registra quem e quando (histórico e evento 'resumed').
+ * Não dá lease nem sobe a geração: a posse nova nasce só pela aquisição de uma sessão (adquirirLeaseDaMissao,
+ * geração + 1), como na 5.5b. A sessão que pedir `retomar mission-...` retoma e adquire numa transação só.
+ */
+export function retomarMissaoPausada(db, { missionId, responsavel, motivo = 'retomada-explicita-pelo-dono', versaoBase, at = agoraIso(), maquina = maquinaAtual() } = {}) {
+  const recusa = recusaDoDono({ responsavel, motivo, versaoBase })
+  if (recusa) return recusa
+  return transicaoDoDono(db, { missionId, responsavel, motivo, versaoBase, at, maquina }, ({ corpo }) => {
+    if (!pausada(corpo)) return { ok: false, motivo: 'nao-pausada' }
+    const { pause: _pausa, ...sem } = corpo
+    return { kind: 'resumed', tipo: 'resumed', estado: emEspera(corpo) ? 'blocked' : 'in-progress', corpo: sem }
+  })
+}
+
+/**
+ * K15: espera explícita. Registra QUAL dependência ou decisão (uma das duas, texto) e QUANDO reavaliar (data
+ * ISO). A missão fica bloqueada até resolverEspera; a data só informa: passar dela não cria lembrete, job nem
+ * execução (nada aqui agenda). A mesma dependência ou decisão já resolvida não volta a ser pedida: recusa com
+ * a resolução que já existe.
+ */
+export function registrarEspera(db, { missionId, responsavel, dependencia = null, decisao = null, reavaliarEm, versaoBase, at = agoraIso(), maquina = maquinaAtual() } = {}) {
+  const recusa = recusaDoDono({ responsavel, motivo: null, versaoBase }, { exigeMotivo: false })
+  if (recusa) return recusa
+  const dep = textoDoDono(dependencia, 3, 240)
+  const dec = textoDoDono(decisao, 3, 240)
+  if ((dep === null) === (dec === null)) return { ok: false, motivo: 'sem-dependencia-ou-decisao' }
+  const reavaliar = iso(reavaliarEm)
+  if (!reavaliar) return { ok: false, motivo: 'sem-reavaliacao' }
+  const kind = dep !== null ? 'dependencia' : 'decisao'
+  const ref = dep ?? dec
+  return transicaoDoDono(db, { missionId, responsavel, motivo: `espera por ${kind}: ${ref}`, versaoBase, at, maquina }, ({ corpo, quando }) => {
+    const resolvida = listaDe(corpo.resolvedWaits).find((item) => item.kind === kind && item.ref === ref)
+    if (resolvida) return { ok: false, motivo: 'ja-resolvida', resolucao: resolvida }
+    if (emEspera(corpo)) return { ok: false, motivo: 'ja-em-espera', espera: corpo.waiting }
+    return { kind: 'waiting', tipo: 'blocked', estado: 'blocked', corpo: { ...corpo, waiting: { kind, ref, reevaluateAt: reavaliar, since: quando, by: textoDoDono(responsavel, 1, 160) } } }
+  })
+}
+
+/** K15: resolve a espera com a resolução (texto) e quem resolveu; fica em resolvedWaits e não é pedida de novo. */
+export function resolverEspera(db, { missionId, responsavel, resolucao, versaoBase, at = agoraIso(), maquina = maquinaAtual() } = {}) {
+  const recusa = recusaDoDono({ responsavel, motivo: resolucao, versaoBase })
+  if (recusa) return recusa.motivo === 'sem-motivo' ? { ok: false, motivo: 'sem-resolucao' } : recusa
+  return transicaoDoDono(db, { missionId, responsavel, motivo: resolucao, versaoBase, at, maquina }, ({ corpo, quando }) => {
+    if (!emEspera(corpo)) return { ok: false, motivo: 'sem-espera' }
+    const { waiting: espera, ...sem } = corpo
+    const resolvida = { ...espera, resolution: textoDoDono(resolucao, 3, 400), resolvedAt: quando, resolvedBy: textoDoDono(responsavel, 1, 160) }
+    return { kind: 'wait-resolved', tipo: 'updated', estado: pausada(corpo) ? 'blocked' : 'in-progress', corpo: { ...sem, resolvedWaits: ultimos([...listaDe(corpo.resolvedWaits), resolvida]) } }
+  })
+}
+
+/**
+ * K15: pulsação. Só o dono gravado na linha (o lease ou, sem lease, quem gravou por último) atualiza o
+ * progresso ({ note, at, by }) no corpo. Não entra no histórico: sem evento, sem transição, sem versão nova
+ * do objetivo e sem mexer no atualizado_em (o relógio do trabalho); só a versão da linha sobe (compare-and-set
+ * de quem escreve depois). Pausada não pulsa.
+ */
+export function pulsarMissao(db, { missionId, sessionId, progresso, at = agoraIso() } = {}) {
+  const nota = textoDoDono(progresso, 1, 240)
+  if (!nota) return { ok: false, motivo: 'sem-progresso' }
+  if (!textoOuNull(sessionId)) return { ok: false, motivo: 'sem-sessao' }
+  return transacao(db, () => {
+    const p = preparadasDeMissao(db)
+    const linha = p.atual.get(missionId)
+    if (!linha || !ESTADOS_ATIVOS.includes(linha.estado)) return { ok: false, motivo: 'inexistente-ou-terminal' }
+    const corpo = corpoDe(linha.corpo)
+    if (pausada(corpo)) return { ok: false, motivo: 'pausada' }
+    if (donoDe(corpo) !== sessionId) return { ok: false, motivo: 'sem-posse' }
+    const novo = JSON.stringify({ ...corpo, progress: { note: nota, at: iso(at) ?? agoraIso(), by: sessionId } })
+    if (Number(p.soCorpo.run(novo, missionId, linha.versao).changes) !== 1) return { ok: false, motivo: 'mudou-desde-a-leitura' }
+    return { ok: true, versao: linha.versao + 1 }
+  })
+}
+
+/**
+ * K24: reconciliação manual pelo dono, sempre com responsável, motivo e versão-base. Ações:
+ * - 'encerrar': cancela (candidata a encerramento ou incerta); a única forma de encerrar por decisão, nunca
+ *   por data nem por silêncio (K9);
+ * - 'manter': o dono decide que segue ativa; conta como movimento (sai da lista de paradas) e marca keptBy
+ *   (sai da lista de fora do ciclo);
+ * - 'resolver-conflitos': os conflitos da linha vão para resolvedConflicts com quem e por quê;
+ * - 'liberar-lease': solta o lease de sessão sem sinal (geração intacta; a próxima posse adquire com + 1).
+ */
+export function reconciliarMissao(db, { missionId, acao, responsavel, motivo, versaoBase, at = agoraIso(), maquina = maquinaAtual() } = {}) {
+  const recusa = recusaDoDono({ responsavel, motivo, versaoBase })
+  if (recusa) return recusa
+  if (!ACOES_DE_RECONCILIACAO.includes(acao)) return { ok: false, motivo: 'acao-desconhecida', acoes: [...ACOES_DE_RECONCILIACAO] }
+  const quem = textoDoDono(responsavel, 1, 160)
+  const porque = textoDoDono(motivo, 3, 400)
+  return transicaoDoDono(db, { missionId, responsavel, motivo, versaoBase, at, maquina }, ({ corpo, quando }) => {
+    if (acao === 'encerrar') return { kind: 'closed-by-owner', tipo: 'cancelled', estado: 'cancelled', corpo: { ...corpo, lease: null } }
+    if (acao === 'manter') return { kind: 'kept-by-owner', tipo: 'reconciled', estado: undefined, corpo: { ...corpo, lastMovementAt: quando, keptBy: { by: quem, reason: porque, at: quando } } }
+    if (acao === 'resolver-conflitos') {
+      const conflitos = listaDe(corpo.conflicts)
+      if (conflitos.length === 0) return { ok: false, motivo: 'sem-conflitos' }
+      const { conflicts: _conflitos, ...sem } = corpo
+      return { kind: 'conflicts-resolved', tipo: 'reconciled', estado: undefined, corpo: { ...sem, resolvedConflicts: ultimos([...listaDe(corpo.resolvedConflicts), ...conflitos.map((item) => ({ ...item, resolvedBy: quem, resolvedAt: quando, resolution: porque }))]) } }
+    }
+    if (!textoOuNull(corpo.lease?.sessionId)) return { ok: false, motivo: 'sem-lease' }
+    return { kind: 'lease-released', tipo: 'reconciled', estado: undefined, corpo: { ...corpo, lease: null } }
   })
 }
 
@@ -399,9 +612,64 @@ export function listarCandidatasAEncerramento(db, { idsVivos = [], maisAntiga = 
     const missao = { payload: corpoDe(l.corpo), updatedAt: l.atualizado_em }
     const desde = marcoDeMovimento(missao)
     if (dormente(missao, agora)) candidatas.push({ id: l.id, motivo: MOTIVO_PARADA, desde })
-    else if (limite !== null && !vivos.has(l.id) && l.criado_em < limite) candidatas.push({ id: l.id, motivo: MOTIVO_FORA_DO_CICLO, desde })
+    // EN5.5c (K24): a decisão do dono de manter (reconciliarMissao 'manter') tira a missão desta lista.
+    else if (limite !== null && !vivos.has(l.id) && l.criado_em < limite && !objeto(missao.payload.keptBy)) candidatas.push({ id: l.id, motivo: MOTIVO_FORA_DO_CICLO, desde })
   }
   return candidatas
+}
+
+/**
+ * EN5.5c (K24, K1): o consumidor das listas que a 5.5b grava sem leitor. Só LÊ. Para cada missão ativa que
+ * pede o dono, o que se sabe (ID, objetivo, estado, versão para a versão-base, geração, lease, projeto,
+ * último movimento) e o que falta para decidir. Listas:
+ * - candidatas: as de listarCandidatasAEncerramento (K1/K9), com o motivo;
+ * - conflitos: os conflitos explícitos gravados na linha (K8), com os campos divergentes;
+ * - vinculos: sessões vinculadas além da dona (K4);
+ * - pausadas e esperas: o motivo da pausa; a dependência ou decisão e a data de reavaliação (só informa);
+ * - incertas: lease de sessão sem sinal há mais de 30 dias (dormente) e linhas com conflito não resolvido.
+ */
+export function listarParaReconciliacao(db, { idsVivos = [], maisAntiga = null, agora = agoraIso() } = {}) {
+  const linhas = db.prepare(`SELECT id, objetivo, estado, corpo, criado_em, atualizado_em, versao FROM missoes WHERE ${SQL_ATIVAS} ORDER BY id`).all()
+  const sabido = (l, corpo) => ({
+    id: l.id,
+    objetivo: l.objetivo,
+    estado: l.estado,
+    versao: l.versao,
+    geracao: geracaoDe(corpo),
+    lease: textoOuNull(corpo.lease?.sessionId),
+    projeto: textoOuNull(corpo.projectId),
+    ultimoMovimento: marcoDeMovimento({ payload: corpo, updatedAt: l.atualizado_em })
+  })
+  const porId = new Map(linhas.map((l) => [l.id, { l, corpo: corpoDe(l.corpo) }]))
+  const FALTA_CANDIDATA = {
+    [MOTIVO_PARADA]: ['movimento-recente-da-missao', 'decisao-do-dono-encerrar-ou-manter'],
+    [MOTIVO_FORA_DO_CICLO]: ['sessao-viva-que-carregue-a-missao', 'decisao-do-dono-encerrar-ou-manter']
+  }
+  const candidatas = listarCandidatasAEncerramento(db, { idsVivos, maisAntiga, agora }).map((c) => {
+    const { l, corpo } = porId.get(c.id)
+    return { ...sabido(l, corpo), motivo: c.motivo, desde: c.desde, falta: FALTA_CANDIDATA[c.motivo] }
+  })
+  const conflitos = []
+  const vinculos = []
+  const pausadas = []
+  const esperas = []
+  const incertas = []
+  for (const { l, corpo } of porId.values()) {
+    const base = sabido(l, corpo)
+    const lista = listaDe(corpo.conflicts)
+    if (lista.length > 0) {
+      conflitos.push({ ...base, conflitos: lista, falta: ['decisao-do-dono-sobre-os-campos-divergentes'] })
+      incertas.push({ ...base, motivo: 'conflito-nao-resolvido', falta: ['qual-versao-dos-campos-vale'] })
+    }
+    const outras = listaDe(corpo.linkedSessions).filter((item) => item.sessionId !== base.lease)
+    if (outras.length > 0) vinculos.push({ ...base, sessoesVinculadas: outras, falta: [] })
+    if (pausada(corpo)) pausadas.push({ ...base, pausa: corpo.pause, falta: ['retomada-explicita-do-dono'] })
+    if (emEspera(corpo)) esperas.push({ ...base, espera: corpo.waiting, falta: [corpo.waiting.kind === 'decisao' ? 'decisao-pendente' : 'dependencia-pendente'] })
+    if (base.lease !== null && dormente({ payload: corpo, updatedAt: l.atualizado_em }, agora)) {
+      incertas.push({ ...base, motivo: 'lease-sem-sinal', falta: ['sinal-da-sessao-dona-do-lease', 'decisao-do-dono-liberar-lease-ou-encerrar'] })
+    }
+  }
+  return { candidatas, conflitos, vinculos, pausadas, esperas, incertas }
 }
 
 export function normalizarAchado(a) {

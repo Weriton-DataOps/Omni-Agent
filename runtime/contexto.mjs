@@ -15,7 +15,7 @@ import { comBancoDaCasa, registrarDegradacao } from './casa/banco.mjs'
 import { idsTerminais, listarMissoesDoTurno } from './casa/loja-operacao.mjs'
 import { escoparContextoEstruturado, escoparContinuidadeDoTurno } from './percepcao/escopo.mjs'
 import { sha256 } from './percepcao/privacidade.mjs'
-import { citacoesDeMissao, dormente, identidadeDaMissaoViva } from './missao-projeto.mjs'
+import { FALTA_CICLO_LOCAL, FALTA_OMNI_DB, citacoesDeMissao, dormente, identidadeDaMissaoViva } from './missao-projeto.mjs'
 import { resolverProjeto } from './percepcao/projetos.mjs'
 
 const raiz = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -98,8 +98,31 @@ const projetoDeclarado = (valor) => (typeof valor === 'string' && valor ? valor 
 // sessão; a continuidade própria segue presente, só não à frente. Missão de outro projeto citada não entra
 // (C4). Transferir é outra coisa: só o comando de retomada no início do pedido (ciclo-operacional.mjs).
 // EN5.5 (rodada 3, b): missão em foco que o banco guarda como terminal não entra pela cópia local.
+// EN5.5c (K16): fonte indisponível vira estado INCERTO no turno, com a lista do que falta; nunca um estado
+// inventado nem o último visto apresentado como atual. Antes, com o omni.db fora, a cópia local da sessão
+// entrava como "Objetivo vivo" (o último visto como se fosse o atual) e, com o ciclo local ilegível, o turno
+// inteiro perdia a projeção sem dizer o que faltava. Agora o ciclo devolve `missionSource` ({ state:
+// 'uncertain', missing }) e marca cada item local como `uncertain`; o compositor diz o que falta e mostra o
+// item como último visto, não confirmado. O que falta é dito pelas constantes de missao-projeto.mjs.
+
+// EN5.5c (K7, K15): o que a loja grava no corpo e o turno precisa: pausada não entra sozinha; a espera vai
+// junto da missão (qual dependência ou decisão e quando reavaliar; a data só informa).
+const pausadaNoBanco = (missao) => missao?.payload?.pause !== null && typeof missao?.payload?.pause === 'object'
+function esperaDaMissao(missao) {
+  const espera = missao?.payload?.waiting
+  if (espera === null || typeof espera !== 'object' || typeof espera.ref !== 'string') return null
+  return { kind: espera.kind === 'decisao' ? 'decisao' : 'dependencia', ref: espera.ref, reevaluateAt: typeof espera.reevaluateAt === 'string' ? espera.reevaluateAt : null }
+}
+
 async function carregarCicloDoTurno(home, { sessionId = null, projectId = null } = {}, registroProjetos = null, projetosSolicitados = [], agora = Date.now(), missoesCitadas = []) {
-  const { store: local } = await lerCicloOperacionalSemGravar(home)
+  let local
+  try {
+    local = (await lerCicloOperacionalSemGravar(home)).store
+  } catch (erro) {
+    // EN5.5c (K16): sem o ciclo local não há sessão nem missão viva a mostrar; o turno recebe o incerto.
+    registrarDegradacao(home, 'missoes.ciclo-local', erro)
+    return { sessions: [], missionSource: { state: 'uncertain', missing: [FALTA_CICLO_LOCAL] } }
+  }
   const escopo = { sessaoAtual: sessionId, projetoAtual: projetoAtualDoTurno(projectId, registroProjetos), projetosSolicitados }
   const digitalDaSessao = typeof sessionId === 'string' && sessionId ? sha256(sessionId) : null
   const sessoes = Array.isArray(local.sessions) ? local.sessions : []
@@ -145,24 +168,28 @@ async function carregarCicloDoTurno(home, { sessionId = null, projectId = null }
     // sessão que voltou a trabalhar ficaria dormente até a varredura seguinte.
     const vivaLocal = propria !== null && foco !== null && identidadeDaMissaoViva(propria).missionId === foco.missionId ? propria : null
     const dormenteNoTurno = (missao) => dormente(missao, agora) && (vivaLocal === null || missao.id !== foco.missionId || dormente(vivaLocal, agora))
+    // EN5.5c (K7): missão pausada pelo dono não entra no turno, nem em foco nem por consulta ou pedido; a
+    // linha existe, então a cópia local da sessão também não entra no lugar dela (locaisSemLinha).
     const elegiveis = missoes
+      .filter((missao) => !pausadaNoBanco(missao))
       .map((missao) => ({ missao, focused: emFoco(missao) && !perdeuOLease(missao, propria, foco) }))
       .filter(({ missao, focused }) => (focused && !dormenteNoTurno(missao)) || solicitados.has(projetoDeclarado(missao.payload?.projectId)))
-    const consultadas = escopo.projetoAtual === null ? [] : missoes.filter((missao) => citadas.has(missao.id) && projetoDeclarado(missao.payload?.projectId) === escopo.projetoAtual)
+    const consultadas = escopo.projetoAtual === null ? [] : missoes.filter((missao) => !pausadaNoBanco(missao) && citadas.has(missao.id) && projetoDeclarado(missao.payload?.projectId) === escopo.projetoAtual)
     const comConsulta = consultadas.length > 0
     // EN5.5b (comparação explícita): item de OUTRO projeto pedido pelo ID do registro vai marcado `requested`;
     // o compositor o mostra como consulta, ao lado da missão em foco, sem tomar o foco nem a posse.
     const pedidoDeOutro = (projectId) => projectId !== null && solicitados.has(projectId) && projectId !== escopo.projetoAtual
-    const paraOTurno = (missao, focused) => ({ id: missao.id, state: missao.state, updatedAt: missao.updatedAt, objective: missao.objective, currentStep: typeof missao.payload.currentStep === 'string' ? missao.payload.currentStep : null, focused, requested: pedidoDeOutro(projetoDeclarado(missao.payload?.projectId)) })
+    const paraOTurno = (missao, focused) => ({ id: missao.id, state: missao.state, updatedAt: missao.updatedAt, objective: missao.objective, currentStep: typeof missao.payload.currentStep === 'string' ? missao.payload.currentStep : null, focused, requested: pedidoDeOutro(projetoDeclarado(missao.payload?.projectId)), waiting: esperaDaMissao(missao) })
     const proprias = [
       ...elegiveis.filter(({ missao }) => !consultadas.includes(missao)).map(({ missao, focused }) => paraOTurno(missao, focused && !comConsulta)),
       ...locaisSemLinha(linhas, terminais).map((sessao) => ({ ...sessao, focused: comConsulta ? false : sessao.focused, requested: pedidoDeOutro(projetoDeclarado(sessao.projectId)) }))
     ]
-    return { ...local, sessions: [...consultadas.map((missao) => paraOTurno(missao, true)), ...proprias] }
+    return { ...local, sessions: [...consultadas.map((missao) => paraOTurno(missao, true)), ...proprias], missionSource: { state: 'available', missing: [] } }
   } catch (erro) {
     // Banco fora do ar não derruba o contexto: cai para o ciclo local e anota.
+    // EN5.5c (K16): o que vem do ciclo local é o último visto, marcado incerto; o turno diz o que falta.
     registrarDegradacao(home, 'missoes.listar', erro)
-    return { ...local, sessions: locaisSemLinha([]) }
+    return { ...local, sessions: locaisSemLinha([]).map((sessao) => ({ ...sessao, uncertain: true })), missionSource: { state: 'uncertain', missing: [FALTA_OMNI_DB] } }
   }
 }
 

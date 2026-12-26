@@ -1068,6 +1068,39 @@ async function main() {
     }
     return { ok: true, result: veto.result, reversal, receipt }
   }
+  // EN5.5c (K24, K6): leitura só-leitura do reconciliador (candidatas, incertas, conflitos, vínculos, perdidas,
+  // pausas e esperas) e da retomada de uma sessão; as transições exigem responsável, motivo e versão-base, e a
+  // recusa sai com ok false e código de saída 1, sem escrever nada.
+  if (action === 'missoes-reconciliacao') {
+    const { lerReconciliacao } = await import('./missao-ciclo-de-vida.mjs')
+    const reconciliacao = await lerReconciliacao(home)
+    return { ok: reconciliacao.estado === 'confirmado', reconciliacao }
+  }
+  if (action === 'missao-retomada') {
+    const { options } = lerOpcoes(parts)
+    if (!options.sessao) throw new Error('Use: missao-retomada --sessao <id> [--projeto <id do registro>].')
+    const { retomarAposReinicio } = await import('./missao-ciclo-de-vida.mjs')
+    const retomada = await retomarAposReinicio(home, { sessionId: options.sessao, projectId: options.projeto ?? null })
+    return { ok: retomada.estado === 'confirmado', retomada }
+  }
+  const transicoesDaCli = {
+    'missao-reconciliar': (o) => ['reconciliar', { acao: o.acao, motivo: o.motivo }],
+    'missao-pausar': (o) => ['pausar', { motivo: o.motivo }],
+    'missao-retomar': (o) => ['retomar', o.motivo ? { motivo: o.motivo } : {}],
+    'missao-esperar': (o) => ['esperar', { dependencia: o.dependencia ?? null, decisao: o.decisao ?? null, reavaliarEm: o['reavaliar-em'] }],
+    'missao-resolver-espera': (o) => ['resolver-espera', { resolucao: o.resolucao }],
+    'missao-pulsar': (o) => ['pulsar', { sessionId: o.sessao, progresso: o.progresso }]
+  }
+  if (Object.hasOwn(transicoesDaCli, action)) {
+    const { options } = lerOpcoes(parts)
+    if (!options.missao) throw new Error(`Use: ${action} --missao <mission-...> --responsavel <quem> --motivo <por quê> --versao-base <versão lida>.`)
+    const { transicionarMissao } = await import('./missao-ciclo-de-vida.mjs')
+    const [tipo, campos] = transicoesDaCli[action](options)
+    const versaoBase = options['versao-base'] === undefined ? undefined : Number(options['versao-base'])
+    const resultado = transicionarMissao(home, tipo, { missionId: options.missao, responsavel: options.responsavel, versaoBase, ...campos })
+    if (resultado.ok !== true) process.exitCode = 1
+    return resultado
+  }
   if (action === 'contexto') return { ok: true, context: await montarContexto(home, { intent: text }) }
   if (action === 'experiencia') {
     if (!text) throw new Error('Informe a experiência que deve ser analisada.')

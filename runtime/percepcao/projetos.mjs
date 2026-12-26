@@ -23,9 +23,37 @@ const MAQUINA = /^[a-z0-9][a-z0-9._-]{0,252}$/
 const RE_CITACAO_DE_PROJETO = /(?<![A-Za-z0-9_-])projeto-[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?(?![A-Za-z0-9_-])/gu
 const LIMITE_CITACOES_DE_PROJETO = 3
 
+// EN5.5c (revisão da Trama, b): citar o ID não basta. Só entra o projeto pedido com intenção explícita de
+// consulta ou comparação na mesma oração: verbo de consultar/comparar/trazer (imperativo ou infinitivo) ou
+// marca de comparação (versus, contra, em relação a) antes do ID, ou a oração é uma pergunta sobre ele. A
+// negação perto do pedido ("não consulte projeto-beta", "compare com Alfa e não com projeto-beta") anula, e a
+// mera citação ("projeto-beta é o do faturamento") não traz nada.
+const INTENCAO_DE_CONSULTA = /(?<![\p{L}\d-])(?:compar(?:e|em|ar|a|ando)|consult(?:e|em|ar|a|ando)|ve(?:ja|jam|r)|olh(?:e|em|ar|a)|confir(?:a|am|ir)|cruz(?:e|em|ar)|tra(?:ga|gam|zer|z)|pux(?:e|em|ar)|inclu(?:a|am|ir)|use|usar|versus|vs\.?|contra|em\s+rela[cç][aã]o\s+(?:a|ao|à))(?![\p{L}\d-])/giu
+const NEGACAO = /(?<![\p{L}\d-])(?:n[aã]o|nunca|nem|sem|jamais|evite|evitar)(?![\p{L}\d-])/iu
+const palavrasAntes = (trecho, quantas) => trecho.trim().split(/\s+/u).slice(-quantas).join(' ')
+
+function pedidoNaOracao(oracao, posicaoDoId) {
+  const antes = oracao.slice(0, posicaoDoId)
+  const verbos = [...antes.matchAll(INTENCAO_DE_CONSULTA)]
+  if (verbos.length) {
+    const ultimo = verbos.at(-1)
+    // negação nas 3 palavras antes do verbo ou entre o verbo e o ID
+    const janela = `${palavrasAntes(antes.slice(0, ultimo.index), 3)} ${antes.slice(ultimo.index)}`
+    return !NEGACAO.test(janela)
+  }
+  // pergunta sobre o projeto ("onde paramos em projeto-beta?"), sem negação nas 4 palavras antes do ID
+  return /\?\s*$/u.test(oracao) && !NEGACAO.test(palavrasAntes(antes, 4))
+}
+
 export function citacoesDeProjeto(texto) {
   if (typeof texto !== 'string' || !texto) return []
-  return [...new Set(texto.match(RE_CITACAO_DE_PROJETO) ?? [])].filter((id) => ID_PROJETO.test(id)).slice(0, LIMITE_CITACOES_DE_PROJETO)
+  const pedidos = []
+  for (const oracao of texto.split(/(?<=[.;!?])\s+|\r?\n+/u)) {
+    for (const achado of oracao.matchAll(RE_CITACAO_DE_PROJETO)) {
+      if (ID_PROJETO.test(achado[0]) && pedidoNaOracao(oracao, achado.index)) pedidos.push(achado[0])
+    }
+  }
+  return [...new Set(pedidos)].slice(0, LIMITE_CITACOES_DE_PROJETO)
 }
 
 function erroComCodigo(mensagem, code) {

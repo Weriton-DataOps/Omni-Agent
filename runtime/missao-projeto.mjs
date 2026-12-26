@@ -31,6 +31,12 @@ export const LIMITE_PROJETOS_ESTACIONADOS = 8
 // Dormente não entra sozinha no turno e vira candidata a encerramento com motivo; nunca é encerrada por
 // data.
 export const DIAS_PARA_DORMENTE = 30
+
+// EN5.5c (K16): o que falta quando a fonte não responde; o turno, a retomada e o reconciliador dizem isto,
+// nunca inventam o estado nem apresentam o último visto como atual.
+// Curtas: entram no aviso do turno, que cabe na cota de alta prioridade da rota fast.
+export const FALTA_OMNI_DB = 'omni.db das missões'
+export const FALTA_CICLO_LOCAL = 'ciclo local da sessão'
 const MS_POR_DIA = 86_400_000
 
 const CAMPOS_VIVOS = ['objective', 'currentStep', 'nextAction', 'dueAt', 'scheduledAt', 'openTasks']
@@ -344,10 +350,13 @@ export function trocarProjetoDaSessao(session, projectId, at, { recuperar = () =
 
 // EN5.5b (perda do lease): a sessão guarda, explícito, que perdeu a missão e para quem (as últimas 10).
 const LIMITE_MISSOES_PERDIDAS = 10
+// EN5.5c (K7): pausada pelo dono não tem detentor; fica `paused: true` e o reconciliador (K24) a mostra assim.
+const pausadaNaLinha = (linha) => objeto(linha?.payload?.pause)
 function marcarPerdida(session, linha, at) {
   const anteriores = Array.isArray(session.lostMissions) ? session.lostMissions.filter(objeto) : []
-  const detentor = linha?.payload?.lease?.sessionId ?? linha?.payload?.sessionId ?? null
-  session.lostMissions = [...anteriores, { missionId: linha.id, generation: geracaoDaLinha(linha), holder: typeof detentor === 'string' ? detentor : null, at }].slice(-LIMITE_MISSOES_PERDIDAS)
+  const pausadaPeloDono = pausadaNaLinha(linha)
+  const detentor = pausadaPeloDono ? null : (linha?.payload?.lease?.sessionId ?? linha?.payload?.sessionId ?? null)
+  session.lostMissions = [...anteriores, { missionId: linha.id, generation: geracaoDaLinha(linha), holder: typeof detentor === 'string' ? detentor : null, at, ...(pausadaPeloDono ? { paused: true } : {}) }].slice(-LIMITE_MISSOES_PERDIDAS)
 }
 
 // Missão nova com ID próprio para a sessão que perdeu a anterior: determinística pela missão perdida e pela
@@ -425,10 +434,13 @@ export function recuperarPendente(session, at, { recuperar = () => ({ ok: false 
  * nada muda (a loja recusa a gravação alheia de qualquer jeito). Terminal fica com a regra da rodada 3 (b).
  * Devolve { resultado: 'perdida', missionId, novaMissionId } ou null.
  */
+// EN5.5c (K7): a missão pausada pelo dono também sai da sessão no pedido seguinte: ela deixa de gravar e de
+// executar sobre a pausada (o que não tinha sincronizado vira conflito na linha) e abre missão própria.
 export function conferirPosse(session, at, { recuperar = () => ({ ok: false }), conflito = () => undefined } = {}) {
   if (!session?.objective || session.recoveryPending || typeof session.missionId !== 'string') return null
   const { ok, linha } = lerDoBanco(recuperar, { missionId: session.missionId, sessionId: session.id, projectId: session.projectId ?? null })
-  if (!ok || !linha || linha.id !== session.missionId || terminal(linha) || !tomadaPorOutra(linha, session.id, session.generation)) return null
+  if (!ok || !linha || linha.id !== session.missionId || terminal(linha)) return null
+  if (!tomadaPorOutra(linha, session.id, session.generation) && !pausadaNaLinha(linha)) return null
   const missionId = session.missionId
   registrarConflitoLocal(conflito, { missionId, sessionId: session.id, generation: session.generation, campos: camposLocais(session), at })
   marcarPerdida(session, linha, at)
@@ -473,7 +485,9 @@ export function adotarMissaoPedida(session, missionId, projectId, at, { recupera
   if (!projectId || session.projectId !== projectId || session.objective || typeof missionId !== 'string' || missionId === session.missionId) return null
   const { ok, linha } = lerDoBanco(recuperar, { missionId, sessionId: null, projectId })
   if (!ok || !ativa(linha) || linha.id !== missionId || linha.payload?.projectId !== projectId) return null
-  const adquirida = adquirirNoBanco(adquirir, { missionId, projectId, sessionId: session.id, lido: linha, at })
+  // EN5.5c (K7): o comando de retomada do dono é a retomada explícita: só ele tira a pausa (a loja registra
+  // quem, a sessão, e quando).
+  const adquirida = adquirirNoBanco(adquirir, { missionId, projectId, sessionId: session.id, lido: linha, explicita: { responsavel: session.id }, at })
   if (!adquirida.ok) {
     if (adquirida.motivo === 'lease-vivo') {
       let vinculo = null

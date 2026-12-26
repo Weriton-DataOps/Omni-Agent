@@ -182,12 +182,21 @@ sem mexer nos campos vivos, no lease nem no relógio (K8). A sessão que perdeu 
 no pedido do dono, registra a perda, entrega o que não tinha sincronizado como conflito e abre missão
 própria; a adoção recusada por lease vivo vira vínculo, sem escrita (K4). Sessões vinculadas,
 conflitos e versões do objetivo sobrevivem à gravação inteira do dono; objetivo trocado vira versão com
-motivo (K22). Pergunta, observação do host e conversa de outro agente não criam missão; o reenvio não
+motivo (K22). Consulta, observação do host e conversa de outro agente não criam missão; o pedido de
+trabalho em forma de pergunta cria (a forma da frase decide, não o ponto de interrogação); o reenvio não
 duplica e pedidos parecidos de sessões diferentes seguem separados (K18, K21). O ID exato citado decide
-o foco do turno (K3), e o ID exato de outro projeto do registro, na fala do dono, entra no turno pelo
-hook como consulta, sem posse. Segue aberto o resto da EN5.5: K6, K7, K10 a K17, K20 e K23 a K25 (K19
-vale em toda entrega); o K22 não tem escrita de um campo só por API, só a gravação inteira do dono
-preservando o que a loja guarda.
+o foco do turno (K3), e o ID exato de outro projeto do registro, na fala do dono e com pedido explícito
+de consulta ou comparação (a negação e a mera citação não valem), entra no turno pelo hook como
+consulta, sem posse. Ciclo de vida (EN5.5c): pausa só com motivo e retomada só pelo comando do dono,
+com quem e quando (K7); espera explícita com dependência ou decisão e data de reavaliação, resolvida
+não é pedida de novo, prazo vencido não cria job, e a pulsação de progresso não entra no histórico
+(K15); fonte das missões fora vira estado incerto com a lista do que falta (K16); a retomada depois de
+reinício traz missão, checkpoint e decisão vigente por ID e reconsulta a autoridade antes do primeiro
+efeito (K6); a reconciliação manual lê candidatas, conflitos, vínculos e perdidas só lendo, e transita
+com responsável, motivo e versão-base gravada, versão velha é conflito explícito (K24). O conflito de
+escrita guarda a versão-base real da linha. Segue aberto o resto da EN5.5: K10 a K14, K17, K20, K23 e
+K25 (K19 vale em toda entrega); o K22 não tem escrita de um campo só por API, só a gravação inteira do
+dono preservando o que a loja guarda.
 
 ## 6. Personalidade
 
