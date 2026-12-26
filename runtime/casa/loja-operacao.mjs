@@ -883,6 +883,7 @@ export function listarCandidatasAEncerramento(db, { idsVivos = [], maisAntiga = 
  * - vinculos: sessões vinculadas além da dona (K4);
  * - pausadas e esperas: o motivo da pausa; a dependência ou decisão e a data de reavaliação (só informa);
  * - incertas: lease de sessão sem sinal há mais de 30 dias (dormente) e linhas com conflito não resolvido.
+ * Terminais só entram em `conflitos`, e só com conflito entre casas pendente (marca 'terminal-com-conflito').
  */
 export function listarParaReconciliacao(db, { idsVivos = [], maisAntiga = null, agora = agoraIso() } = {}) {
   const linhas = db.prepare(`SELECT id, objetivo, estado, corpo, criado_em, atualizado_em, versao FROM missoes WHERE ${SQL_ATIVAS} ORDER BY id`).all()
@@ -924,6 +925,23 @@ export function listarParaReconciliacao(db, { idsVivos = [], maisAntiga = null, 
     if (base.lease !== null && dormente({ payload: corpo, updatedAt: l.atualizado_em }, agora)) {
       incertas.push({ ...base, motivo: 'lease-sem-sinal', falta: ['sinal-da-sessao-dona-do-lease', 'decisao-do-dono-liberar-lease-ou-encerrar'] })
     }
+  }
+  // EN5.5d (K20 com K10): a missão terminal com conflito entre casas pendente também chega ao dono, marcada
+  // 'terminal-com-conflito': resolverConflitoEntreCasas recusa terminal, então ela exige a reabertura autorizada
+  // (reabrirMissaoComAutoridade) antes da resolução. Terminal sem conflito entre casas não entra.
+  const terminais = db.prepare(`SELECT id, objetivo, estado, corpo, criado_em, atualizado_em, versao FROM missoes
+    WHERE apagado_em IS NULL AND estado IN (${[...FECHADOS].map((estado) => `'${estado}'`).join(', ')}) AND instr(corpo, '"entre-casas"') > 0 ORDER BY id`).all()
+  for (const l of terminais) {
+    const corpo = corpoDe(l.corpo)
+    const lista = listaDe(corpo.conflicts)
+    if (!lista.some((item) => item.kind === 'entre-casas')) continue
+    conflitos.push({
+      ...sabido(l, corpo),
+      conflitos: lista,
+      marca: 'terminal-com-conflito',
+      exigeReabrir: true,
+      falta: ['reabertura-autorizada-antes-de-resolver', 'decisao-do-dono-sobre-os-campos-divergentes']
+    })
   }
   return { candidatas, conflitos, vinculos, pausadas, esperas, incertas }
 }

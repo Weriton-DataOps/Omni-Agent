@@ -15,11 +15,13 @@
 // - K25: backup pela foto da EN4.6 com recibo de hash; restauração tudo ou nada, conferida por retrato dentro
 //   da transação; pacote adulterado recusado; falha no meio não deixa estado misto.
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import {
   ORIGEM_INDETERMINADA, ORIGEM_ROTINA, decidirAutoridade, lerRegistroAutoridade, maquinaAtual, montarConsulta, origemDoDono,
@@ -497,4 +499,112 @@ test('K25: falha no meio da restauração não deixa estado misto: nada muda, ne
   assert.equal(importacoes(), contagem)
   const sobras = readdirSync(env.OMNI_CASA_BANCO).filter((nome) => nome.startsWith('missoes-antes-de-restaurar-'))
   assert.deepEqual(sobras, [], 'o backup do antes ficou sem restauração')
+}))
+
+// ---------------------------------------------------------------------------------------------------------
+// Parciais fechados da EN5.5d: a reabertura pela linha de comando (missao-reabrir, ao lado de
+// missoes-reconciliacao e missao-reconciliar) e o conflito entre casas em missão terminal no reconciliador.
+
+const CLI = fileURLToPath(new URL('../runtime/cli.mjs', import.meta.url))
+
+function cli(env, args) {
+  const run = spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env, windowsHide: true })
+  let saida = null
+  try { saida = JSON.parse(run.stdout) } catch { saida = null }
+  assert.ok(saida, `a CLI não devolveu JSON: ${run.stdout} ${run.stderr}`)
+  return { status: run.status, saida }
+}
+
+const comandoDeReabrir = (casa, missionId, geracao) => registrarComandoDoDono(casa, {
+  missao: { id: missionId, geracao }, classes: ['B1'], alvos: [{ recurso: ciclo.RECURSO_DAS_MISSOES, operacoes: [ciclo.OPERACAO_REABRIR_MISSAO], ambiente: 'casa' }],
+  janela: janelaViva(), canal: 'sessao-pc-do-dono', evidencia: { algoritmo: 'sha256', valor: 'c'.repeat(64) }, maquina: maquinaAtual()
+})
+
+test('K10 pela CLI: missao-reabrir passa pelo avaliador único; sem autoridade recusa com código 1 e nada muda; com o comando do dono citado reabre na geração g+1, com lease zerado e a consulta gravada como autorização', () => comCasa(async ({ casa, env, banco }) => {
+  const id = 'mission-k10-cli'
+  banco((db) => loja.gravarMissoes(db, [missao(id, { sessionId: 'sessao-k10c', generation: 4, state: 'completed', updatedAt: '2026-12-11T10:00:00.000Z' })]))
+  // O lease que sobrou na linha terminal (como um escritor antigo deixaria): a reabertura precisa zerá-lo.
+  banco((db) => db.prepare(`UPDATE missoes SET corpo = json_set(corpo, '$.lease', json('{"sessionId":"sessao-k10c","acquiredAt":"2026-12-11T09:00:00.000Z"}')) WHERE id = ?`).run(id))
+  const terminal = banco((db) => linha(db, id))
+  assert.deepEqual([terminal.estado, terminal.corpo.generation, terminal.corpo.lease?.sessionId], ['completed', 4, 'sessao-k10c'], 'controle: terminal na geração 4 com lease')
+  const pedir = (...extra) => cli(env, ['missao-reabrir', '--missao', id, '--responsavel', 'weriton', '--motivo', 'faltou o anexo do relatório', '--versao-base', String(terminal.versao), ...extra])
+  const recusa = (r) => [r.status, r.saida.ok, r.saida.motivo, r.saida.negadoPor]
+
+  // Registro vazio: recusa. Depois, com o comando desta missão já no registro, a CLI não o pega sozinha: sem comando
+  // citado a origem é indeterminada; o citado que não existe, idem; o comando do dono de outra missão é fora do escopo.
+  assert.deepEqual(recusa(pedir()), [1, false, 'sem-autoridade', 'origem-indeterminada'], 'a CLI reabriu sem autoridade')
+  const deOutra = await comandoDeReabrir(casa, 'mission-k10-outra', 4)
+  const comando = await comandoDeReabrir(casa, id, 4)
+  assert.deepEqual(recusa(pedir()), [1, false, 'sem-autoridade', 'origem-indeterminada'], 'a CLI reabriu sem comando citado')
+  assert.deepEqual(recusa(pedir('--comando', 'comando-que-nao-existe')), [1, false, 'sem-autoridade', 'origem-indeterminada'], 'comando inexistente concedeu')
+  assert.deepEqual(recusa(pedir('--comando', deOutra.id)), [1, false, 'sem-autoridade', 'fora-do-escopo'], 'o comando de outra missão concedeu a reabertura desta')
+  assert.deepEqual(banco((db) => linha(db, id)), terminal, 'sem autoridade a CLI mudou a missão')
+
+  const reaberta = pedir('--comando', comando.id)
+  assert.equal(reaberta.status, 0, JSON.stringify(reaberta.saida))
+  assert.deepEqual([reaberta.saida.ok, reaberta.saida.estado, reaberta.saida.geracao, reaberta.saida.estadoDoEfeito], [true, 'open', 5, 'aplicado'], JSON.stringify(reaberta.saida))
+  const consulta = reaberta.saida.autoridade?.consultaPreEfeito
+  assert.match(String(consulta), /^consulta-/, 'a reabertura não trouxe a consulta imediatamente antes do efeito')
+  const aberta = banco((db) => linha(db, id))
+  assert.deepEqual([aberta.estado, aberta.fechada_em, aberta.corpo.generation, aberta.corpo.lease, aberta.versao], ['open', null, 5, null, terminal.versao + 1],
+    'a reabertura precisa abrir a geração g+1 com o lease zerado')
+  const t = aberta.corpo.transitions.at(-1)
+  assert.deepEqual([t.kind, t.by, t.reason, t.origin, t.authorization, t.previousGeneration], ['reopened', 'weriton', 'faltou o anexo do relatório', 'portao', consulta, 4],
+    'a transição não gravou a consulta do avaliador como autorização')
+  // A mesma decisão com a versão lida antes é conflito e não escreve.
+  const velha = pedir('--comando', comando.id)
+  assert.deepEqual([velha.status, velha.saida.motivo], [1, 'conflito-de-versao'])
+  assert.deepEqual(banco((db) => linha(db, id)), aberta)
+}))
+
+// A divergência offline com B já terminal: B encerra a missão antes de receber o trabalho de A.
+async function divergirComTerminal(casas, id) {
+  const { a, b, levar } = casas
+  await divergir(casas, id)
+  b.banco((db) => loja.gravarMissoes(db, [missao(id, { sessionId: 'sessao-b', generation: 2, state: 'completed', updatedAt: '2026-12-26T04:00:00.000Z', currentStep: 'passo B final' })], { maquina: b.maquina }))
+  assert.equal(b.banco((db) => linha(db, id)).estado, 'completed', 'controle: B encerrou offline')
+  await levar(a, b)
+}
+
+test('K20 no reconciliador: missão terminal com conflito entre casas pendente aparece marcada terminal-com-conflito e exige reabrir; resolver continua recusando', () => comDuasCasas(async (casas) => {
+  const { b } = casas
+  const id = 'mission-k20-terminal'
+  await divergirComTerminal(casas, id)
+  const comConflito = b.banco((db) => linha(db, id))
+  const conflito = (comConflito.corpo.conflicts ?? []).find((item) => item.kind === 'entre-casas')
+  assert.deepEqual([comConflito.estado, Boolean(conflito)], ['completed', true], 'controle: terminal com conflito entre casas pendente')
+
+  const lista = b.banco((db) => loja.listarParaReconciliacao(db, { agora: '2026-12-27T00:00:00.000Z' }))
+  const item = lista.conflitos.find((c) => c.id === id)
+  assert.ok(item, 'a missão terminal com conflito entre casas não chegou ao dono')
+  assert.deepEqual([item.estado, item.marca, item.exigeReabrir, item.versao], ['completed', 'terminal-com-conflito', true, comConflito.versao])
+  assert.ok(item.falta.includes('reabertura-autorizada-antes-de-resolver'), `a terminal não diz que exige reabrir: ${JSON.stringify(item.falta)}`)
+  assert.ok(item.conflitos.some((c) => c.id === conflito.id && c.kind === 'entre-casas'), 'o conflito entre casas não veio com a terminal')
+
+  const r = b.banco((db) => loja.resolverConflitoEntreCasas(db, { missionId: id, conflitoId: conflito.id, escolha: 'local', responsavel: 'weriton', motivo: 'vale o que B fez', versaoBase: comConflito.versao, maquina: b.maquina }))
+  assert.deepEqual([r.ok, r.motivo], [false, 'terminal'], 'resolver passou a aceitar conflito em missão terminal')
+  assert.deepEqual(b.banco((db) => linha(db, id)), comConflito, 'a recusa escreveu')
+}))
+
+test('K20 no reconciliador (guarda): ativa com conflito entre casas segue listada como antes; terminal sem conflito e terminal só com conflito da própria casa não aparecem', () => comDuasCasas(async (casas) => {
+  const { a, b, levar } = casas
+  const ativa = 'mission-k20-guarda-ativa'
+  await divergir(casas, ativa)
+  await levar(a, b)
+  b.banco((db) => loja.gravarMissoes(db, [missao('mission-k20-guarda-fim', { sessionId: 'sessao-g', state: 'completed', updatedAt: '2026-12-20T10:00:00.000Z' })], { maquina: b.maquina }))
+  // Terminal com conflito só da própria casa (K8): não é o caso entre casas e não entra.
+  b.banco((db) => loja.gravarMissoes(db, [missao('mission-k20-guarda-k8', { sessionId: 'sessao-k8', state: 'completed', updatedAt: '2026-12-20T10:00:00.000Z' })], { maquina: b.maquina }))
+  b.banco((db) => db.prepare(`UPDATE missoes SET corpo = json_set(corpo, '$.conflicts', json('[{"kind":"generation","generation":1,"fields":{"currentStep":"x"}}]')) WHERE id = ?`).run('mission-k20-guarda-k8'))
+
+  const lista = b.banco((db) => loja.listarParaReconciliacao(db, { agora: '2026-12-27T00:00:00.000Z' }))
+  assert.deepEqual(lista.conflitos.map((c) => c.id), [ativa], 'a lista de conflitos mudou para a ativa ou passou a trazer terminal sem conflito entre casas')
+  const item = lista.conflitos[0]
+  assert.deepEqual(Object.keys(item).sort(), ['conflitos', 'estado', 'falta', 'geracao', 'id', 'lease', 'objetivo', 'projeto', 'ultimoMovimento', 'versao'], 'a ativa com conflito ganhou ou perdeu campos')
+  assert.deepEqual(item.falta, ['decisao-do-dono-sobre-os-campos-divergentes'])
+  assert.ok(lista.incertas.some((c) => c.id === ativa && c.motivo === 'conflito-nao-resolvido'), 'a ativa com conflito saiu das incertas')
+  for (const nome of ['candidatas', 'conflitos', 'vinculos', 'pausadas', 'esperas', 'incertas']) {
+    for (const fora of ['mission-k20-guarda-fim', 'mission-k20-guarda-k8']) {
+      assert.ok(!lista[nome].some((c) => c.id === fora), `${fora} apareceu em ${nome}`)
+    }
+  }
 }))

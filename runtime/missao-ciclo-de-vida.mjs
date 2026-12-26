@@ -13,7 +13,9 @@
 // dependia dela vem null (desconhecida), nunca vazia nem inventada.
 import { createHash } from 'node:crypto'
 
-import { executarEfeitoComAutoridade, lerRegistroAutoridade, maquinaAtual, reciboDeAutoridade } from './autoridade-efeito.mjs'
+import {
+  ORIGEM_INDETERMINADA, executarEfeitoComAutoridade, lerRegistroAutoridade, maquinaAtual, origemDoDono, reciboDeAutoridade
+} from './autoridade-efeito.mjs'
 import { comBancoDaCasa, registrarDegradacao } from './casa/banco.mjs'
 import {
   lerMissao,
@@ -272,7 +274,7 @@ export const ORIGEM_DA_REABERTURA = 'portao'
  * com geração nova, motivo, responsável e, como autorização, o ID da consulta que permitiu imediatamente antes.
  * A versão-base é conferida antes de consultar (mudou desde a leitura: recusa sem consulta) e de novo na transação.
  */
-export async function reabrirMissaoComAutoridade(casa, { missionId, versaoBase, responsavel, motivo, origem, maquina = maquinaAtual(), at } = {}) {
+export async function reabrirMissaoComAutoridade(casa, { missionId, versaoBase, responsavel, motivo, origem, concessaoCitada = null, maquina = maquinaAtual(), at } = {}) {
   let linha
   try {
     linha = comBancoDaCasa(casa, 'omni', (db) => lerMissao(db, { missionId }))
@@ -288,7 +290,8 @@ export async function reabrirMissaoComAutoridade(casa, { missionId, versaoBase, 
     efeito: { classe: 'B1', operacao: OPERACAO_REABRIR_MISSAO, fronteiras: [] },
     alvo: { recurso: RECURSO_DAS_MISSOES, ambiente: 'casa', maquina },
     origem,
-    geracao: { tipo: 'missao', id: missionId, geracao }
+    geracao: { tipo: 'missao', id: missionId, geracao },
+    ...(concessaoCitada ? { concessaoCitada } : {})
   }
   const execucao = await executarEfeitoComAutoridade(casa, {
     pedido,
@@ -301,4 +304,28 @@ export async function reabrirMissaoComAutoridade(casa, { missionId, versaoBase, 
   const autoridade = reciboDeAutoridade(execucao)
   if (!execucao.efeitoExecutado) return { ok: false, motivo: 'sem-autoridade', negadoPor: execucao.motivo, autoridade }
   return { ...execucao.resultado, autoridade, estadoDoEfeito: execucao.estado }
+}
+
+/**
+ * EN5.5d (K10): a reabertura pedida pela linha de comando (missao-reabrir). Quem roda a CLI não prova de onde
+ * veio: a origem é a do comando do dono citado (--comando), lida do registro de autoridade pelo canal em que foi
+ * registrado, nunca a que o pedido diz de si. Sem comando citado, com o citado inexistente ou com o registro
+ * ilegível, a origem é indeterminada. Em todos os casos o pedido vai ao avaliador único pela
+ * reabrirMissaoComAutoridade, que julga só o comando citado: é ele quem recusa ou permite.
+ */
+export async function reabrirMissaoPeloComandoCitado(casa, { missionId, versaoBase, responsavel, motivo, comando = null, geracaoDoComando = null, maquina = maquinaAtual(), at } = {}) {
+  let citado = null
+  if (texto(comando)) {
+    try {
+      const { comandos } = await lerRegistroAutoridade(casa)
+      citado = comandos.filter((item) => item.id === comando && (geracaoDoComando === null || item.geracao === geracaoDoComando))
+        .sort((x, y) => y.geracao - x.geracao)[0] ?? null
+    } catch (erro) {
+      registrarDegradacao(casa, 'missoes.reabrir.registro-de-autoridade', erro)
+      citado = null
+    }
+  }
+  const origem = citado ? origemDoDono(citado.canal) : { ...ORIGEM_INDETERMINADA }
+  const concessaoCitada = citado ? { id: citado.id, geracao: citado.geracao } : null
+  return reabrirMissaoComAutoridade(casa, { missionId, versaoBase, responsavel, motivo, origem, concessaoCitada, maquina, at })
 }

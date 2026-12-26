@@ -1101,6 +1101,24 @@ async function main() {
     if (resultado.ok !== true) process.exitCode = 1
     return resultado
   }
+  // EN5.5d (K10): reabrir missão terminal pela CLI só pelo avaliador único. A origem vem do comando do dono
+  // citado em --comando (o registro diz o canal); sem ele, ou sem autoridade, recusa com código 1 e nada muda.
+  if (action === 'missao-reabrir') {
+    const { options } = lerOpcoes(parts)
+    if (!options.missao) throw new Error('Use: missao-reabrir --missao <mission-...> --responsavel <quem> --motivo <por quê> --versao-base <versão lida> --comando <id do comando do dono> [--comando-geracao <n>].')
+    const { reabrirMissaoPeloComandoCitado } = await import('./missao-ciclo-de-vida.mjs')
+    const numero = (valor) => (valor === undefined ? undefined : Number(valor))
+    const resultado = await reabrirMissaoPeloComandoCitado(home, {
+      missionId: options.missao,
+      versaoBase: numero(options['versao-base']),
+      responsavel: options.responsavel,
+      motivo: options.motivo,
+      comando: options.comando ?? null,
+      geracaoDoComando: numero(options['comando-geracao']) ?? null
+    })
+    if (resultado.ok !== true) process.exitCode = 1
+    return resultado
+  }
   if (action === 'contexto') return { ok: true, context: await montarContexto(home, { intent: text }) }
   if (action === 'experiencia') {
     if (!text) throw new Error('Informe a experiência que deve ser analisada.')
