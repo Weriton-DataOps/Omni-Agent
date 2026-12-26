@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, rename, rm, stat, utimes } from 'node:fs/promises';
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, unlinkSync, writeSync } from 'node:fs';
+import { readFile, rename, rm, stat, utimes } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+// Criar e remover o arquivo da trava é síncrono de propósito: são poucas chamadas curtas, e cada ida ao
+// pool de threads do fs custa uma fatia de escalonamento sob CPU disputada (medido em 26/12/2026: remover
+// pelo caminho assíncrono levava 451 ms com 24 processos ocupando a CPU, contra 1 ms síncrono). Esse tempo
+// era posse da trava, somada à espera de todos na fila. A espera entre tentativas continua assíncrona.
 const CONTENTION_CODES = new Set(['EEXIST', 'EACCES', 'EPERM']);
 export class LocalJsonLockTimeoutError extends Error {
     path;
@@ -67,23 +72,28 @@ export class NodeLocalFileLock {
         }
     }
     async acquire(lockPath) {
-        await mkdir(dirname(lockPath), { recursive: true });
+        mkdirSync(dirname(lockPath), { recursive: true });
         const deadline = Date.now() + this.acquisitionTimeoutMs;
         while (true) {
             const token = randomUUID();
             const document = { token, pid: process.pid, acquiredAt: new Date().toISOString() };
             try {
-                const handle = await open(lockPath, 'wx', 0o600);
+                const descriptor = openSync(lockPath, 'wx', 0o600);
                 try {
-                    await handle.writeFile(`${JSON.stringify(document)}\n`, 'utf8');
-                    await handle.sync();
+                    writeSync(descriptor, `${JSON.stringify(document)}\n`, null, 'utf8');
+                    fsyncSync(descriptor);
                 }
                 catch (error) {
-                    await handle.close().catch(() => undefined);
+                    try {
+                        closeSync(descriptor);
+                    }
+                    catch {
+                        // O descritor pode já estar inválido; a remoção abaixo é o que importa.
+                    }
                     await this.removeCreatedLock(lockPath, deadline);
                     throw error;
                 }
-                await handle.close();
+                closeSync(descriptor);
                 return this.heldLock(lockPath, token);
             }
             catch (error) {
@@ -148,10 +158,10 @@ export class NodeLocalFileLock {
         const deadline = Date.now() + this.acquisitionTimeoutMs;
         while (true) {
             try {
-                const current = parseLockDocument(await readFile(lockPath, 'utf8'));
+                const current = parseLockDocument(readFileSync(lockPath, 'utf8'));
                 if (current?.token !== token)
                     return;
-                await rm(lockPath);
+                unlinkSync(lockPath);
                 return;
             }
             catch (error) {
@@ -168,7 +178,7 @@ export class NodeLocalFileLock {
     async removeCreatedLock(lockPath, deadline) {
         while (true) {
             try {
-                await rm(lockPath, { force: true });
+                rmSync(lockPath, { force: true });
                 return;
             }
             catch (error) {

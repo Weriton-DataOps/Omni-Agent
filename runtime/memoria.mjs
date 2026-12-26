@@ -7,8 +7,10 @@ import { basename, isAbsolute, join, resolve } from 'node:path'
 import { acquireLocalFileLock } from '../dist/adapters/local-json/node-local-file-lock.js'
 import {
   arquivoDoBanco,
+  ativarConexaoPorProcesso,
   carregarSqlite,
   comBancoDaCasa,
+  conexaoPorProcessoAtiva,
   fotografarBanco,
   pastaDoBanco,
   registrarDegradacao,
@@ -19,6 +21,7 @@ import {
   ARQUIVO_MEMORIA,
   idsDeLapidesDaMemoria,
   ingerirMemoria,
+  lerEsqueletoDaMemoria,
   lerMemoriaDoBanco,
   restaurarMemoriaNoBanco,
   salvarMemoria,
@@ -496,9 +499,11 @@ function manutencaoVencida(memoria, policy, agora) {
 // OMNI_CASA_SEM_SQLITE=1) ou com o banco fora do ar, a memória segue só no arquivo, como sempre
 // foi, e a falha do banco vai para degradacoes.jsonl; na volta, o banco ingere o arquivo.
 //
-// Invariante: toda carga e gravação de memória, desta versão e das anteriores, acontece dentro de
-// memory.lock. Por isso a ingestão não confere de novo o hash do banco dentro da transação:
-// ninguém mexe na memória entre a leitura do arquivo e a gravação.
+// Invariante: toda carga que pode gravar (reescrever a projeção, ingerir, migrar, manter) e toda gravação
+// de memória, desta versão e das anteriores, acontecem dentro de memory.lock. Por isso a ingestão não
+// confere de novo o hash do banco dentro da transação: ninguém mexe na memória entre a leitura do arquivo
+// e a gravação. A única carga fora da trava é a leitura da memória em dia (lerEmDiaSemTrava), que não
+// grava nada e, na menor dúvida, devolve null e cede ao caminho com trava.
 
 function carimbo() {
   return new Date().toISOString().replace(/[^0-9]/g, '')
@@ -750,12 +755,59 @@ async function adquirirTrava(casa) {
     sairDaFila()
     throw erro
   }
+  // Uma conexão com o omni.db para a seção crítica inteira: a carga e a gravação usam a mesma, em vez de
+  // abrir, conferir o esquema e fechar (com checkpoint do WAL) duas vezes com a trava na mão. Ela fecha
+  // depois de soltar a trava, porque o checkpoint do fechamento é do SQLite e não precisa de memory.lock;
+  // antes de a fila do processo andar, para o próximo daqui não herdar uma conexão que vai fechar. Quem já
+  // ligou a conexão por processo (o executável do hook) segue com a dele, que não é desligada aqui.
+  const desligarConexao = conexaoPorProcessoAtiva() ? null : ativarConexaoPorProcesso()
   return async () => {
     try {
       await lock.release()
     } finally {
-      sairDaFila()
+      try {
+        if (desligarConexao) desligarConexao()
+      } finally {
+        sairDaFila()
+      }
     }
+  }
+}
+
+// Leitura da memória em dia sem a trava de escrita (o UserPromptSubmit lê a cada turno). Só vale quando
+// o arquivo é exatamente a versão corrente do banco, interpreta sem migração e a manutenção não venceu:
+// aí não há nada a gravar. O gravador comita no banco antes de trocar o arquivo por rename, então ler o
+// hash do banco e depois o arquivo dá par igual (a versão confirmada no instante da leitura do banco, que
+// o arquivo ainda espelha) ou par diferente.
+// Qualquer outra situação (diferente, externa, sem arquivo, banco fora do ar, sem node:sqlite, migração,
+// manutenção vencida) devolve null e a carga segue pelo caminho com trava, que decide e grava.
+// Versão e manutenção são decididas pelo esqueleto que o banco guarda (o mesmo store do texto corrente),
+// antes de ler o arquivo: quando a resposta já é "vai pela trava", o turno não lê memory.json duas vezes.
+async function lerEmDiaSemTrava(casa) {
+  if (!sqliteDisponivel()) return null
+  let banco
+  try {
+    banco = comBancoDaCasa(casa, 'omni', (db) => ({ sha: shaDaMemoriaNoBanco(db), esqueleto: lerEsqueletoDaMemoria(db) }))
+  } catch {
+    return null
+  }
+  if (banco.sha === null || banco.esqueleto?.schemaVersion !== MEMORY_SCHEMA_VERSION) return null
+  const policy = await lerPoliticaManutencao()
+  if (manutencaoVencida(banco.esqueleto, policy, new Date().toISOString())) return null
+  const arquivo = caminhoDaMemoria(casa)
+  const fonte = lerSeExistir(arquivo)
+  if (fonte === null || sha256(fonte) !== banco.sha) return null
+  const lida = interpretarMemoria(fonte, arquivo)
+  if (lida.erro || lida.migratedFrom !== null) return null
+  return {
+    result: 'ready',
+    migratedFrom: null,
+    migrationBackupCreated: false,
+    reconciliation: null,
+    databaseBackup: null,
+    schemaVersion: lida.memory.schemaVersion,
+    maintenance: { policy: policy.policy, ran: false, actions: [] },
+    memory: lida.memory
   }
 }
 
@@ -787,6 +839,8 @@ async function gravar(casa, memoria) {
 }
 
 export async function prepararMemoria(casa) {
+  const emDia = await lerEmDiaSemTrava(casa)
+  if (emDia) return emDia
   const liberar = await adquirirTrava(casa)
   try {
     const carregada = await carregarSemTrava(casa)

@@ -29,6 +29,12 @@ export function shaDaMemoriaNoBanco(db) {
   return lerMeta(db, 'texto_sha256')
 }
 
+// O documento sem as raias (schemaVersion, store): a leitura sem trava decide por ele, sem ler as linhas.
+export function lerEsqueletoDaMemoria(db) {
+  const esqueleto = lerMeta(db, 'esqueleto')
+  return esqueleto === null ? null : JSON.parse(esqueleto)
+}
+
 export function lerMemoriaDoBanco(db) {
   const esqueleto = lerMeta(db, 'esqueleto')
   if (esqueleto === null) return null
