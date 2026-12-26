@@ -8,6 +8,7 @@
 
 import { createHash } from 'node:crypto'
 
+import { decidirTransicao, estadoCanonico } from '../fundacao/estados.mjs'
 import { dormente, marcoDeMovimento, regrideTerminal } from '../missao-projeto.mjs'
 import { agoraIso, maquinaAtual, transacao, uuidv7 } from './banco.mjs'
 
@@ -125,7 +126,8 @@ function vincular(lista, sessionId, em) {
 // esperas resolvidas, progresso da pulsação, histórico de transições, conflitos resolvidos e a decisão de
 // manter. A gravação inteira do ciclo não as conhece: não as apaga nem as declara (uma sessão não se dá pausa
 // nem resolve espera por gravação).
-const CAMPOS_DA_LOJA = ['pause', 'waiting', 'resolvedWaits', 'progress', 'transitions', 'resolvedConflicts', 'keptBy']
+// EN5.5d (K10): as anotações (escrita sobre terminal) também são só da loja.
+const CAMPOS_DA_LOJA = ['pause', 'waiting', 'resolvedWaits', 'progress', 'transitions', 'resolvedConflicts', 'keptBy', 'annotations']
 const pausada = (corpo) => objeto(corpo?.pause)
 const emEspera = (corpo) => objeto(corpo?.waiting)
 
@@ -219,9 +221,41 @@ function anexarConflito(p, missionId, atual, { sessionId, generation, campos, em
   return Number(p.soCorpo.run(corpo, missionId, atual.versao).changes) === 1
 }
 
+/**
+ * EN5.5d (K10; AC32, AC09): a escrita NOVA do ciclo sobre missão terminal não reabre: vira ANOTAÇÃO no corpo
+ * da linha (annotations), pelo mesmo contrato de estados único das execuções do Actions (decidirTransicao:
+ * terminal com gatilho que não é reabertura só anota). Estado, fechada_em, campos vivos, lease e atualizado_em
+ * ficam; só a versão sobe. "Nova": mais recente que a linha (a cópia antiga não anota) e atribuível a uma
+ * sessão (sem sessionId segue só recusada, como no conflito). Idempotente pelo conteúdo (missão, escritor,
+ * geração, estado escrito e campos divergentes): a mesma cópia ativa reenviada a cada turno anota uma vez.
+ * Reabrir é só reabrirMissao: intenção distinta, autorizada, com transição e geração nova.
+ */
+function anotarEscritaEmTerminal(p, atual, n) {
+  const novo = corpoDe(n.corpo)
+  const sessionId = textoOuNull(novo.sessionId)
+  if (!sessionId || n.atualizadoEm <= atual.atualizado_em) return false
+  const gravado = corpoDe(atual.corpo)
+  const geracao = geracaoDe(gravado) ?? 1
+  const veredito = decidirTransicao({ perfil: 'missao', estado: estadoCanonico('missao', atual.estado), geracao },
+    { para: estadoCanonico('missao', n.estado), gatilho: 'resposta', origem: 'omni', geracao: geracaoDe(novo) ?? geracao })
+  if (veredito.decisao !== 'anotar') return false
+  const vigentes = camposDoCorpo(atual.objetivo, gravado)
+  const campos = camposDoCorpo(n.objetivo, novo)
+  const divergentes = Object.fromEntries(CAMPOS_DE_CONFLITO.filter((campo) => !mesmoValor(campos[campo], vigentes[campo])).map((campo) => [campo, campos[campo]]))
+  const id = md5(`${n.id}|${sessionId}|${geracaoDe(novo) ?? ''}|${n.estado}|${JSON.stringify(divergentes)}`).slice(0, 24)
+  const anotacoes = listaDe(gravado.annotations)
+  if (anotacoes.some((item) => item.id === id)) return false
+  const anotacao = {
+    id, kind: 'escrita-sobre-terminal', reason: veredito.motivo, sessionId, generation: geracaoDe(novo), storedGeneration: geracaoDe(gravado),
+    storedState: atual.estado, writtenState: n.estado, at: n.atualizadoEm, fields: divergentes, baseVersion: atual.versao
+  }
+  return Number(p.soCorpo.run(JSON.stringify({ ...gravado, annotations: ultimos([...anotacoes, anotacao]) }), n.id, atual.versao).changes) === 1
+}
+
 function gravarUmaMissao(p, n0, maquina, { versaoInicial = 1, comEvento = true } = {}) {
   const atual = p.atual.get(n0.id)
-  if (atual && regrideTerminal(atual.estado, n0.estado)) return 'duplicada'
+  // EN5.5d (K10): a importação do PG (comEvento=false) não anota; o ciclo anota a escrita nova (conta como duplicada).
+  if (atual && regrideTerminal(atual.estado, n0.estado)) return comEvento && anotarEscritaEmTerminal(p, atual, n0) ? 'anotada' : 'duplicada'
   // EN5.5c (K7): missão pausada não volta a andar por gravação do ciclo nem da sincronização; só a retomada
   // explícita tira a pausa. O que a sessão mudou depois da pausa vira conflito explícito, nunca perda calada.
   if (atual && pausada(corpoDe(atual.corpo))) return registrarConflito(p, atual, n0) ? 'conflito' : 'duplicada'
@@ -448,29 +482,32 @@ const instanteDepois = (atualizadoEm, at) => (iso(at) && iso(at) > atualizadoEm 
 /**
  * Executa uma transição do dono numa transação (BEGIN IMMEDIATE). `aplicar({ linha, corpo, quando })` devolve
  * a recusa ({ ok: false, motivo }) ou { estado, corpo, tipo, kind }. A versão lida tem de ser a versão-base
- * (senão 'conflito-de-versao', com as duas versões); terminal não transita (reabrir é da EN5.5d).
+ * (senão 'conflito-de-versao', com as duas versões); terminal não transita, salvo `doTerminal` (EN5.5d: a
+ * reabertura, que o contrato de estados decide em `aplicar`). `mudanca.transicao` acrescenta campos ao registro
+ * da transição; `mudanca.objetivo` troca o objetivo (resolução de conflito entre casas).
  */
-function transicaoDoDono(db, { missionId, responsavel, motivo, versaoBase, at, maquina }, aplicar) {
+function transicaoDoDono(db, { missionId, responsavel, motivo, versaoBase, at, maquina }, aplicar, { doTerminal = false } = {}) {
   return transacao(db, () => {
     const linha = db.prepare('SELECT id, objetivo, estado, prioridade, corpo, criado_em, atualizado_em, versao FROM missoes WHERE id = ? AND apagado_em IS NULL').get(missionId)
     if (!linha) return { ok: false, motivo: 'inexistente' }
     if (linha.versao !== versaoBase) return { ok: false, motivo: 'conflito-de-versao', versaoBase, versaoAtual: linha.versao }
-    if (!ESTADOS_ATIVOS.includes(linha.estado)) return { ok: false, motivo: 'terminal', estado: linha.estado }
+    if (!doTerminal && !ESTADOS_ATIVOS.includes(linha.estado)) return { ok: false, motivo: 'terminal', estado: linha.estado }
     const corpo = corpoDe(linha.corpo)
     const quando = instanteDepois(linha.atualizado_em, at)
     const mudanca = aplicar({ linha, corpo, quando })
     if (mudanca.ok === false) return mudanca
     const estado = mudanca.estado ?? linha.estado
-    const transicao = { kind: mudanca.kind, by: textoDoDono(responsavel, 1, 160), reason: textoDoDono(motivo, 1, 400), at: quando, baseVersion: versaoBase }
+    const transicao = { kind: mudanca.kind, by: textoDoDono(responsavel, 1, 160), reason: textoDoDono(motivo, 1, 400), at: quando, baseVersion: versaoBase, ...(mudanca.transicao ?? {}) }
     const novoCorpo = { ...mudanca.corpo, transitions: ultimos([...listaDe(corpo.transitions), transicao]) }
     const fechadaEm = FECHADOS.has(estado) ? quando : null
-    const troca = db.prepare('UPDATE missoes SET estado = ?, corpo = ?, fechada_em = ?, atualizado_em = ?, versao = versao + 1 WHERE id = ? AND versao = ?')
-      .run(estado, JSON.stringify(novoCorpo), fechadaEm, quando, missionId, versaoBase)
+    const objetivo = typeof mudanca.objetivo === 'string' && mudanca.objetivo.length >= 3 ? mudanca.objetivo : linha.objetivo
+    const troca = db.prepare('UPDATE missoes SET objetivo = ?, estado = ?, corpo = ?, fechada_em = ?, atualizado_em = ?, versao = versao + 1 WHERE id = ? AND versao = ?')
+      .run(objetivo, estado, JSON.stringify(novoCorpo), fechadaEm, quando, missionId, versaoBase)
     if (Number(troca.changes) !== 1) return { ok: false, motivo: 'conflito-de-versao', versaoBase, versaoAtual: null }
     // O corpo do evento não leva o sessionId do escritor do ciclo: a transição do dono não é versão-base de sessão.
     db.prepare('INSERT OR IGNORE INTO missao_eventos (id, missao_id, tipo, corpo, em, origem_maquina) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(`mission-event-${md5(`${missionId}|${mudanca.kind}|${quando}`)}`, missionId, mudanca.tipo, JSON.stringify({ transition: transicao, state: estado, version: versaoBase + 1 }), quando, maquina)
-    return { ok: true, missionId, estado, versao: versaoBase + 1, transicao }
+      .run(`mission-event-${md5(`${missionId}|${mudanca.kind}|${quando}`)}`, missionId, mudanca.tipo, JSON.stringify({ transition: transicao, state: estado, version: versaoBase + 1, generation: geracaoDe(novoCorpo) }), quando, maquina)
+    return { ok: true, missionId, estado, versao: versaoBase + 1, geracao: geracaoDe(novoCorpo), transicao }
   })
 }
 
@@ -591,6 +628,225 @@ export function reconciliarMissao(db, { missionId, acao, responsavel, motivo, ve
   })
 }
 
+/**
+ * EN5.5d (K10; AC32, AC09): reabertura é intenção distinta, nunca uma gravação mais nova. Só de estado terminal,
+ * com responsável, motivo e versão-base, e só se o contrato de estados único aceitar (decidirTransicao, gatilho
+ * reabertura: origem autorizada, autorização registrada e geração seguinte). Grava a transição 'reopened' com
+ * de onde veio, a origem, a autorização e a geração nova; a missão volta 'open', sem lease e sem fechada_em, com
+ * geração + 1: quem escrevia com a geração antiga fica cercado (recusaPorGeracao) e a posse nova nasce só pela
+ * aquisição (adquirirLeaseDaMissao). Quem chama de fora passa pelo avaliador (reabrirMissaoComAutoridade, que
+ * grava como autorização o ID da consulta que permitiu).
+ */
+export function reabrirMissao(db, { missionId, responsavel, motivo, versaoBase, origem = null, autorizacao = null, at = agoraIso(), maquina = maquinaAtual() } = {}) {
+  const recusa = recusaDoDono({ responsavel, motivo, versaoBase })
+  if (recusa) return recusa
+  return transicaoDoDono(db, { missionId, responsavel, motivo, versaoBase, at, maquina }, ({ linha, corpo }) => {
+    const geracao = geracaoDe(corpo) ?? 1
+    const veredito = decidirTransicao({ perfil: 'missao', estado: estadoCanonico('missao', linha.estado), geracao },
+      { para: 'na-fila', gatilho: 'reabertura', origem, autorizacao, geracao, geracaoNova: geracao + 1 })
+    if (veredito.decisao !== 'aplicar') return { ok: false, motivo: veredito.motivo }
+    return {
+      kind: 'reopened', tipo: 'updated', estado: 'open',
+      corpo: { ...corpo, generation: geracao + 1, lease: null },
+      transicao: { fromState: linha.estado, generation: geracao + 1, previousGeneration: geracao, origin: origem, authorization: autorizacao }
+    }
+  }, { doTerminal: true })
+}
+
+/**
+ * EN5.5d (K20; AC27, AC32): resolução explícita do conflito entre casas (offline), pelo dono, com responsável,
+ * motivo e versão-base. `escolha`: 'local' fica com o que esta casa tem; 'recebida' aplica os campos e o estado
+ * que a outra casa tinha (guardados no conflito). Nas duas, a geração vai a max(local, recebida) + 1 e o lease
+ * fica livre: o token novo é maior que tudo o que qualquer das duas casas emitiu, então o escritor antigo de
+ * qualquer lado é recusado (cerco por geração). O conflito vai para resolvedConflicts com a escolha. Terminal
+ * não se resolve aqui (o terminal só sai pela reabertura autorizada).
+ */
+export function resolverConflitoEntreCasas(db, { missionId, conflitoId, escolha, responsavel, motivo, versaoBase, at = agoraIso(), maquina = maquinaAtual() } = {}) {
+  const recusa = recusaDoDono({ responsavel, motivo, versaoBase })
+  if (recusa) return recusa
+  if (!['local', 'recebida'].includes(escolha)) return { ok: false, motivo: 'escolha-desconhecida', escolhas: ['local', 'recebida'] }
+  const quem = textoDoDono(responsavel, 1, 160)
+  const porque = textoDoDono(motivo, 3, 400)
+  return transicaoDoDono(db, { missionId, responsavel, motivo, versaoBase, at, maquina }, ({ corpo, quando }) => {
+    const conflitos = listaDe(corpo.conflicts)
+    const conflito = conflitos.find((item) => item.id === conflitoId && item.kind === 'entre-casas')
+    if (!conflito) return { ok: false, motivo: 'sem-conflito-entre-casas' }
+    const recebida = objeto(conflito.received) ? conflito.received : {}
+    const geracao = Math.max(geracaoDe(corpo) ?? 1, geracaoDe(recebida) ?? 1) + 1
+    const resolvido = { ...conflito, resolvedBy: quem, resolvedAt: quando, resolution: porque, choice: escolha }
+    const base = {
+      ...corpo,
+      conflicts: conflitos.filter((item) => item.id !== conflitoId),
+      resolvedConflicts: ultimos([...listaDe(corpo.resolvedConflicts), resolvido]),
+      generation: geracao,
+      lease: null
+    }
+    if (base.conflicts.length === 0) delete base.conflicts
+    const transicao = { choice: escolha, conflictId: conflitoId, generation: geracao, fromMachine: textoOuNull(conflito.machine) }
+    if (escolha === 'local') return { kind: 'offline-conflict-resolved', tipo: 'reconciled', estado: undefined, corpo: base, transicao }
+    const campos = objeto(recebida.fields) ? recebida.fields : {}
+    for (const campo of CAMPOS_DE_CONFLITO.filter((item) => item !== 'objective' && Object.hasOwn(campos, item))) base[campo] = campos[campo]
+    // A pausa e a espera desta casa só saem pela retomada e pela resolução explícitas: com elas, ativo vira bloqueada.
+    const ativa = ESTADOS_ATIVOS.includes(recebida.state)
+    const estado = ativa && (pausada(corpo) || emEspera(corpo)) ? 'blocked' : (ativa || FECHADOS.has(recebida.state) ? recebida.state : undefined)
+    return { kind: 'offline-conflict-resolved', tipo: 'reconciled', estado, objetivo: textoOuNull(campos.objective), corpo: base, transicao }
+  })
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// EN5.5d · duas casas (K20; AC27, AC32). A missão que viaja no pacote da casa (EN4.5) não substitui a linha
+// da outra casa: une-se a ela pela HISTÓRIA, nunca pelo relógio. A história de uma missão é o conjunto dos IDs
+// dos eventos dela (toda mudança de estado, campo, lease ou geração deixa evento; o que muda sem evento são só
+// listas que crescem: sessões vinculadas, conflitos e anotações, unidas por ID). Por missão:
+// - só no pacote: entra inteira, com os eventos ('nova');
+// - história local contida na recebida e maior: a recebida é sucessora e entra ('avancada'), com cerco por
+//   geração (a recebida nunca tem geração menor) e terminal que só volta a ativo com geração maior (reabertura);
+// - história recebida contida na local: a local já é sucessora ('superada'); só as listas se unem;
+// - mesmas histórias: só as listas se unem ('igual' ou 'mesclada');
+// - histórias divergentes (as duas casas mexeram offline): CONFLITO EXPLÍCITO entre casas na linha local, com o
+//   estado, os campos, a geração e o lease da outra casa e os eventos que só ela tem; nada local muda, os
+//   eventos recebidos entram (a divergência fica vista uma vez) e a escolha é do dono (resolverConflitoEntreCasas).
+// Tudo numa transação; o recibo (contagens, máquina e sha256 do pacote) entra em _importacoes na mesma transação.
+// ---------------------------------------------------------------------------------------------------------
+
+const COLUNAS_MISSAO = ['id', 'objetivo', 'estado', 'prioridade', 'corpo', 'fechada_em', 'origem_maquina', 'criado_em', 'atualizado_em', 'versao', 'apagado_em']
+const COLUNAS_EVENTO = ['id', 'missao_id', 'tipo', 'corpo', 'em', 'origem_maquina']
+
+function unirPorChave(a, b, chave) {
+  const vistos = new Set(a.map((item) => item[chave]))
+  return ultimos([...a, ...b.filter((item) => !vistos.has(item[chave]))])
+}
+
+// As listas que crescem sem evento, unidas por ID; conflito já resolvido (resolvedConflicts) não volta.
+function unirListas(alvo, outro) {
+  const corpo = { ...alvo }
+  const vinculadas = unirPorChave(listaDe(alvo.linkedSessions), listaDe(outro.linkedSessions), 'sessionId')
+  if (vinculadas.length > 0) corpo.linkedSessions = vinculadas
+  const resolvidos = new Set(listaDe(alvo.resolvedConflicts).map((item) => item.id))
+  const conflitos = unirPorChave(listaDe(alvo.conflicts), listaDe(outro.conflicts), 'id').filter((item) => !resolvidos.has(item.id))
+  if (conflitos.length > 0) corpo.conflicts = conflitos
+  else delete corpo.conflicts
+  const anotacoes = unirPorChave(listaDe(alvo.annotations), listaDe(outro.annotations), 'id')
+  if (anotacoes.length > 0) corpo.annotations = anotacoes
+  return corpo
+}
+
+const contem = (maior, menor) => [...menor].every((id) => maior.has(id))
+
+function conflitoEntreCasas(missionId, local, recebida, soNoPacote, origem) {
+  const corpoLocal = corpoDe(local.corpo)
+  const corpoRecebido = corpoDe(recebida.corpo)
+  const vigentes = camposDoCorpo(local.objetivo, corpoLocal)
+  const campos = camposDoCorpo(recebida.objetivo, corpoRecebido)
+  const divergentes = Object.fromEntries(CAMPOS_DE_CONFLITO.filter((campo) => !mesmoValor(campos[campo], vigentes[campo])).map((campo) => [campo, campos[campo]]))
+  return {
+    id: md5(`${missionId}|entre-casas|${origem.maquina ?? ''}|${soNoPacote.join(',')}`).slice(0, 24),
+    kind: 'entre-casas',
+    machine: origem.maquina ?? null,
+    sessionId: textoOuNull(corpoRecebido.sessionId),
+    generation: geracaoDe(corpoRecebido),
+    storedGeneration: geracaoDe(corpoLocal),
+    storedLease: textoOuNull(corpoLocal.lease?.sessionId),
+    at: recebida.atualizado_em,
+    fields: divergentes,
+    baseVersion: local.versao,
+    writerBaseVersion: null,
+    eventsOnlyInPackage: soNoPacote,
+    received: { state: recebida.estado, generation: geracaoDe(corpoRecebido), lease: textoOuNull(corpoRecebido.lease?.sessionId), updatedAt: recebida.atualizado_em, fields: campos },
+    package: origem.sha256 ?? null
+  }
+}
+
+/**
+ * Une as missões recebidas de outra casa (linhas e eventos crus do omni.db do pacote) ao omni.db desta casa,
+ * pelas regras acima. Devolve { contagens, porMissao: [{ id, resultado }] }. `recibo` ({ fonte, fonteSha256 })
+ * grava a importação em _importacoes na mesma transação.
+ */
+export function unirMissoesRecebidas(db, { missoes = [], eventos = [], origem = {}, recibo = null, maquina = maquinaAtual(), agora = agoraIso() } = {}) {
+  const contagens = { novas: 0, avancadas: 0, superadas: 0, iguais: 0, mescladas: 0, conflitos: 0, recusadas: 0 }
+  const porMissao = []
+  transacao(db, () => {
+    const atual = db.prepare(`SELECT ${COLUNAS_MISSAO.join(', ')} FROM missoes WHERE id = ?`)
+    const idsDosEventos = db.prepare('SELECT id FROM missao_eventos WHERE missao_id = ?')
+    const inserir = db.prepare(`INSERT INTO missoes (${COLUNAS_MISSAO.join(', ')}) VALUES (${COLUNAS_MISSAO.map(() => '?').join(', ')})`)
+    const avancar = db.prepare(`UPDATE missoes SET objetivo = ?, estado = ?, prioridade = ?, corpo = ?, fechada_em = ?, atualizado_em = ?, apagado_em = ?,
+      versao = versao + 1 WHERE id = ? AND versao = ?`)
+    const soCorpo = db.prepare('UPDATE missoes SET corpo = ?, versao = versao + 1 WHERE id = ? AND versao = ?')
+    const evento = db.prepare(`INSERT OR IGNORE INTO missao_eventos (${COLUNAS_EVENTO.join(', ')}) VALUES (${COLUNAS_EVENTO.map(() => '?').join(', ')})`)
+    const eventosPorMissao = new Map()
+    for (const e of eventos) {
+      if (!objeto(e) || typeof e.missao_id !== 'string') continue
+      if (!eventosPorMissao.has(e.missao_id)) eventosPorMissao.set(e.missao_id, [])
+      eventosPorMissao.get(e.missao_id).push(e)
+    }
+    const trocar = (linha, corpo) => Number(soCorpo.run(JSON.stringify(corpo), linha.id, linha.versao).changes) === 1
+    const marcar = (id, resultado) => { contagens[resultado] += 1; porMissao.push({ id, resultado }) }
+    for (const recebida of missoes) {
+      if (!objeto(recebida) || typeof recebida.id !== 'string' || !RE_MISSAO.test(recebida.id)) { contagens.recusadas += 1; continue }
+      const id = recebida.id
+      const seus = eventosPorMissao.get(id) ?? []
+      const entrarEventos = () => { for (const e of seus) evento.run(...COLUNAS_EVENTO.map((coluna) => e[coluna])) }
+      const local = atual.get(id)
+      if (!local) {
+        inserir.run(...COLUNAS_MISSAO.map((coluna) => recebida[coluna]))
+        entrarEventos()
+        marcar(id, 'novas')
+        continue
+      }
+      const historiaLocal = new Set(idsDosEventos.all(id).map((linha) => linha.id))
+      const historiaRecebida = new Set(seus.map((e) => e.id))
+      const corpoLocal = corpoDe(local.corpo)
+      const corpoRecebido = corpoDe(recebida.corpo)
+      const mesmaHistoria = historiaLocal.size === historiaRecebida.size && contem(historiaLocal, historiaRecebida)
+      if (!mesmaHistoria && contem(historiaRecebida, historiaLocal)) {
+        // A recebida é sucessora. Cerco: geração menor nunca entra; terminal só volta a ativo com geração maior.
+        const geracaoLocal = geracaoDe(corpoLocal) ?? 1
+        const geracaoRecebida = geracaoDe(corpoRecebido) ?? 1
+        const reabreSemGeracao = FECHADOS.has(local.estado) && !FECHADOS.has(recebida.estado) && geracaoRecebida <= geracaoLocal
+        if (geracaoRecebida < geracaoLocal || reabreSemGeracao) { marcar(id, 'recusadas'); continue }
+        // A outra casa registrou a divergência com ESTA casa e o dono ainda não decidiu: a versão de lá não passa por
+        // cima da daqui. O conflito vem espelhado (mesmo ID, do ponto de vista daqui); decidir em qualquer das duas
+        // casas resolve nas duas (o ID resolvido não volta na união).
+        const resolvidosAqui = new Set(listaDe(corpoLocal.resolvedConflicts).map((item) => item.id))
+        const sobreEstaCasa = listaDe(corpoRecebido.conflicts).filter((item) => item.kind === 'entre-casas' && item.machine === maquina && !resolvidosAqui.has(item.id))
+        if (sobreEstaCasa.length > 0) {
+          const soNoPacote = [...historiaRecebida].filter((e) => !historiaLocal.has(e)).sort()
+          const espelhos = sobreEstaCasa.map((item) => ({ ...conflitoEntreCasas(id, local, recebida, soNoPacote, origem), id: item.id }))
+          trocar(local, unirListas({ ...corpoLocal, conflicts: unirPorChave(listaDe(corpoLocal.conflicts), espelhos, 'id') }, corpoRecebido))
+          entrarEventos()
+          marcar(id, 'conflitos')
+          continue
+        }
+        const corpo = unirListas(corpoRecebido, corpoLocal)
+        avancar.run(recebida.objetivo, recebida.estado, recebida.prioridade, JSON.stringify(corpo), recebida.fechada_em, recebida.atualizado_em, recebida.apagado_em, id, local.versao)
+        entrarEventos()
+        marcar(id, 'avancadas')
+        continue
+      }
+      if (mesmaHistoria || contem(historiaLocal, historiaRecebida)) {
+        const corpo = unirListas(corpoLocal, corpoRecebido)
+        const mudou = !mesmoValor(corpo, corpoLocal)
+        if (mudou) trocar(local, corpo)
+        marcar(id, mesmaHistoria ? (mudou ? 'mescladas' : 'iguais') : 'superadas')
+        continue
+      }
+      // Divergência offline: conflito explícito, nada local muda; os eventos recebidos entram (vistos uma vez).
+      const soNoPacote = [...historiaRecebida].filter((e) => !historiaLocal.has(e)).sort()
+      const conflito = conflitoEntreCasas(id, local, recebida, soNoPacote, origem)
+      const corpo = unirListas(corpoLocal, corpoRecebido)
+      if (!listaDe(corpo.conflicts).some((item) => item.id === conflito.id)) corpo.conflicts = ultimos([...listaDe(corpo.conflicts), conflito])
+      trocar(local, corpo)
+      entrarEventos()
+      marcar(id, 'conflitos')
+    }
+    if (recibo) {
+      db.prepare('INSERT INTO _importacoes (id, tipo, fonte, fonte_sha256, contagens, origem_maquina, feita_em) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(uuidv7(), 'missoes-entre-casas', String(recibo.fonte ?? ''), String(recibo.fonteSha256 ?? ''), JSON.stringify({ ...contagens, origem: origem.maquina ?? null }), maquina, agora)
+    }
+  })
+  return { contagens, porMissao }
+}
+
 // EN5.5 (K9): motivos estáveis da lista de candidatas a encerramento.
 export const MOTIVO_FORA_DO_CICLO = 'fora-do-ciclo-local'
 export const MOTIVO_PARADA = 'parada-ha-mais-de-30-dias'
@@ -627,6 +883,7 @@ export function listarCandidatasAEncerramento(db, { idsVivos = [], maisAntiga = 
  * - vinculos: sessões vinculadas além da dona (K4);
  * - pausadas e esperas: o motivo da pausa; a dependência ou decisão e a data de reavaliação (só informa);
  * - incertas: lease de sessão sem sinal há mais de 30 dias (dormente) e linhas com conflito não resolvido.
+ * Terminais só entram em `conflitos`, e só com conflito entre casas pendente (marca 'terminal-com-conflito').
  */
 export function listarParaReconciliacao(db, { idsVivos = [], maisAntiga = null, agora = agoraIso() } = {}) {
   const linhas = db.prepare(`SELECT id, objetivo, estado, corpo, criado_em, atualizado_em, versao FROM missoes WHERE ${SQL_ATIVAS} ORDER BY id`).all()
@@ -668,6 +925,23 @@ export function listarParaReconciliacao(db, { idsVivos = [], maisAntiga = null, 
     if (base.lease !== null && dormente({ payload: corpo, updatedAt: l.atualizado_em }, agora)) {
       incertas.push({ ...base, motivo: 'lease-sem-sinal', falta: ['sinal-da-sessao-dona-do-lease', 'decisao-do-dono-liberar-lease-ou-encerrar'] })
     }
+  }
+  // EN5.5d (K20 com K10): a missão terminal com conflito entre casas pendente também chega ao dono, marcada
+  // 'terminal-com-conflito': resolverConflitoEntreCasas recusa terminal, então ela exige a reabertura autorizada
+  // (reabrirMissaoComAutoridade) antes da resolução. Terminal sem conflito entre casas não entra.
+  const terminais = db.prepare(`SELECT id, objetivo, estado, corpo, criado_em, atualizado_em, versao FROM missoes
+    WHERE apagado_em IS NULL AND estado IN (${[...FECHADOS].map((estado) => `'${estado}'`).join(', ')}) AND instr(corpo, '"entre-casas"') > 0 ORDER BY id`).all()
+  for (const l of terminais) {
+    const corpo = corpoDe(l.corpo)
+    const lista = listaDe(corpo.conflicts)
+    if (!lista.some((item) => item.kind === 'entre-casas')) continue
+    conflitos.push({
+      ...sabido(l, corpo),
+      conflitos: lista,
+      marca: 'terminal-com-conflito',
+      exigeReabrir: true,
+      falta: ['reabertura-autorizada-antes-de-resolver', 'decisao-do-dono-sobre-os-campos-divergentes']
+    })
   }
   return { candidatas, conflitos, vinculos, pausadas, esperas, incertas }
 }
