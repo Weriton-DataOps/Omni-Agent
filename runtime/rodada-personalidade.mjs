@@ -333,9 +333,11 @@ export async function avaliarRodadaPersonalidade({
   provenance,
   adjustments,
   judgeDiagnostics,
+  evaluation,
   at
 } = {}) {
   const plan = await criarPlanoRodadaPersonalidade({ pluginRoot })
+  const avaliacao = normalizarAvaliacao(evaluation)
   const baselineMap = mapaDeRespostas(baselineResponses, 'Baseline')
   const candidateMap = mapaDeRespostas(candidateResponses, 'Candidata')
   const review = normalizarRevisao(humanReview, plan.cases)
@@ -401,7 +403,8 @@ export async function avaliarRodadaPersonalidade({
       id: 'capture-receipts-produced-by-controlled-local-runner',
       passed: captureReceiptClaims.every((item) => item.internallyVerified === true)
     },
-    { id: 'review-produced-by-verifiable-local-authority', passed: review.verified }
+    { id: 'review-produced-by-verifiable-local-authority', passed: review.verified },
+    ...portoesDaAvaliacao(avaliacao)
   ]
   const evaluatedAt = agora(at)
   const gatesPassed = gates.every((gate) => gate.passed)
@@ -441,10 +444,92 @@ export async function avaliarRodadaPersonalidade({
         : 'Um ou mais gates da rodada nao foram comprovados.'
     },
     caseResults,
+    ...(avaliacao ? { evaluation: avaliacao } : {}),
     gates,
     status,
     rawResponsesStored: false
   }
+}
+
+function idsSeguros(value) {
+  return Array.isArray(value)
+    ? [...new Set(value.filter((item) => typeof item === 'string' && /^[a-z0-9][a-z0-9-]{0,79}$/.test(item)))]
+    : []
+}
+
+function numeroOuNulo(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
+}
+
+// EN5.8 (V11, V12, V15; 105.3): o executor controlado informa o holdout lido no fim, a rubrica fixada antes,
+// o contexto composto pelo compositor real e a medição da rodada. Só IDs, hashes e números: nada de texto.
+// Quem chama sem `evaluation` (registro manual, testes de promoção) segue com os portões de antes.
+function normalizarAvaliacao(value) {
+  if (!value || typeof value !== 'object') return null
+  const holdout = value.holdout && typeof value.holdout === 'object'
+    ? {
+        version: typeof value.holdout.version === 'string' ? value.holdout.version.slice(0, 40) : null,
+        read: value.holdout.read === true,
+        evaluated: idsSeguros(value.holdout.evaluated),
+        failed: idsSeguros(value.holdout.failed),
+        leaked: Array.isArray(value.holdout.leaked)
+          ? value.holdout.leaked
+            .filter((item) => idsSeguros([item?.id]).length === 1 && /^[a-z0-9-]{3,60}$/.test(item?.motivo ?? ''))
+            .map((item) => ({ id: item.id, motivo: item.motivo }))
+          : [],
+        altered: idsSeguros(value.holdout.altered)
+      }
+    : null
+  if (holdout) {
+    holdout.insufficient = holdout.read && holdout.evaluated.length === 0
+    holdout.passed = holdout.read && holdout.evaluated.length > 0 && holdout.failed.length === 0
+  }
+  const metering = value.metering && typeof value.metering === 'object'
+    ? {
+        calls: Number.isInteger(value.metering.calls) ? value.metering.calls : 0,
+        latencyMs: numeroOuNulo(value.metering.latencyMs) ?? 0,
+        costUsd: numeroOuNulo(value.metering.costUsd),
+        costKnown: value.metering.costKnown === true,
+        inputTokens: numeroOuNulo(value.metering.inputTokens),
+        outputTokens: numeroOuNulo(value.metering.outputTokens),
+        budgetUsd: numeroOuNulo(value.metering.budgetUsd),
+        withinBudget: value.metering.withinBudget !== false,
+        byPhase: value.metering.byPhase && typeof value.metering.byPhase === 'object' ? value.metering.byPhase : {}
+      }
+    : null
+  const context = value.context && typeof value.context === 'object'
+    ? {
+        source: 'real-turn-compositor',
+        contextHash: HASH_SHA256.test(value.context.contextHash ?? '') ? value.context.contextHash.toLowerCase() : null,
+        activationHash: HASH_SHA256.test(value.context.activationHash ?? '') ? value.context.activationHash.toLowerCase() : null,
+        turnHash: HASH_SHA256.test(value.context.turnHash ?? '') ? value.context.turnHash.toLowerCase() : null,
+        blockIds: idsDeBloco(value.context.blockIds),
+        rootVersion: typeof value.context.rootVersion === 'string' ? value.context.rootVersion.slice(0, 40) : null,
+        rootFingerprint: HASH_SHA256.test(value.context.rootFingerprint ?? '') ? value.context.rootFingerprint.toLowerCase() : null
+      }
+    : null
+  return {
+    design: '105.3',
+    rubricFingerprint: HASH_SHA256.test(value.rubricFingerprint ?? '') ? value.rubricFingerprint.toLowerCase() : null,
+    inputFingerprint: HASH_SHA256.test(value.inputFingerprint ?? '') ? value.inputFingerprint.toLowerCase() : null,
+    context,
+    holdout,
+    discrimination: value.discrimination && typeof value.discrimination === 'object' ? value.discrimination : null,
+    metering
+  }
+}
+
+function idsDeBloco(value) {
+  return Array.isArray(value) ? value.filter((item) => typeof item === 'string' && /^[a-z0-9:-]{1,80}$/.test(item)) : []
+}
+
+function portoesDaAvaliacao(avaliacao) {
+  if (!avaliacao) return []
+  return [
+    ...(avaliacao.holdout ? [{ id: 'holdout-read-at-end-and-passed', passed: avaliacao.holdout.passed }] : []),
+    { id: 'judge-rubric-fixed-before-round', passed: avaliacao.rubricFingerprint !== null },
+    ...(avaliacao.metering ? [{ id: 'round-within-budget', passed: avaliacao.metering.withinBudget }] : [])
+  ]
 }
 
 export function criarEvidenciaPromocao(run) {

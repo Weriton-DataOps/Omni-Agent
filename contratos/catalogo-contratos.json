@@ -223,6 +223,15 @@
       "provenance": { "schemaId": "https://github.com/Weriton-DataOps/Omni-Agent/contratos/eval/historico.schema.json", "canonicalSha256": "21f3339e8f147f68f83f754a78ae64d2761cc67f5ea1b56e4f193ea0f31dd9d7", "typeMode": "runtime-structural", "typeSource": "runtime/historico-evals.mjs", "bindingSource": null, "parityTest": "testes/historico-evals.test.mjs" }
     },
     {
+      "path": "contratos/eval/holdout-personalidade.json",
+      "kind": "fixture",
+      "owner": "runtime/avaliacao-discriminante.mjs",
+      "validation": { "mode": "manual", "decoder": "runtime/avaliacao-discriminante.mjs", "schema": null, "parityTest": "testes/avaliacao-discriminante.test.mjs" },
+      "privacy": { "classification": "synthetic-fixture", "rawUserData": false },
+      "payload": { "mode": "direct", "target": null },
+      "provenance": null
+    },
+    {
       "path": "contratos/eval/omni-core.json",
       "kind": "fixture",
       "owner": "runtime/historico-evals.mjs",

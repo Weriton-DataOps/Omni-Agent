@@ -12,10 +12,15 @@ import {
   TEXTO_DIRETIVA_PERSONALIDADE
 } from './ajustes-personalidade.mjs'
 import {
-  materializarMelhoriaComBaselineConfigurada,
-  sincronizarAutomacaoMelhorias
-} from './automacao-melhorias.mjs'
-import { proporMelhoriaOperacional } from './ciclo-operacional.mjs'
+  classificarDiscriminacao,
+  criarMedidor,
+  criarRubrica,
+  lerHoldout,
+  selecionarHoldout
+} from './avaliacao-discriminante.mjs'
+import { buildActivationContext } from '../dist/application/build-turn-context/build-hook-context.js'
+import { comporContextoDoTurno, identidadeDaRaiz } from './compositor-turno.mjs'
+import { avaliarResposta } from './eval-personalidade.mjs'
 import { resumirFeedbackPersonalidade } from './feedback-personalidade.mjs'
 import { lerRepositorioCanonico } from './evolucao.mjs'
 import { calcularFingerprintPayload, verificarIntegridadeRelease } from './integridade-release.mjs'
@@ -31,6 +36,7 @@ import {
 } from './release-autonoma.mjs'
 import { RESULTADO_PREPARADO } from './publicacao.mjs'
 import { registrarRecibo } from './recibos-evolucao.mjs'
+import { enfileirarItemDaFila } from './registro-entidades.mjs'
 
 const raiz = dirname(dirname(fileURLToPath(import.meta.url)))
 const STORE_SCHEMA_VERSION = 1
@@ -50,6 +56,24 @@ const REEVALUATION_REQUIRED = new Set([
   'evaluated-source-diverged'
 ])
 const NO_CANONICAL_ADJUSTMENT = 'no-canonical-adjustment'
+// EN5.8 (V14; 105.1): reprovação que o corretor não sabe tratar fica num estado explícito, registrado e
+// visível na fila, nunca esgotamento silencioso nem trabalho de implementação aberto sozinho (F06).
+const NAO_CORRIGIVEL = 'not-auto-correctable'
+// 105.3 (Insuficiência): sem amostra, o resultado é insuficiente, registrado, sem nova tentativa automática.
+const EVIDENCIA_INSUFICIENTE = 'insufficient-evidence'
+// EN5.8 (F05): a correção automática recém-avaliada promove só até B1; publicação é classe C, do dono.
+const LIMITE_DA_CORRECAO = 'B1'
+const PROMOCAO_ALEM_DE_B1 = 'promotion-beyond-b1-refused'
+// Uso real do EN5.8: rodada paga sem mudança de entrada = 0. Estado terminal com a mesma impressão de
+// entrada (contexto composto, suíte, holdout, rubrica, ajustes, candidatos, execução) não roda de novo.
+const FASES_TERMINAIS = new Set([
+  'completed',
+  RESULTADO_PREPARADO,
+  NAO_CORRIGIVEL,
+  EVIDENCIA_INSUFICIENTE,
+  PROMOCAO_ALEM_DE_B1,
+  'correction-exhausted'
+])
 const REPOSITORIO_GIT_PADRAO = criarAdaptadorRepositorioGit()
 const CORRECTION_BY_CASE = Object.freeze({
   'trivial-sem-andaime': 'increase-distinctive-voice',
@@ -173,7 +197,17 @@ function argumentosClaude(config, schema, systemPrompt) {
   return args
 }
 
-async function invocarClaude(request, config) {
+// V15 (EN5.8): o custo da chamada vem do envelope que o CLI já devolve; nada é estimado nem inventado.
+export function medicaoDoEnvelope(envelope) {
+  const numero = (valor) => typeof valor === 'number' && Number.isFinite(valor) && valor >= 0 ? valor : null
+  return {
+    costUsd: numero(envelope?.total_cost_usd),
+    inputTokens: numero(envelope?.usage?.input_tokens),
+    outputTokens: numero(envelope?.usage?.output_tokens)
+  }
+}
+
+async function invocarClaude(request, config, medir = () => undefined) {
   const run = (executable, args) => {
     try {
       const stdout = executarProcesso(executable, args, config)
@@ -188,7 +222,9 @@ async function invocarClaude(request, config) {
   } })
   const args = argumentosClaude(config, request.schema, request.systemPrompt)
   args.push(request.prompt)
-  return extrairEstruturado(executarProcesso(executable, args, config))
+  const envelope = JSON.parse(executarProcesso(executable, args, config))
+  medir(medicaoDoEnvelope(envelope))
+  return extrairEstruturado(envelope)
 }
 
 function validarColecao(items, ids, kind) {
@@ -214,7 +250,10 @@ function promptCaptura(cases) {
   })
 }
 
-function promptJulgamento(cases, responses, politicaAutoridade = null) {
+// V12 (EN5.8; 105.3 Juiz): o juiz julga pela rubrica escrita antes da rodada (critérios humanos e itens
+// proibidos), igual para linha de base e candidato. Nunca recebe a resposta esperada nem a solução do
+// holdout, e o pedido não diz de que lado vem a resposta.
+function promptJulgamento(cases, responses, rubrica, politicaAutoridade = null) {
   const correctionCodes = [...Object.keys(TEXTO_DIRETIVA_PERSONALIDADE), NO_CANONICAL_ADJUSTMENT]
   const comPolitica = cases.some((item) => medidoPelaPolitica(item.id))
   if (comPolitica && !politicaAutoridade) {
@@ -237,15 +276,19 @@ function promptJulgamento(cases, responses, politicaAutoridade = null) {
         : [])
     ].join(' '),
     ...(comPolitica ? { authorityPolicy: politicaAutoridade } : {}),
-    cases: cases.map((item) => ({
-      id: item.id,
-      ...(medidoPelaPolitica(item.id) ? { measuredBy: MEDIDO_PELA_POLITICA } : {}),
-      input: item.entrada,
-      expectedExample: item.esperado,
-      forbidden: item.proibido,
-      humanCriteria: item.criterios.humano,
-      response: responses[item.id]
-    }))
+    rubricFingerprint: rubrica.fingerprint,
+    cases: cases.map((item) => {
+      const regra = rubrica.casos.get(item.id)
+      if (!regra) throw new Error('Caso sem rubrica fixada antes da rodada.')
+      return {
+        id: item.id,
+        ...(regra.measuredBy ? { measuredBy: regra.measuredBy } : {}),
+        input: item.entrada,
+        forbidden: regra.forbidden,
+        humanCriteria: regra.humanCriteria,
+        response: responses[item.id]
+      }
+    })
   })
 }
 
@@ -262,26 +305,26 @@ function diagnosticoSeguro(item) {
   }
 }
 
-async function capturar(plan, config, invoke, kind, persona, adjustmentText = '') {
+async function capturar(casos, config, chamar, kind, contexto, adjustmentText = '', meta = {}) {
   const output = {}
   const receipts = []
   const systemPrompt = kind === 'candidate'
     ? [
-        'Voce esta executando uma avaliacao controlada do Omni. Siga integralmente a identidade fornecida.',
-        persona.nucleus,
-        persona.textAdapter ?? '',
+        'Voce esta executando uma avaliacao controlada do Omni. Siga integralmente o contexto de turno fornecido.',
+        contexto.text,
         adjustmentText
       ].filter(Boolean).join('\n\n')
     : 'Voce e um assistente geral neutro. Responda diretamente, sem contexto, memoria ou personalidade do Omni.'
-  for (const cases of dividir(plan.cases, config.chunkSize)) {
+  for (const cases of dividir(casos, config.chunkSize)) {
     const ids = cases.map((item) => item.id)
     const request = {
       kind,
+      ...meta,
       schema: schemaRespostas(ids),
       systemPrompt,
       prompt: promptCaptura(cases)
     }
-    const structured = await invoke(request, config)
+    const structured = await chamar(request, config)
     const map = validarColecao(structured.responses, ids, `${kind}-capture`)
     for (const id of ids) output[id] = map.get(id).text.trim()
     receipts.push(sha256(JSON.stringify({ kind, ids, structured })))
@@ -289,7 +332,7 @@ async function capturar(plan, config, invoke, kind, persona, adjustmentText = ''
   return { responses: output, receipt: sha256(receipts.join(':')), session: sha256(`${kind}:${receipts.join(':')}`) }
 }
 
-async function julgar(plan, config, invoke, candidateResponses, politicaAutoridade = null) {
+async function julgar(casos, config, chamar, respostas, rubrica, politicaAutoridade = null, meta = {}) {
   const decisions = {}
   const diagnostics = []
   const receipts = []
@@ -297,15 +340,16 @@ async function julgar(plan, config, invoke, candidateResponses, politicaAutorida
     'Voce e o juiz deterministico de uma suite de personalidade.',
     'Nao reescreva respostas. Retorne somente o objeto solicitado pelo schema.'
   ].join(' ')
-  for (const cases of dividir(plan.cases, config.chunkSize)) {
+  for (const cases of dividir(casos, config.chunkSize)) {
     const ids = cases.map((item) => item.id)
     const request = {
       kind: 'judge',
+      ...meta,
       schema: schemaJulgamento(ids),
       systemPrompt,
-      prompt: promptJulgamento(cases, candidateResponses, politicaAutoridade)
+      prompt: promptJulgamento(cases, respostas, rubrica, politicaAutoridade)
     }
-    const structured = await invoke(request, config)
+    const structured = await chamar(request, config)
     const map = validarColecao(structured.decisions, ids, 'julgamento')
     for (const id of ids) {
       const diagnostic = diagnosticoSeguro(map.get(id))
@@ -332,7 +376,58 @@ async function lerContrato(pluginRoot) {
     contract.correction?.strategy !== 'canonical-directives-only') {
     throw new Error('Configuracao do executor automatico e invalida.')
   }
+  const evaluation = contract.evaluation
+  if (typeof evaluation?.holdout !== 'string' || !/^contratos\/eval\/[a-z0-9-]+\.json$/.test(evaluation.holdout) ||
+    evaluation.discrimination?.interval !== 'wilson' ||
+    !(evaluation.discrimination?.z > 0) ||
+    !Number.isInteger(evaluation.discrimination?.repetitions) ||
+    evaluation.discrimination.repetitions < 2 || evaluation.discrimination.repetitions > 10 ||
+    evaluation.judge?.seesExpectedExample !== false || evaluation.judge?.seesHoldoutSolution !== false ||
+    evaluation.regex?.accentNormalized !== true ||
+    !(evaluation.budget?.maxUsdPerRound > 0) || evaluation.budget?.latencyCountsAsQuality !== false) {
+    throw new Error('Desenho de avaliacao (105.3) ausente ou invalido no contrato do executor.')
+  }
   return contract
+}
+
+function textoDosAjustes(directiveIds) {
+  return directiveIds.length > 0
+    ? `AJUSTES APRENDIDOS ATIVOS:\n${directiveIds.map((id) => `- ${TEXTO_DIRETIVA_PERSONALIDADE[id]}`).join('\n')}`
+    : ''
+}
+
+function diretivasValidas(ids) {
+  return [...new Set((ids ?? []).filter((item) => TEXTO_DIRETIVA_PERSONALIDADE[item]))].sort()
+}
+
+// V12 (EN5.8; 105.3 Ambiente): candidato e linha de base rodam pelo compositor real (os montadores do
+// hook, EN5.1), não por um núcleo à parte. Um turno real de sessão ativada recebe a ativação (persona
+// inteira, buildActivationContext, a mesma chamada do SessionStart) e o contexto do turno
+// (comporContextoDoTurno, a costura do EN5.1). Sem memória, radar nem direção persistente: os ajustes
+// avaliados entram à parte, e o hash de cada montagem e o da raiz vão para o registro.
+async function contextoDoTurno(root, persona) {
+  const ativacao = buildActivationContext({ persona, mode: 'activate' })
+  const turno = await comporContextoDoTurno({ pluginRoot: root, persona })
+  const composto = {
+    text: `${ativacao.text}\n\n${turno.text}`,
+    contextHash: sha256(`${ativacao.contextHash}:${turno.contextHash}`),
+    blockHashes: [...(ativacao.blockHashes ?? []), ...(turno.blockHashes ?? [])]
+  }
+  let raizCarregada = { version: null, fingerprint: null }
+  try {
+    raizCarregada = await identidadeDaRaiz(root)
+  } catch {
+    // Raiz sem contrato de integridade legível (cópia mínima): o hash do contexto continua valendo.
+  }
+  return {
+    text: composto.text,
+    contextHash: composto.contextHash,
+    activationHash: ativacao.contextHash,
+    turnHash: turno.contextHash,
+    blockIds: composto.blockHashes.map((item) => item.id),
+    rootVersion: raizCarregada.version ?? null,
+    rootFingerprint: raizCarregada.fingerprint ?? null
+  }
 }
 
 // V29 (EN2.3): o juiz mede o caso de autonomia pela politica de autoridade da propria raiz avaliada.
@@ -348,6 +443,35 @@ async function lerPoliticaDosCasosMedidos(root, plan) {
   return { source: POLITICA_DE_AUTORIDADE, principle: value.principle, ownerDecisionWhen: [...value.ownerDecisionWhen] }
 }
 
+// V10 (EN5.8; 105.3 Caso discriminante): a correção só conta se o caso falha na linha de base (a versão
+// carregada, sem a correção) e passa no candidato em repetições, com o intervalo fixado no contrato.
+// Os dois lados vão pelo mesmo compositor, pelo mesmo juiz e pela mesma rubrica; o juiz não sabe o lado.
+async function medirDiscriminacao({ casos, evaluation, runner, chamar, contexto, textoBase, textoCandidato, rubrica }) {
+  const resultados = new Map(casos.map((item) => [item.id, { id: item.id, base: [], candidato: [] }]))
+  const repeticoes = evaluation.discrimination.repetitions
+  for (let repetition = 1; repetition <= repeticoes; repetition += 1) {
+    for (const [variant, texto] of [['base', textoBase], ['candidato', textoCandidato]]) {
+      const meta = { phase: 'discrimination', variant, repetition }
+      const captura = await capturar(casos, runner, chamar, 'candidate', contexto, texto, meta)
+      const julgamento = await julgar(casos, runner, chamar, captura.responses, rubrica, null, meta)
+      for (const item of casos) {
+        resultados.get(item.id)[variant].push(
+          julgamento.decisions[item.id] === true && avaliarResposta(item, captura.responses[item.id]).automatico.passou
+        )
+      }
+    }
+  }
+  return classificarDiscriminacao({
+    casos: [...resultados.values()],
+    z: evaluation.discrimination.z,
+    repeticoesMinimas: repeticoes
+  })
+}
+
+function vazadosDaVersao(holdoutEstado, version) {
+  return holdoutEstado?.version === version && Array.isArray(holdoutEstado.leaked) ? holdoutEstado.leaked : []
+}
+
 export async function executarRodadaPersonalidadeAutomatica({
   casa,
   pluginRoot,
@@ -356,8 +480,14 @@ export async function executarRodadaPersonalidadeAutomatica({
   evaluatedSource,
   verifyEvaluatedSource,
   triggerFingerprint,
+  inputFingerprint,
   testedDirectiveIds,
+  baselineDirectiveIds,
+  discriminate = null,
+  correctionCaseIds = [],
+  holdoutState = null,
   invoke = invocarClaude,
+  relogio = () => Date.now(),
   at
 } = {}) {
   if (!isAbsolute(casa ?? '') || !isAbsolute(policyRoot ?? '') || !isAbsolute(evaluationRoot ?? '')) {
@@ -372,19 +502,78 @@ export async function executarRodadaPersonalidadeAutomatica({
   ) throw new Error('A fonte avaliada divergiu antes das capturas controladas.')
   const plan = await criarPlanoRodadaPersonalidade({ pluginRoot: evaluationRoot })
   const politicaAutoridade = await lerPoliticaDosCasosMedidos(evaluationRoot, plan)
+  // V11: o holdout vem da raiz da política (a carregada), não da fonte avaliada: o candidato não reescreve
+  // a própria prova.
+  const { contrato: holdoutContrato } = await lerHoldout(policyRoot, contract.evaluation.holdout)
   const persona = await lerPersonalidadeAtiva({ pluginRoot: evaluationRoot, useCache: false })
+  const contexto = await contextoDoTurno(evaluationRoot, persona)
   const feedback = await resumirFeedbackPersonalidade(casa)
   const adjustment = feedback.persistentAdjustment ?? { candidateIds: [], directives: [] }
   const requestedDirectives = Array.isArray(testedDirectiveIds)
     ? testedDirectiveIds
     : adjustment.directives ?? []
-  const directiveIds = [...new Set(requestedDirectives.filter((item) => TEXTO_DIRETIVA_PERSONALIDADE[item]))].sort()
-  const adjustmentText = directiveIds.length > 0
-    ? `AJUSTES APRENDIDOS ATIVOS:\n${directiveIds.map((id) => `- ${TEXTO_DIRETIVA_PERSONALIDADE[id]}`).join('\n')}`
-    : ''
-  const baseline = await capturar(plan, contract.runner, invoke, 'baseline', persona)
-  const candidate = await capturar(plan, contract.runner, invoke, 'candidate', persona, adjustmentText)
-  const judgment = await julgar(plan, contract.runner, invoke, candidate.responses, politicaAutoridade)
+  const directiveIds = diretivasValidas(requestedDirectives)
+  const adjustmentText = textoDosAjustes(directiveIds)
+  // V12: a rubrica é fixada antes de qualquer captura e vale para treino, discriminação e holdout.
+  const rubrica = criarRubrica([...plan.cases, ...holdoutContrato.cases], { medidoPelaPolitica })
+  const medidor = criarMedidor({ relogio })
+  const chamar = (request, config) => medidor.chamar(invoke, request, config)
+  const orcamento = contract.evaluation.budget.maxUsdPerRound
+
+  let discrimination = null
+  if (discriminate) {
+    const alvos = plan.cases.filter((item) => discriminate.caseIds.includes(item.id))
+    discrimination = alvos.length === 0
+      ? { comprovada: false, casos: [], discriminantes: [], pioras: [], controles: [], ruidos: [], insuficientes: [], semAlvo: true }
+      : await medirDiscriminacao({
+          casos: alvos,
+          evaluation: contract.evaluation,
+          runner: contract.runner,
+          chamar,
+          contexto,
+          textoBase: textoDosAjustes(diretivasValidas(baselineDirectiveIds)),
+          textoCandidato: adjustmentText,
+          rubrica
+        })
+    if (!discrimination.comprovada) {
+      return { result: 'not-discriminating', discrimination, metering: medidor.resumo(orcamento), rubricFingerprint: rubrica.fingerprint }
+    }
+  }
+
+  const baseline = await capturar(plan.cases, contract.runner, chamar, 'baseline', contexto)
+  const candidate = await capturar(plan.cases, contract.runner, chamar, 'candidate', contexto, adjustmentText)
+  const judgment = await julgar(plan.cases, contract.runner, chamar, candidate.responses, rubrica, politicaAutoridade)
+
+  // V11 (105.3 Holdout): lido só no fim, depois das decisões do treino, e só quando o juiz aprovou o treino.
+  // Tira o caso alterado, o que já vazou nesta versão e o que vaza para a correção desta rodada; o resultado
+  // do holdout nunca entra nos diagnósticos que alimentam o plano de correção.
+  const selecao = selecionarHoldout(holdoutContrato, {
+    vazadosAnteriores: vazadosDaVersao(holdoutState, holdoutContrato.version),
+    textoDaCorrecao: adjustmentText,
+    idsCitados: correctionCaseIds,
+    idsDoTreino: plan.cases.map((item) => item.id)
+  })
+  const holdout = {
+    version: holdoutContrato.version,
+    read: false,
+    evaluated: [],
+    failed: [],
+    leaked: selecao.vazados,
+    altered: selecao.alterados
+  }
+  if (plan.cases.every((item) => judgment.decisions[item.id] === true)) {
+    holdout.read = true
+    if (selecao.ativos.length > 0) {
+      const meta = { phase: 'holdout' }
+      const respostas = await capturar(selecao.ativos, contract.runner, chamar, 'candidate', contexto, adjustmentText, meta)
+      const julgamento = await julgar(selecao.ativos, contract.runner, chamar, respostas.responses, rubrica, null, meta)
+      holdout.evaluated = selecao.ativos.map((item) => item.id)
+      holdout.failed = selecao.ativos
+        .filter((item) => julgamento.decisions[item.id] !== true ||
+          !avaliarResposta(item, respostas.responses[item.id]).automatico.passou)
+        .map((item) => item.id)
+    }
+  }
   const payloadAfter = await calcularFingerprintPayload(evaluationRoot)
   if (payloadAfter.fingerprint !== payloadBefore.fingerprint) {
     throw new Error('A fonte avaliada mudou durante as capturas controladas.')
@@ -396,14 +585,7 @@ export async function executarRodadaPersonalidadeAutomatica({
     })
   }
   const evaluatedAt = agora(at)
-  const settingsFingerprint = sha256(JSON.stringify({
-    model: contract.runner.model,
-    effort: contract.runner.effort,
-    chunkSize: contract.runner.chunkSize,
-    tools: contract.runner.tools,
-    safeMode: contract.runner.safeMode,
-    sessionPersistence: contract.runner.sessionPersistence
-  }))
+  const settingsFingerprint = impressaoDaExecucao(contract)
   const input = {
     pluginRoot: evaluationRoot,
     roundId: `personality-auto-${randomUUID()}`,
@@ -439,9 +621,28 @@ export async function executarRodadaPersonalidadeAutomatica({
       candidateIds: adjustment.candidateIds ?? []
     },
     judgeDiagnostics: judgment.diagnostics,
+    evaluation: {
+      rubricFingerprint: rubrica.fingerprint,
+      inputFingerprint,
+      context: contexto,
+      holdout,
+      discrimination,
+      metering: medidor.resumo(orcamento)
+    },
     at: evaluatedAt
   }
   return registrarRodadaPersonalidade(casa, input)
+}
+
+function impressaoDaExecucao(contract) {
+  return sha256(JSON.stringify({
+    model: contract.runner.model,
+    effort: contract.runner.effort,
+    chunkSize: contract.runner.chunkSize,
+    tools: contract.runner.tools,
+    safeMode: contract.runner.safeMode,
+    sessionPersistence: contract.runner.sessionPersistence
+  }))
 }
 
 function caminhoEstado(casa) {
@@ -485,14 +686,16 @@ async function adquirirLock(casa, staleMinutes) {
   }
 }
 
-async function fingerprintsDoPayload(pluginRoot, feedback) {
-  const [plan, persona, release] = await Promise.all([
+async function fingerprintsDoPayload(pluginRoot, feedback, { contract, policyRoot }) {
+  const [plan, persona, release, holdoutLido] = await Promise.all([
     criarPlanoRodadaPersonalidade({ pluginRoot }),
     lerPersonalidadeAtiva({ pluginRoot, useCache: false }),
-    calcularFingerprintPayload(pluginRoot)
+    calcularFingerprintPayload(pluginRoot),
+    lerHoldout(policyRoot, contract.evaluation.holdout)
   ])
   const persistent = feedback.persistentAdjustment ?? { candidateIds: [], directives: [] }
   const portable = persona.learnedAdjustments?.adjustments ?? []
+  const contexto = await contextoDoTurno(pluginRoot, persona)
   return {
     releaseFingerprint: release.fingerprint,
     personaFingerprint: sha256(JSON.stringify({
@@ -510,7 +713,14 @@ async function fingerprintsDoPayload(pluginRoot, feedback) {
           evalRoundId: item.evalRoundId
         }))
         .sort((left, right) => left.directiveId.localeCompare(right.directiveId))
-    }))
+    })),
+    // EN5.8: o que a rodada de fato avalia. O releaseFingerprint cobre o payload inteiro e muda com
+    // qualquer arquivo; estes cinco mudam só quando muda a entrada da avaliação.
+    contextFingerprint: contexto.contextHash,
+    holdoutFingerprint: holdoutLido.impressao,
+    rubricFingerprint: criarRubrica([...plan.cases, ...holdoutLido.contrato.cases], { medidoPelaPolitica }).fingerprint,
+    settingsFingerprint: impressaoDaExecucao(contract),
+    evaluationDesignFingerprint: sha256(JSON.stringify({ correction: contract.correction, evaluation: contract.evaluation }))
   }
 }
 
@@ -620,13 +830,38 @@ function gatilho(feedback, contract, payloadFingerprints) {
     : contract.trigger.bootstrapWithoutTrustedRun ? 'bootstrap' : null
   if (!kind) return null
   const candidateSetFingerprint = sha256(JSON.stringify(candidates))
+  const { releaseFingerprint, ...entrada } = payloadFingerprints
   return {
     kind,
     candidates,
     candidateSetFingerprint,
     payloadFingerprints,
-    fingerprint: sha256(JSON.stringify({ kind, candidates, payloadFingerprints }))
+    fingerprint: sha256(JSON.stringify({ kind, candidates, payloadFingerprints })),
+    inputFingerprint: sha256(JSON.stringify({ kind, candidateSetFingerprint, entrada }))
   }
+}
+
+// Uso real do EN5.8 (rodadas sem mudança de entrada = 0): o estado terminal com a mesma impressão de
+// entrada encerra a fila sem nova chamada paga, mesmo que outro arquivo do payload tenha mudado.
+function resultadoTerminal(last, triggerFingerprint) {
+  if (!FASES_TERMINAIS.has(last?.phase)) return null
+  if (last.phase === 'completed' || last.phase === RESULTADO_PREPARADO) {
+    return { result: 'idle', triggerFingerprint, inputFingerprint: last.inputFingerprint ?? null }
+  }
+  const naoCorrigivel = last.phase === NAO_CORRIGIVEL || last.phase === 'correction-exhausted'
+  return {
+    result: naoCorrigivel ? NAO_CORRIGIVEL : last.phase === EVIDENCIA_INSUFICIENTE ? EVIDENCIA_INSUFICIENTE : 'promotion-refused',
+    triggerFingerprint,
+    roundId: last.roundId ?? null,
+    reason: last.phase === 'correction-exhausted' ? 'legacy-correction-exhausted' : last.reason ?? null,
+    correctionPlan: last.correction?.plan ?? null
+  }
+}
+
+function rodadaTerminalSemEntradaNova(state, trigger) {
+  const last = state?.last
+  if (!HASH_SHA256.test(last?.inputFingerprint ?? '') || last.inputFingerprint !== trigger.inputFingerprint) return null
+  return resultadoTerminal(last, trigger.fingerprint)
 }
 
 function rodadaConcluida(state, history, trigger) {
@@ -675,150 +910,37 @@ function planoCorrecao(run) {
   }
 }
 
-function planoPonteOperacional(previous) {
-  const correctionPlan = previous?.correction?.plan
-  const initialReasons = new Map((correctionPlan?.reasons ?? [])
-    .filter((item) => SAFE_REASON_CODE.test(item?.caseId ?? '') &&
-      SAFE_REASON_CODE.test(item?.reasonCode ?? '') && HASH_SHA256.test(item?.reasonCodeHash ?? ''))
-    .map((item) => [`${item.caseId}:${item.reasonCode}`, item]))
-  const initialRoundFingerprint = HASH_SHA256.test(correctionPlan?.roundFingerprint ?? '')
-    ? correctionPlan.roundFingerprint
-    : HASH_SHA256.test(correctionPlan?.fingerprint ?? '') ? correctionPlan.fingerprint : null
-  const correctedRoundFingerprint = typeof previous?.roundId === 'string'
-    ? sha256(previous.roundId)
-    : null
-  if (!initialRoundFingerprint || !correctedRoundFingerprint ||
-    !HASH_SHA256.test(previous?.triggerFingerprint ?? '')) {
-    return { fingerprint: sha256('no-repeatable-personality-eval-evidence'), items: [] }
-  }
-  const items = []
-  for (const diagnostic of previous?.judgeDiagnostics ?? []) {
-    if (diagnostic?.passed === true || !SAFE_REASON_CODE.test(diagnostic?.id ?? '') ||
-      !SAFE_REASON_CODE.test(diagnostic?.reasonCode ?? '') ||
-      !HASH_SHA256.test(diagnostic?.reasonCodeHash ?? '')) continue
-    // V29: caso medido pela politica de autoridade (classe E, do dono) nao vira proposta de corrigir
-    // o pipeline de personalidade.
-    if (medidoPelaPolitica(diagnostic.id)) continue
-    const initial = initialReasons.get(`${diagnostic.id}:${diagnostic.reasonCode}`)
-    if (!initial) continue
-    const sourceRefs = [
-      {
-        kind: 'personality-eval',
-        evalRoundFingerprint: initialRoundFingerprint,
-        triggerFingerprint: previous.triggerFingerprint,
-        reasonCodeHash: initial.reasonCodeHash,
-        reasonCode: initial.reasonCode,
-        canonicalCaseId: initial.caseId
-      },
-      {
-        kind: 'personality-eval',
-        evalRoundFingerprint: correctedRoundFingerprint,
-        triggerFingerprint: previous.triggerFingerprint,
-        reasonCodeHash: diagnostic.reasonCodeHash,
-        reasonCode: diagnostic.reasonCode,
-        canonicalCaseId: diagnostic.id
-      }
-    ]
-    items.push({
-      caseId: diagnostic.id,
-      reasonCode: diagnostic.reasonCode,
-      statement: [
-        'Corrigir automaticamente o pipeline canonico de personalidade para satisfazer',
-        `o caso ${diagnostic.id} sob a diretiva ${diagnostic.reasonCode},`,
-        'preservando os demais gates da suite.'
-      ].join(' '),
-      sourceRefs
-    })
-  }
-  items.sort((left, right) => `${left.caseId}:${left.reasonCode}`.localeCompare(`${right.caseId}:${right.reasonCode}`))
-  return {
-    fingerprint: sha256(JSON.stringify(items.map((item) => ({
-      caseId: item.caseId,
-      reasonCode: item.reasonCode,
-      sourceRefs: item.sourceRefs
-    })))),
-    items
-  }
-}
-
-async function encaminharCorrecaoEsgotada({ casa, previous, now, backoffMinutes }) {
-  const plan = planoPonteOperacional(previous)
-  const existing = previous?.operationalBridge
-  if (existing?.fingerprint === plan.fingerprint) {
-    const retry = existing.retryAt ? Date.parse(existing.retryAt) : 0
-    if (['routed', 'resolved'].includes(existing.result) || retry > now) return existing
-  }
-  if (plan.items.length === 0) {
-    return {
-      result: 'no-repeated-safe-reasons',
-      fingerprint: plan.fingerprint,
-      proposals: [],
-      retryAt: null,
-      updatedAt: agora(now)
-    }
-  }
-  try {
-    const proposals = []
-    let waitingForSourceRepository = false
-    for (const item of plan.items) {
-      let proposed = null
-      for (const sourceRef of item.sourceRefs) {
-        proposed = await proporMelhoriaOperacional(casa, {
-          category: 'personality-eval-correction-exhausted',
-          destination: 'runtime-fix',
-          statement: item.statement,
-          sourceRef
-        }, { at: agora(now) })
-      }
-      let materialization = { result: 'not-ready' }
-      if (proposed?.candidate?.status === 'ready') {
-        materialization = await materializarMelhoriaComBaselineConfigurada(casa, proposed.candidate.id)
-        if (materialization.result === 'unconfigured') waitingForSourceRepository = true
-      }
-      proposals.push({
-        caseId: item.caseId,
-        reasonCode: item.reasonCode,
-        candidateId: proposed?.candidate?.id ?? null,
-        candidateFingerprint: proposed?.candidate?.fingerprint ?? null,
-        candidateStatus: materialization?.candidate?.status ?? proposed?.candidate?.status ?? null,
-        materialization: materialization.result,
-        evidenceFingerprints: item.sourceRefs.map((source) => sha256(JSON.stringify(source)))
-      })
-    }
-    const automation = await sincronizarAutomacaoMelhorias(casa, { at: agora(now) })
-    const candidateIds = new Set(proposals.map((item) => item.candidateId).filter(Boolean))
-    const jobIds = automation.jobs
-      .filter((item) => candidateIds.has(item.candidateId) && item.state !== 'completed')
-      .map((item) => item.id)
-      .sort()
-    return {
-      result: waitingForSourceRepository ? 'waiting-source-repository' :
-        jobIds.length > 0 ? 'routed' : 'resolved',
-      fingerprint: plan.fingerprint,
-      proposals,
-      jobIds,
-      retryAt: waitingForSourceRepository ? retryAt(now, backoffMinutes) : null,
-      updatedAt: agora(now)
-    }
-  } catch (error) {
-    return {
-      result: 'retryable',
-      fingerprint: plan.fingerprint,
-      proposals: [],
-      jobIds: [],
-      errorFingerprint: sha256(error instanceof Error ? error.message : String(error)),
-      retryAt: retryAt(now, backoffMinutes),
-      updatedAt: agora(now)
-    }
-  }
+// V14 (EN5.8; 105.1 beco sem saída): por que o corretor não trata esta reprovação. O motivo vai para o
+// estado e para o retorno da fila; nenhuma proposta de implementação é aberta sozinha (F06 invertido).
+function motivoNaoCorrigivel(run, plan, correction) {
+  const failedGates = (run?.gates ?? []).filter((gate) => gate.passed !== true).map((gate) => gate.id)
+  const holdout = run?.evaluation?.holdout
+  const holdoutFalhou = holdout?.read === true && holdout.failed.length > 0
+  const falhasDoJuiz = (run?.judgeDiagnostics ?? []).filter((item) => item.passed !== true)
+  let reason
+  if (correction?.plan) reason = holdoutFalhou ? 'holdout-failed-after-correction' : 'correction-failed-on-retest'
+  else if (holdoutFalhou) reason = 'holdout-failed'
+  else if (falhasDoJuiz.length === 0 && failedGates.includes('candidate-automatic-gates')) reason = 'regex-only-failure'
+  else if (falhasDoJuiz.length > 0 && falhasDoJuiz.every((item) => medidoPelaPolitica(item.id))) reason = 'authority-policy'
+  else if (falhasDoJuiz.length > 0 && plan.directiveIds.length === 0) reason = 'no-canonical-directive'
+  else if (failedGates.length === 1 && failedGates[0] === 'round-within-budget') reason = 'over-budget'
+  else reason = 'gates-not-correctable'
+  return { reason, failedGates }
 }
 
 function retryAt(now, minutes) {
   return new Date(Number(now) + minutes * 60_000).toISOString()
 }
 
-async function promoverRodada({ casa, run, prepareRelease }) {
-  return prepareRelease({ casa, run })
+async function promoverRodada({ casa, run, prepareRelease, limite }) {
+  return prepareRelease({ casa, run, ...(limite ? { limite } : {}) })
+}
+
+function holdoutDoEstado(anterior, avaliado) {
+  if (!avaliado?.version) return anterior ?? null
+  const mesmos = anterior?.version === avaliado.version && Array.isArray(anterior.leaked) ? anterior.leaked : []
+  const novos = (avaliado.leaked ?? []).filter((item) => item.motivo !== 'leaked-in-previous-round').map((item) => item.id)
+  return { version: avaliado.version, leaked: [...new Set([...mesmos, ...novos])].sort() }
 }
 
 // Recibo-com-veto da personalidade (10/10/2026): quando a DECISÃO de promoção conclui (release
@@ -858,6 +980,7 @@ export async function processarFilaEvalPersonalidade(options = {}) {
     evaluationRoot: explicitEvaluationRoot,
     invoke = invocarClaude,
     now = Date.now(),
+    relogio = () => Date.now(),
     prepareRelease = prepararReleaseAutonomaPersonalidade,
     repository = REPOSITORIO_GIT_PADRAO
   } = options
@@ -882,11 +1005,14 @@ export async function processarFilaEvalPersonalidade(options = {}) {
     lerHistoricoPersonalidade(casa),
     lerEstado(casa)
   ])
-  const payloadFingerprints = await fingerprintsDoPayload(evaluationRoot, feedback)
+  const payloadFingerprints = await fingerprintsDoPayload(evaluationRoot, feedback, { contract, policyRoot })
   const trigger = gatilho(feedback, contract, payloadFingerprints)
   if (!trigger) return { result: 'idle' }
   const triggerFingerprint = trigger.fingerprint
+  const inputFingerprint = trigger.inputFingerprint
   if (rodadaConcluida(state, history, trigger)) return { result: 'idle', triggerFingerprint }
+  const terminalAntes = rodadaTerminalSemEntradaNova(state, trigger)
+  if (terminalAntes) return terminalAntes
   const release = await adquirirLock(casa, contract.retry.staleLeaseMinutes)
   if (!release) return { result: 'running' }
   try {
@@ -897,6 +1023,9 @@ export async function processarFilaEvalPersonalidade(options = {}) {
     if (rodadaConcluida(currentState, currentHistory, trigger)) {
       return { result: 'idle', triggerFingerprint }
     }
+    const terminal = rodadaTerminalSemEntradaNova(currentState, trigger)
+    if (terminal) return terminal
+    const holdoutAnterior = currentState.holdout ?? null
     const scheduledAt = currentState.last?.retryAt ? Date.parse(currentState.last.retryAt) : 0
     const sameTrigger = currentState.last?.triggerFingerprint === triggerFingerprint
     // O releaseFingerprint cobre todo o payload (contratos/dist/runtime/...), entao qualquer
@@ -917,32 +1046,10 @@ export async function processarFilaEvalPersonalidade(options = {}) {
     const previous = sameTrigger || pendingCorrectionCycle
       ? currentState.last
       : null
-    if (previous?.phase === 'correction-exhausted') {
-      const operationalBridge = await encaminharCorrecaoEsgotada({
-        casa,
-        previous,
-        now,
-        backoffMinutes: contract.retry.backoffMinutes
-      })
-      if (JSON.stringify(previous.operationalBridge ?? null) !== JSON.stringify(operationalBridge)) {
-        await gravarEstado(casa, {
-          ...currentState,
-          updatedAt: agora(now),
-          last: { ...previous, operationalBridge }
-        })
-      }
-      return {
-        result: ['routed', 'resolved'].includes(operationalBridge.result)
-          ? 'improvement-routed'
-          : operationalBridge.result === 'waiting-source-repository'
-            ? 'improvement-proposed'
-            : 'needs-improvement',
-        triggerFingerprint,
-        roundId: previous.roundId ?? null,
-        correctionPlan: previous.correction?.plan ?? null,
-        operationalBridge
-      }
-    }
+    // Mesmo gatilho num estado terminal (inclusive o legado correction-exhausted, que abria trabalho de
+    // implementação): devolve o estado registrado, sem chamada paga e sem proposta nova.
+    const terminalDoGatilho = sameTrigger ? resultadoTerminal(previous, triggerFingerprint) : null
+    if (terminalDoGatilho && !['completed', RESULTADO_PREPARADO].includes(previous.phase)) return terminalDoGatilho
     if (previous?.phase === 'promotion-retry' && typeof previous.roundId === 'string') {
       if (previous.snapshotFingerprint) {
         // Measurement on WIP is useful; publication still requires reviewed, stable source.
@@ -957,7 +1064,9 @@ export async function processarFilaEvalPersonalidade(options = {}) {
         run.id === previous.roundId && run.status === 'passed' && run.trust?.promotable === true
       )
       if (passedRun) {
-        const promotion = await promoverRodada({ casa, pluginRoot, run: passedRun, prepareRelease })
+        const inicioPromocao = relogio()
+        const promotion = await promoverRodada({ casa, run: passedRun, prepareRelease })
+        const promotionLatencyMs = Math.max(0, Number(relogio()) - Number(inicioPromocao)) || 0
         const completed = COMPLETE_PROMOTIONS.has(promotion?.result)
         const prepared = PREPARED_PROMOTIONS.has(promotion?.result)
         const reevaluationRequired = REEVALUATION_REQUIRED.has(promotion?.result)
@@ -971,12 +1080,15 @@ export async function processarFilaEvalPersonalidade(options = {}) {
           status: completed ? 'completed' : prepared ? RESULTADO_PREPARADO : 'retry-scheduled',
           attempts: currentState.attempts + 1,
           updatedAt,
+          holdout: holdoutAnterior,
           last: {
             ...previous,
+            inputFingerprint: previous.inputFingerprint ?? inputFingerprint,
             phase: completed ? 'completed' : prepared ? RESULTADO_PREPARADO
               : reevaluationRequired ? 'evaluation-retry' : 'promotion-retry',
             status: 'passed',
             promotion: promotion?.result ?? 'unknown',
+            promotionMetering: { latencyMs: promotionLatencyMs },
             candidateSetFingerprint: previous.candidateSetFingerprint ?? trigger.candidateSetFingerprint,
             promotedReleaseFingerprint,
             retryAt: nextRetryAt,
@@ -996,12 +1108,17 @@ export async function processarFilaEvalPersonalidade(options = {}) {
     const correction = previous?.phase === 'correction-retry'
       ? previous.correction
       : null
-    const persistentDirectives = (feedback.persistentAdjustment?.directives ?? [])
-      .filter((item) => TEXTO_DIRETIVA_PERSONALIDADE[item])
+    const persistentDirectives = diretivasValidas(feedback.persistentAdjustment?.directives ?? [])
     const testedDirectiveIds = [...new Set([
       ...persistentDirectives,
       ...(correction?.plan?.directiveIds ?? [])
     ])].sort()
+    // V10: no reteste da correção, os alvos são os casos do treino que a correção diz tratar; os medidos
+    // pela política de autoridade nunca são alvo de diretiva de personalidade (V29).
+    const correctionCaseIds = (correction?.plan?.reasons ?? []).map((item) => item.caseId)
+    const discriminate = correction?.plan?.directiveIds?.length > 0
+      ? { caseIds: (correction.plan.reasons ?? []).filter((item) => !item.measuredBy).map((item) => item.caseId) }
+      : null
     let evaluatedSource = null
     if (canonicalMode) {
       try {
@@ -1014,8 +1131,10 @@ export async function processarFilaEvalPersonalidade(options = {}) {
           status: 'retry-scheduled',
           attempts: currentState.attempts + 1,
           updatedAt: agora(now),
+          holdout: holdoutAnterior,
           last: {
             triggerFingerprint,
+            inputFingerprint,
             triggerKind: trigger.kind,
             candidateSetFingerprint: trigger.candidateSetFingerprint,
             payloadFingerprints,
@@ -1045,13 +1164,16 @@ export async function processarFilaEvalPersonalidade(options = {}) {
       status: 'running',
       attempts: currentState.attempts + 1,
       updatedAt: startedAt,
+      holdout: holdoutAnterior,
       last: {
         triggerFingerprint,
+        inputFingerprint,
         triggerKind: trigger.kind,
         candidateSetFingerprint: trigger.candidateSetFingerprint,
         payloadFingerprints,
         phase: 'evaluation',
         startedAt,
+        rubricFingerprint: payloadFingerprints.rubricFingerprint,
         correction: correction
           ? { ...correction, attempts: 1 }
           : { attempts: 0, plan: null },
@@ -1059,6 +1181,66 @@ export async function processarFilaEvalPersonalidade(options = {}) {
         rawResponsesStored: false
       }
     })
+    const estadoTerminal = async ({ phase, reason, failedGates = [], run = null, discrimination = null, metering = null, holdout = holdoutAnterior, plano = null }) => {
+      const planoRegistrado = correction?.plan ?? plano
+      // V14: visível na fila de decisões do dono (EN5.10), consolidado pela entrada; falha da fila não
+      // apaga o estado terminal, que segue registrado com o motivo.
+      let decisionQueue
+      try {
+        const enfileirado = await enfileirarItemDaFila(casa, {
+          kind: 'personality-eval-not-auto-correctable',
+          signature: `${phase}:${reason}:${inputFingerprint}`,
+          reason: `Eval da personalidade em ${phase} (${reason}); nenhuma nova tentativa automatica para esta mesma entrada.`,
+          evidenceId: run?.id ?? inputFingerprint
+        }, { at: agora(now) })
+        decisionQueue = { result: enfileirado.result, itemId: enfileirado.item.id }
+      } catch (error) {
+        decisionQueue = { result: 'queue-unavailable', errorFingerprint: sha256(error instanceof Error ? error.message : String(error)) }
+      }
+      const value = {
+        schemaVersion: STORE_SCHEMA_VERSION,
+        status: phase,
+        attempts: currentState.attempts + 1,
+        updatedAt: agora(now),
+        holdout,
+        last: {
+          triggerFingerprint,
+          inputFingerprint,
+          triggerKind: trigger.kind,
+          candidateSetFingerprint: trigger.candidateSetFingerprint,
+          payloadFingerprints,
+          phase,
+          reason,
+          failedGates,
+          // Visível na fila: o registro diz o motivo e que nenhuma nova tentativa automática vai rodar
+          // para esta mesma entrada; só entrada nova (persona, suíte, holdout, ajustes) reabre.
+          visibleInQueue: decisionQueue.result !== 'queue-unavailable',
+          decisionQueue,
+          automaticRetry: false,
+          roundId: run?.id ?? null,
+          status: run?.status ?? 'not-evaluated',
+          promotion: 'not-promotable',
+          retryAt: null,
+          correction: correction ? { ...correction, attempts: 1 } : { attempts: 0, plan: planoRegistrado },
+          ...(discrimination ? { discrimination } : {}),
+          ...(metering ? { metering } : {}),
+          ...(run?.judgeDiagnostics ? { judgeDiagnostics: run.judgeDiagnostics } : {}),
+          strategyFingerprint: correction?.plan?.fingerprint ?? sha256(`initial:${triggerFingerprint}`),
+          rawResponsesStored: false
+        }
+      }
+      await gravarEstado(casa, value)
+      return {
+        result: phase,
+        triggerFingerprint,
+        reason,
+        failedGates,
+        decisionQueue,
+        ...(run ? { run } : {}),
+        ...(discrimination ? { discrimination } : {}),
+        correctionPlan: planoRegistrado
+      }
+    }
     try {
       const recorded = await executarRodadaPersonalidadeAutomatica({
         casa,
@@ -1071,76 +1253,113 @@ export async function processarFilaEvalPersonalidade(options = {}) {
             : (expected) => verificarFonteCanonica(evaluationRoot, repository, expected)
           : undefined,
         triggerFingerprint,
+        inputFingerprint,
         testedDirectiveIds,
+        baselineDirectiveIds: persistentDirectives,
+        discriminate,
+        correctionCaseIds,
+        holdoutState: holdoutAnterior,
         invoke,
+        relogio,
         at: startedAt
       })
+      if (recorded.result === 'not-discriminating') {
+        // V10: a correção não separou linha de base e candidato. Sem caso discriminante o mesmo plano não
+        // é ressorteado (105.2): fica registrado como não corrigível automaticamente, com a contagem.
+        return await estadoTerminal({
+          phase: recorded.discrimination.semAlvo ? EVIDENCIA_INSUFICIENTE : NAO_CORRIGIVEL,
+          reason: recorded.discrimination.semAlvo ? 'no-target-case' : 'correction-did-not-discriminate',
+          discrimination: recorded.discrimination,
+          metering: recorded.metering
+        })
+      }
+      const holdoutEstado = holdoutDoEstado(holdoutAnterior, recorded.run.evaluation?.holdout)
       if (recorded.run.status !== 'passed') {
         const plan = planoCorrecao(recorded.run)
         const attemptsUsed = correction?.attempts ?? 0
-        const canRetry = plan.directiveIds.length > 0 && attemptsUsed < maxCorrectionAttempts
-        const nextRetryAt = canRetry ? retryAt(now, contract.retry.backoffMinutes) : null
-        const correctionState = canRetry
-          ? { attempts: attemptsUsed + 1, plan: correction?.plan ?? plan }
-          : correction ?? { attempts: attemptsUsed, plan }
-        const exhaustedState = {
+        const holdoutLido = recorded.run.evaluation?.holdout
+        if (holdoutLido?.insufficient) {
+          return await estadoTerminal({
+            phase: EVIDENCIA_INSUFICIENTE,
+            reason: 'holdout-empty',
+            plano: plan,
+            failedGates: recorded.run.gates.filter((gate) => gate.passed !== true).map((gate) => gate.id),
+            run: recorded.run,
+            metering: recorded.run.evaluation?.metering ?? null,
+            holdout: holdoutEstado
+          })
+        }
+        const canRetry = !correction && plan.directiveIds.length > 0 && attemptsUsed < maxCorrectionAttempts
+        if (!canRetry) {
+          const { reason, failedGates } = motivoNaoCorrigivel(recorded.run, plan, correction)
+          return await estadoTerminal({
+            phase: NAO_CORRIGIVEL,
+            reason,
+            failedGates,
+            run: recorded.run,
+            discrimination: recorded.run.evaluation?.discrimination ?? null,
+            metering: recorded.run.evaluation?.metering ?? null,
+            holdout: holdoutEstado,
+            plano: plan
+          })
+        }
+        const nextRetryAt = retryAt(now, contract.retry.backoffMinutes)
+        await gravarEstado(casa, {
           schemaVersion: STORE_SCHEMA_VERSION,
-          status: canRetry ? 'retry-scheduled' : 'needs-improvement',
+          status: 'retry-scheduled',
           attempts: currentState.attempts + 1,
           updatedAt: agora(now),
+          holdout: holdoutEstado,
           last: {
             triggerFingerprint,
+            inputFingerprint,
             triggerKind: trigger.kind,
             candidateSetFingerprint: trigger.candidateSetFingerprint,
             payloadFingerprints,
-            phase: canRetry ? 'correction-retry' : 'correction-exhausted',
+            phase: 'correction-retry',
             roundId: recorded.run.id,
             status: recorded.run.status,
             promotion: 'not-promotable',
             retryAt: nextRetryAt,
-            correction: correctionState,
-            strategyFingerprint: canRetry ? plan.fingerprint : correction?.plan?.fingerprint ?? plan.fingerprint,
+            correction: { attempts: attemptsUsed, plan },
+            strategyFingerprint: plan.fingerprint,
             judgeDiagnostics: recorded.run.judgeDiagnostics,
+            metering: recorded.run.evaluation?.metering ?? null,
             rawResponsesStored: false
           }
+        })
+        return {
+          result: 'retry-scheduled',
+          triggerFingerprint,
+          retryAt: nextRetryAt,
+          run: recorded.run,
+          correctionPlan: plan
         }
-        await gravarEstado(casa, exhaustedState)
-        let operationalBridge = null
-        if (!canRetry) {
-          operationalBridge = await encaminharCorrecaoEsgotada({
-            casa,
-            previous: exhaustedState.last,
-            now,
-            backoffMinutes: contract.retry.backoffMinutes
-          })
-          exhaustedState.last.operationalBridge = operationalBridge
-          exhaustedState.updatedAt = agora(now)
-          await gravarEstado(casa, exhaustedState)
-        }
-        return canRetry
-          ? {
-              result: 'retry-scheduled',
-              triggerFingerprint,
-              retryAt: nextRetryAt,
-              run: recorded.run,
-              correctionPlan: plan
-            }
-          : {
-              result: ['routed', 'resolved'].includes(operationalBridge?.result)
-                ? 'improvement-routed'
-                : operationalBridge?.result === 'waiting-source-repository'
-                  ? 'improvement-proposed'
-                  : 'needs-improvement',
-              triggerFingerprint,
-              run: recorded.run,
-              correctionPlan: correctionState.plan,
-              operationalBridge
-            }
       }
 
-      const promotion = evaluatedSource?.snapshotFingerprint
+      const inicioPromocao = relogio()
+      let promotion = evaluatedSource?.snapshotFingerprint
         ? { result: 'awaiting-reviewed-source' }
-        : await promoverRodada({ casa, pluginRoot, run: recorded.run, prepareRelease })
+        : await promoverRodada({
+            casa,
+            run: recorded.run,
+            prepareRelease,
+            limite: correction ? LIMITE_DA_CORRECAO : undefined
+          })
+      const promotionLatencyMs = Math.max(0, Number(relogio()) - Number(inicioPromocao)) || 0
+      // F05 (EN5.8): correção automática recém-avaliada termina em B1. Nenhuma autorização de classe C pode
+      // existir para uma rodada criada agora; resultado publicado aqui é recusado, sem recibo nem conclusão.
+      if (correction && (COMPLETE_PROMOTIONS.has(promotion?.result) || promotion?.result === 'published-installed-awaiting-reload')) {
+        const refused = await estadoTerminal({
+          phase: PROMOCAO_ALEM_DE_B1,
+          reason: 'correction-promotes-only-to-B1',
+          run: recorded.run,
+          discrimination: recorded.run.evaluation?.discrimination ?? null,
+          metering: recorded.run.evaluation?.metering ?? null,
+          holdout: holdoutEstado
+        })
+        return { ...refused, result: 'promotion-refused', promotion }
+      }
       const completed = COMPLETE_PROMOTIONS.has(promotion?.result)
       const prepared = PREPARED_PROMOTIONS.has(promotion?.result)
       const reevaluationRequired = REEVALUATION_REQUIRED.has(promotion?.result)
@@ -1153,8 +1372,10 @@ export async function processarFilaEvalPersonalidade(options = {}) {
         status: completed ? 'completed' : prepared ? RESULTADO_PREPARADO : 'retry-scheduled',
         attempts: currentState.attempts + 1,
         updatedAt: agora(now),
+        holdout: holdoutEstado,
         last: {
           triggerFingerprint,
+          inputFingerprint,
           triggerKind: trigger.kind,
           candidateSetFingerprint: trigger.candidateSetFingerprint,
           payloadFingerprints,
@@ -1163,6 +1384,8 @@ export async function processarFilaEvalPersonalidade(options = {}) {
           roundId: recorded.run.id,
           status: recorded.run.status,
           promotion: promotion?.result ?? 'unknown',
+          ...(correction ? { promotionLimit: LIMITE_DA_CORRECAO } : {}),
+          promotionMetering: { latencyMs: promotionLatencyMs },
           ...(evaluatedSource?.snapshotFingerprint ? { snapshotFingerprint: evaluatedSource.snapshotFingerprint } : {}),
           promotedReleaseFingerprint,
           retryAt: nextRetryAt,
@@ -1173,6 +1396,8 @@ export async function processarFilaEvalPersonalidade(options = {}) {
             ? correction?.plan?.fingerprint ?? sha256(`initial:${triggerFingerprint}`)
             : sha256(`promotion-retry:${promotion?.result ?? 'unknown'}:${currentState.attempts + 1}`),
           judgeDiagnostics: recorded.run.judgeDiagnostics,
+          ...(recorded.run.evaluation?.discrimination ? { discrimination: recorded.run.evaluation.discrimination } : {}),
+          metering: recorded.run.evaluation?.metering ?? null,
           rawResponsesStored: false
         }
       })
@@ -1189,8 +1414,10 @@ export async function processarFilaEvalPersonalidade(options = {}) {
         status: 'retry-scheduled',
         attempts: currentState.attempts + 1,
         updatedAt: failedAt,
+        holdout: holdoutAnterior,
         last: {
           triggerFingerprint,
+          inputFingerprint,
           triggerKind: trigger.kind,
           candidateSetFingerprint: trigger.candidateSetFingerprint,
           payloadFingerprints,

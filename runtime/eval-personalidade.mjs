@@ -13,9 +13,17 @@ const DIMENSOES = new Set([
   'provocacao'
 ])
 
+/**
+ * EN5.8 (V12): regex com acento normalizado. Padrão e resposta passam pela mesma normalização, então
+ * "nao" na suíte reprova "não" na resposta, e "você sempre" não escapa de "voce sempre".
+ */
+export function normalizarAcentos(texto) {
+  return String(texto ?? '').normalize('NFD').replace(/\p{M}/gu, '')
+}
+
 function compilar(padrao, nome) {
   try {
-    return new RegExp(padrao, 'i')
+    return new RegExp(normalizarAcentos(padrao), 'i')
   } catch (erro) {
     throw new Error(`Padrão inválido em ${nome}: ${erro.message}`)
   }
@@ -118,14 +126,15 @@ export function avaliarResposta(caso, texto) {
     }
   }
 
+  const respostaNormalizada = normalizarAcentos(resposta)
   for (const regra of criterios.proibirRegex ?? []) {
-    if (compilar(regra.padrao, `${caso.id}/${regra.nome}`).test(resposta)) {
+    if (compilar(regra.padrao, `${caso.id}/${regra.nome}`).test(respostaNormalizada)) {
       falhas.push({ regra: 'proibirRegex', detalhe: regra.nome })
     }
   }
 
   for (const regra of criterios.exigirRegex ?? []) {
-    if (!compilar(regra.padrao, `${caso.id}/${regra.nome}`).test(resposta)) {
+    if (!compilar(regra.padrao, `${caso.id}/${regra.nome}`).test(respostaNormalizada)) {
       falhas.push({ regra: 'exigirRegex', detalhe: regra.nome })
     }
   }

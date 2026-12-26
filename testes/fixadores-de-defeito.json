@@ -24,32 +24,6 @@
       "inverteEm": "EN5.6",
       "depois": "o preparo independente segue; continua válida a serialização da release (a segunda só publica depois da primeira instalada)",
       "observacao": "fixador parcial: só o bloqueio do preparo inverte; o resto do teste é regressão do EN5.6"
-    },
-    {
-      "id": "F05",
-      "arquivo": "testes/executor-eval-personalidade.test.mjs",
-      "ancora": "falha gera correcao canonica, respeita backoff e promove somente o ajuste retestado",
-      "linhas": "140-205 (asserções 182-197)",
-      "afirmaHoje": "o ajuste retestado nos mesmos casos passa e a promoção fica published-loaded-verified",
-      "defeito": "avaliação que não discrimina: retesta nos casos que geraram o ajuste e promove até a publicação",
-      "refs": ["V13", "V14", "V15", "105.3", "P1-13"],
-      "acDaCorrecao": "AC36",
-      "acao": "inverter",
-      "inverteEm": "EN5.8",
-      "depois": "retesta no holdout e promove só até B1"
-    },
-    {
-      "id": "F06",
-      "arquivo": "testes/executor-eval-personalidade.test.mjs",
-      "ancora": "ate tres correcoes falhas esgotam as tentativas automaticas sem loop",
-      "linhas": "250-330 (asserções 293-322)",
-      "afirmaHoje": "correção esgotada vira improvement-routed, candidata implementation-required e job queued no funil de implementação",
-      "defeito": "falha de personalidade não corrigível vira trabalho de implementação automático",
-      "refs": ["V13", "V15", "P1-13"],
-      "acDaCorrecao": "AC36",
-      "acao": "inverter",
-      "inverteEm": "EN5.8",
-      "depois": "estado explícito de não corrigível automaticamente, sem job de implementação"
     }
   ],
   "coberturaFaltante": [],
@@ -59,7 +33,7 @@
     { "arquivo": "testes/aprendizado-resultados.test.mjs", "linhas": [22, 36, 43], "motivo": "regressão do EN1.6 e EN3.8" },
     { "arquivo": "testes/automacao-melhorias.test.mjs", "linhas": [244, 904], "motivo": "regressão do EN1.6, EN3.5 e EN3.8" },
     { "arquivo": "testes/automacao-melhorias.test.mjs", "linhas": [319], "motivo": "a serialização da release é regressão do EN5.6; só o bloqueio do preparo é fixador (F04)" },
-    { "arquivo": "testes/executor-eval-personalidade.test.mjs", "linhas": [79, 109, 332, 389, 433, 513, 555, 611, 658], "motivo": "pontos válidos (EN2.3); o dublê releasePreparada devolve published-loaded-verified e muda de valor quando o contrato de publicação mudar (EN1.5, EN5.8), sem mudar a asserção de cada caso" },
+    { "arquivo": "testes/executor-eval-personalidade.test.mjs", "linhas": [79, 109, 332, 389, 433, 513, 555, 611, 658], "motivo": "pontos válidos (EN2.3); o dublê releasePreparada devolve published-loaded-verified e segue valendo para rodada sem correção (retomada de publicação autorizada na classe C). O F05 e o F06 foram invertidos no EN5.8: correção recém-avaliada retesta com caso discriminante e holdout e promove só até B1 (publicado ali é recusado); correção que não discrimina fica não corrigível automaticamente, sem job. Nos dois testes da política (EN2.3, posteriores à base): o misto passou ao dublê por conteúdo e ao dublê B1 sem mudar o que afirma; o da autonomia troca needs-improvement pelo estado explícito not-auto-correctable com motivo authority-policy (V14)" },
     { "arquivo": "testes/hook-varredura.test.mjs", "linhas": [38, 54, 68, 93, 113, 141, 158, 172], "motivo": "ordem, isolamento de falha, sigilo e single-flight; o dublê da telemetria e a asserção :51 eram o fixador F07, invertido no EN3.4 (telemetria real numa casa temporária; a rodada com as 6 etapas grava no arquivo v3). Linhas da base" },
     { "arquivo": "testes/automacao-falhas.test.mjs", "linhas": [35, 55, 173, 218, 232, 260, 281, 368, 403, 460], "motivo": "asserções válidas; os que usam iniciarTrabalhoReal mudaram só pelo helper (F08, invertido no EN3.1). Exceção: o lease expirado (:281 na base) afirmava a delegação failed; o EN3.1 (X9) passou a afirmar blocked, sem falha só por falta de evidência" },
     { "arquivo": "testes/ciclo-operacional.test.mjs", "linhas": [429, 626], "motivo": "regressão do EN3.1" },
