@@ -16,7 +16,10 @@ import { CLASSE_DO_ACHADO, ehClasseFalha } from './fundacao/escada-evidencia.mjs
 export const AUDIT_SELF_CORRECTION_SCHEMA_VERSION = 1
 
 const CONTRACT_PATH = new URL('../contratos/operacao/auditoria-autocorrecao.json', import.meta.url)
-const TURN_STATES = new Set(['open', 'executing', 'repairing', 'verified', 'blocked'])
+// unverified (EN5.15 r3, 81): turno fechado sem achado aberto, mas a prova não alcança o efeito (teste sem
+// ligação com o alvo ou o critério). Fecha como os outros; não resolve retomadas nem conta como verificado.
+const TURN_STATES = new Set(['open', 'executing', 'repairing', 'verified', 'unverified', 'blocked'])
+const TURN_CLOSED_STATES = new Set(['verified', 'unverified', 'blocked'])
 const ACTION_STATES = new Set(['running', 'reported', 'succeeded', 'failed'])
 const EFFECTS = new Set(['verification', 'mutation', 'execution', 'delegation'])
 const TERMINAL_RECOVERY_STATES = [
@@ -194,6 +197,7 @@ function actionValid(item) {
       (item.bindingMode === undefined || ['target', 'scope', 'none'].includes(item.bindingMode)) &&
       typeof item.toolName === 'string' && item.toolName.length > 0 && item.toolName.length <= 80 &&
       (item.actionFamily === undefined || (typeof item.actionFamily === 'string' && item.actionFamily.length > 0 && item.actionFamily.length <= 40)) &&
+      (item.editedPathFingerprint === undefined || fingerprintValid(item.editedPathFingerprint)) &&
       (item.observedTestFingerprints === undefined ||
         (Array.isArray(item.observedTestFingerprints) && item.observedTestFingerprints.every(fingerprintValid))) &&
       EFFECTS.has(item.effect) &&
@@ -560,7 +564,7 @@ function bindingTurnoAtivo(store, sessionId) {
     !session ||
     session.state !== 'active' ||
     !turn ||
-    ['verified', 'blocked'].includes(turn.state)
+    TURN_CLOSED_STATES.has(turn.state)
   ) {
     return { result: 'active-turn-not-found', binding: null }
   }
@@ -1127,7 +1131,7 @@ export async function abrirTurnoAuditoria(casa, input, { at } = {}) {
     const previous = session.activeTurnId
       ? store.turns.find((item) => item.id === session.activeTurnId)
       : null
-    if (previous && !['verified', 'blocked'].includes(previous.state)) {
+    if (previous && !TURN_CLOSED_STATES.has(previous.state)) {
       preserveTurnForRecovery(previous, policy, timestamp)
       releaseClaimsOwnedBy(store, previous.id, timestamp)
     }
@@ -1138,7 +1142,7 @@ export async function abrirTurnoAuditoria(casa, input, { at } = {}) {
       requestFingerprint: fingerprintObjetivo(prompt),
       requestFingerprintAlgorithm: OBJECTIVE_FINGERPRINT_ALGORITHM,
       requestTargetFingerprints: requestTargetFingerprints(prompt, input?.cwd),
-      requestCriterionFingerprints: testesNomeados(prompt),
+      requestCriterionFingerprints: testesNomeados(prompt, input?.cwd),
       requestActionFamily: requestActionFamily(prompt),
       requestKind,
       requestLength: prompt.length,
@@ -1178,17 +1182,34 @@ function commandFrom(input) {
 }
 
 // EN5.15 (Q9; 81, 88): o critério declarado antes, no mínimo que o plano pede, é o arquivo de teste que o
-// pedido nomeia (x.test.mjs, x.spec.ts, test_x.py, x_test.go). Grava-se só a impressão do nome do arquivo,
-// nunca o texto; o mesmo vale para o teste que o comando roda. Sem motor novo: é a extração de alvo de sempre.
+// pedido nomeia (x.test.mjs, x.spec.ts, test_x.py, x_test.go). Grava-se só a impressão do caminho, nunca o
+// texto; o mesmo vale para o teste que o comando roda. EN5.15 r3: a impressão é do caminho completo (resolvido
+// contra o cwd quando há), não do nome do arquivo: o mesmo nome em pastas distintas não se confunde.
 const ARQUIVO_DE_TESTE = /^(?:test_[\w.-]+\.py|[\w-][\w.-]*\.(?:test|spec)\.[a-z0-9]{1,8}|[\w-][\w.-]*_test\.[a-z0-9]{1,8})$/i
 
-function testesNomeados(texto) {
-  const nomes = new Set()
+function impressaoDoCaminho(bruto, cwd) {
+  let caminho = String(bruto ?? '').trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
+  if (!caminho) return null
+  if (typeof cwd === 'string' && cwd.trim() && !isAbsolute(caminho)) caminho = resolve(cwd, caminho)
+  else caminho = caminho.split('/').filter((parte) => parte !== '.').join('/')
+  return hash(`test-file:${normalized(caminho.replace(/\\/g, '/'))}`)
+}
+
+function testesNomeados(texto, cwd) {
+  const caminhos = new Set()
   for (const bruto of String(texto ?? '').split(/[\s`"'<>,;()[\]{}|&]+/)) {
-    const nome = bruto.split('::')[0].replace(/[.:!?]+$/, '').replace(/\\/g, '/').split('/').pop()
-    if (nome && ARQUIVO_DE_TESTE.test(nome)) nomes.add(hash(`test-file:${normalized(nome)}`))
+    const caminho = bruto.split('::')[0].replace(/[.:!?]+$/, '')
+    const nome = caminho.replace(/\\/g, '/').split('/').pop()
+    if (nome && ARQUIVO_DE_TESTE.test(nome)) caminhos.add(impressaoDoCaminho(caminho, cwd))
   }
-  return [...nomes].sort()
+  return [...caminhos].sort()
+}
+
+// Caminho completo do arquivo que a edição local tocou, na mesma impressão do teste: liga o teste ao alvo.
+function arquivoEditado(input) {
+  const toolInput = input?.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {}
+  const bruto = [toolInput.file_path, toolInput.notebook_path, toolInput.path].find((valor) => typeof valor === 'string' && valor.trim())
+  return bruto ? impressaoDoCaminho(bruto, input?.cwd ?? toolInput.cwd) : null
 }
 
 function commandTokens(command) {
@@ -1444,7 +1465,8 @@ function recordAction(turn, input, policy, timestamp, override = {}) {
   const strategyFingerprint = hash({ toolName, effect, input: input?.tool_input ?? null })
   const binding = override.binding ?? bindingFor(input)
   const family = override.actionFamily ?? actionFamily(input, effect)
-  const observedTests = family === 'test' ? testesNomeados(commandFrom(input)) : []
+  const observedTests = family === 'test' ? testesNomeados(commandFrom(input), input?.cwd ?? input?.tool_input?.cwd) : []
+  const editedPath = effect === 'mutation' && EDICAO_LOCAL.has(normalized(toolName)) ? arquivoEditado(input) : null
   let action = turn.actions.find((item) => item.toolUseFingerprint === toolUseFingerprint)
   const state = override.state ?? (input?.hook_event_name === 'PostToolUseFailure' ? 'failed' : 'succeeded')
   if (!action) {
@@ -1459,6 +1481,7 @@ function recordAction(turn, input, policy, timestamp, override = {}) {
       targetFingerprints: binding.targetFingerprints,
       bindingMode: binding.bindingMode,
       ...(observedTests.length > 0 ? { observedTestFingerprints: observedTests } : {}),
+      ...(editedPath ? { editedPathFingerprint: editedPath } : {}),
       toolName,
       effect,
       state,
@@ -1471,6 +1494,7 @@ function recordAction(turn, input, policy, timestamp, override = {}) {
     action.requestBindingFingerprint = override.requestBindingFingerprint ?? requestBindingFrom(input, turn.requestFingerprint)
     action.actionFamily = family
     if (observedTests.length > 0) action.observedTestFingerprints = observedTests
+    if (editedPath) action.editedPathFingerprint = editedPath
     action.scopeFingerprint = binding.scopeFingerprint
     action.bindingMode = binding.bindingMode
     if (binding.targetFingerprints.length > 0) action.targetFingerprints = binding.targetFingerprints
@@ -1505,7 +1529,7 @@ export async function registrarAcaoAuditoria(casa, input, { at } = {}) {
   const verifiedDiagnostic = canonical && (await verificarIntegridadeRelease(root)).status === 'verified'
   return change(casa, (store, policy) => {
     const { turn } = activeTurn(store, input?.session_id)
-    if (!turn || ['verified', 'blocked'].includes(turn.state)) return { result: 'ignored', action: null }
+    if (!turn || TURN_CLOSED_STATES.has(turn.state)) return { result: 'ignored', action: null }
     const action = recordAction(turn, input, policy, timestamp, verifiedDiagnostic ? { effect: 'verification' } : {})
     turn.state = 'executing'
     turn.updatedAt = timestamp
@@ -1518,7 +1542,7 @@ export async function registrarDelegacaoAuditoria(casa, input, state, { at } = {
   const timestamp = now(at)
   return change(casa, (store, policy) => {
     const { turn } = activeTurn(store, input?.session_id)
-    if (!turn || ['verified', 'blocked'].includes(turn.state)) return { result: 'ignored', action: null }
+    if (!turn || TURN_CLOSED_STATES.has(turn.state)) return { result: 'ignored', action: null }
     const action = recordAction(turn, input, policy, timestamp, {
       effect: 'delegation',
       toolName: input?.agent_type ?? 'Agent',
@@ -1546,7 +1570,7 @@ export async function registrarConclusaoTarefaAuditoria(casa, input, { at } = {}
   const timestamp = now(at)
   return change(casa, (store, policy) => {
     const { turn } = activeTurn(store, input?.session_id)
-    if (!turn || ['verified', 'blocked'].includes(turn.state)) return { result: 'ignored', evidence: null }
+    if (!turn || TURN_CLOSED_STATES.has(turn.state)) return { result: 'ignored', evidence: null }
     const source = hash(input?.task_id ?? `${input?.session_id}:task`)
     const fingerprint = hash(`task-report:${source}`)
     if (turn.evidence.some((item) => item.fingerprint === fingerprint)) return { result: 'duplicate', evidence: null }
@@ -1610,27 +1634,32 @@ function turnoSimplesReversivel(turn) {
   return !turn.actions.some((item) => item.effect === 'delegation' || item.state === 'failed')
 }
 
-// Uma edição de arquivo local, a única do turno, seguida do teste que passou: o teste é a leitura de volta
-// do que ele observa (81, degrau 3). Mais de uma edição, mutação por comando (git, rede, banco, apagar) ou
-// teste antes da edição seguem pedindo a leitura do mesmo objeto.
-function edicaoComTeste(turn, mutation, verifications) {
-  const mutations = turn.actions.filter((item) => item.effect === 'mutation')
-  // EN5.15 (Q9): com critério declarado (teste nomeado no pedido), só esse teste conta, e conta só para
-  // edições de arquivo local: é a leitura de volta do que o teste observa. Outro teste não supre o critério,
-  // e mutação por comando (efeito externo) segue pedindo a leitura no destino.
-  const criterio = new Set(turn.requestCriterionFingerprints ?? [])
-  if (criterio.size > 0) {
-    return mutations.every((item) => EDICAO_LOCAL.has(normalized(item.toolName))) &&
-      verifications.some((item) =>
-        item.actionFamily === 'test' &&
-        actionAfter(turn, item, mutation) &&
-        (item.observedTestFingerprints ?? []).some((fingerprint) => criterio.has(fingerprint))
-      )
-  }
-  return turnoSimplesReversivel(turn) &&
-    mutations.length === 1 && mutations[0] === mutation &&
-    EDICAO_LOCAL.has(normalized(mutation.toolName)) &&
-    verifications.some((item) => item.actionFamily === 'test' && actionAfter(turn, item, mutation))
+// EN5.15 (Q9/Q20, r3; 81): teste depois de edição local só prova o que observa. Prova ('verified') quando
+// está ligado ao critério real ou ao alvo: com critério declarado (testes nomeados no pedido), todos os
+// nomeados rodaram depois da última edição, pelo caminho completo; sem critério, o teste rodado é o próprio
+// arquivo editado (cada edição tem o seu). Teste depois da edição sem essa ligação é 'insufficient': não
+// verificado, sem achado automático e sem bloqueio. Sem teste depois (ou mutação por comando, efeito
+// externo que pede leitura no destino), null: a obrigação de leitura de volta segue como estava.
+function veredictoDaEdicao(turn, mutation, verifications) {
+  const mutations = turn.actions.filter((item) => item.effect === 'mutation' && item.state === 'succeeded')
+  if (!mutations.every((item) => EDICAO_LOCAL.has(normalized(item.toolName)))) return null
+  const testes = verifications.filter((item) => item.actionFamily === 'test' && actionAfter(turn, item, mutation))
+  if (testes.length === 0) return null
+  const observados = new Set(testes.flatMap((item) => item.observedTestFingerprints ?? []))
+  const criterio = turn.requestCriterionFingerprints ?? []
+  const ligado = criterio.length > 0
+    ? criterio.every((fingerprint) => observados.has(fingerprint))
+    : turnoSimplesReversivel(turn) &&
+      mutations.every((item) => typeof item.editedPathFingerprint === 'string' && observados.has(item.editedPathFingerprint))
+  return ligado ? 'verified' : 'insufficient'
+}
+
+function edicaoNaoVerificada(turn) {
+  const verifications = turn.actions.filter((item) => item.effect === 'verification' && item.state === 'succeeded')
+  const lastMutation = turn.actions.filter((item) => item.effect === 'mutation' && item.state === 'succeeded').at(-1)
+  if (!lastMutation) return false
+  if (verifications.some((item) => actionAfter(turn, item, lastMutation) && verificaMesmoObjeto(lastMutation, item))) return false
+  return veredictoDaEdicao(turn, lastMutation, verifications) === 'insufficient'
 }
 
 // Só leituras que deram certo, num pedido de inspeção que não nomeia alvo: ligar o cumprimento ao pedido
@@ -1659,7 +1688,7 @@ function currentFindings(turn, input, policy) {
     policy.stopGate.requireVerificationAfterMutation &&
     lastMutation &&
     !verifications.some((item) => actionAfter(turn, item, lastMutation) && verificaMesmoObjeto(lastMutation, item)) &&
-    !edicaoComTeste(turn, lastMutation, verifications)
+    veredictoDaEdicao(turn, lastMutation, verifications) === null
   ) findings.push({ code: 'mutation-without-readback', severity: 'error', subject: lastMutation.toolUseFingerprint })
 
   const delegations = turn.actions.filter((item) => item.effect === 'delegation')
@@ -1822,7 +1851,7 @@ export async function auditarParada(casa, input, { at } = {}) {
   const timestamp = now(at)
   return change(casa, (store, policy) => {
     const { session, turn } = activeTurn(store, input?.session_id)
-    if (!turn || ['verified', 'blocked'].includes(turn.state)) {
+    if (!turn || TURN_CLOSED_STATES.has(turn.state)) {
       return { result: 'ignored', decision: null, reason: null, turn: null }
     }
     turn.stopAttempts += 1
@@ -1839,6 +1868,14 @@ export async function auditarParada(casa, input, { at } = {}) {
     const openFindings = reconcileFindings(turn, detected, policy, timestamp)
     turn.updatedAt = timestamp
     if (openFindings.length === 0) {
+      // EN5.15 r3: sem achado aberto, mas edição só com teste sem ligação ao alvo ou ao critério: fecha não
+      // verificado, sem bloqueio e sem achado; não cumpre compromisso nem resolve retomada.
+      if (edicaoNaoVerificada(turn)) {
+        turn.state = 'unverified'
+        turn.closedAt = timestamp
+        if (session) session.activeTurnId = null
+        return { result: 'unverified', decision: null, reason: null, turn }
+      }
       turn.state = 'verified'
       turn.closedAt = timestamp
       for (const commitment of turn.commitments) commitment.state = 'fulfilled'
@@ -1875,7 +1912,7 @@ export async function encerrarSessaoAuditoria(casa, input, { at } = {}) {
   return change(casa, (store, policy) => {
     const { session, turn } = activeTurn(store, input?.session_id)
     if (!session) return { result: 'ignored' }
-    if (turn && !['verified', 'blocked'].includes(turn.state)) {
+    if (turn && !TURN_CLOSED_STATES.has(turn.state)) {
       preserveTurnForRecovery(turn, policy, timestamp)
       releaseClaimsOwnedBy(store, turn.id, timestamp)
     }

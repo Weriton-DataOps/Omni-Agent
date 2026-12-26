@@ -19,7 +19,7 @@ import {
   prepararDespachoAutomaticoMelhoria,
   registrarRelatoAutomacaoMelhoria
 } from './automacao-melhorias.mjs'
-import { confirmarTerminacaoDelegacao, lerCicloOperacional, observarEvento } from './ciclo-operacional.mjs'
+import { confirmarTerminacaoDelegacao, lerCicloOperacional, lerCicloOperacionalSemGravar, observarEvento } from './ciclo-operacional.mjs'
 import {
   CONTRATO_PORTA_DELEGACAO,
   receberEventoDelegacao
@@ -404,7 +404,14 @@ function promptTemVinculo(prompt, pendente) {
 async function despachosPendentesDaSessao(casa, sessionId, at) {
   const sessionFingerprint = hash(sessionId ?? 'session-unknown')
   const instante = Date.parse(agora(at))
-  const [falhas, melhorias] = await Promise.all([lerAutomacaoFalhas(casa), lerAutomacaoMelhorias(casa)])
+  const [falhas, melhorias, ciclo] = await Promise.all([
+    lerAutomacaoFalhas(casa), lerAutomacaoMelhorias(casa), lerCicloOperacionalSemGravar(casa)
+  ])
+  // EN5.15 (Q11, C1): só espera início o despacho cuja delegação ainda vive. Delegação terminal ou
+  // ausente não espera ninguém: o subagente nativo que começa ao lado dela não é falha de vínculo.
+  const vivas = new Set(ciclo.store.delegations
+    .filter((item) => !TERMINAL_DELEGATION_STATES.has(item.state))
+    .map((item) => item.id))
   return [
     ...falhas.jobs
       .filter((job) =>
@@ -417,7 +424,7 @@ async function despachosPendentesDaSessao(casa, sessionId, at) {
         job.state === 'dispatch-required' && job.dispatchSessionFingerprint === sessionFingerprint &&
         typeof job.delegationId === 'string')
       .map((job) => ({ delegationId: job.delegationId, workId: job.candidateId, automation: 'improvement' }))
-  ]
+  ].filter((pendente) => vivas.has(pendente.delegationId))
 }
 
 // Correlação positiva do executor: o campo explícito do evento ou a linha de vínculo no

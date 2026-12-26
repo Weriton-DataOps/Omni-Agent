@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "contract": "omni-fundacao-escada-evidencia-v1",
-  "regraClasses": "classes-falha-v1",
-  "descricao": "EN5.15 (r34 81, 84, 87 e 96.1; AC04, AC20, AC42). Escada única de evidência com quatro degraus de efeito e o eixo de autoridade à parte; três vereditos sem atalho; as seis classes de 96.1 mapeadas a degrau e veredito; as seis classes de falha do 84 com quem corrige e se geram lição. Classe errada corrige a regra (regraClasses sobe de versão), sem regravar o histórico.",
+  "regraClasses": "classes-falha-v2",
+  "descricao": "EN5.15 (r34 81, 84, 87 e 96.1; AC04, AC20, AC42). Escada única de evidência com quatro degraus de efeito e o eixo de autoridade à parte; três vereditos sem atalho; as seis classes de 96.1 mapeadas a degrau e veredito; as seis classes de falha do 84 com quem corrige e se geram lição. Classe errada corrige a regra (regraClasses sobe de versão), sem regravar o histórico. Desde a v2, erro de ferramenta genérico sem causa demonstrada na saída é diagnóstico, contado e sem lição.",
   "degraus": [
     {
       "degrau": 1,
@@ -105,7 +105,7 @@
     }
   },
   "classeDaFalhaOperacional": {
-    "tool-error": "execucao",
+    "tool-error": "diagnostico",
     "validation-error": "execucao",
     "timeout": "ferramenta",
     "permission": "ferramenta",
@@ -136,7 +136,7 @@
       "degrau": 3
     },
     "unresolved-tool-failure": {
-      "classe": "execucao",
+      "classe": "diagnostico",
       "degrau": 2
     },
     "repeated-failed-strategy": {

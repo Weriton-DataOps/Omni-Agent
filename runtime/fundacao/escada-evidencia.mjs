@@ -33,7 +33,8 @@
 import { congelar } from './comum.mjs'
 
 export const CONTRATO_ESCADA = 'omni-fundacao-escada-evidencia-v1'
-export const REGRA_CLASSES = 'classes-falha-v1'
+// v2 (EN5.15 r3): tool-error genérico deixou de ser execução automática; sem causa demonstrada é diagnóstico.
+export const REGRA_CLASSES = 'classes-falha-v2'
 
 export const DEGRAUS = congelar([
   { degrau: 1, id: 'autorrelato', prova: 'nada sobre o efeito; só abre a verificação', estado: 'relatado' },
@@ -75,7 +76,7 @@ export const CLASSES_FALHA = congelar({
 // Classe operacional do contrato de falhas (contratos/aprendizado/falhas.json) → classe do 84.
 // Permissão, tempo esgotado, dependência e ambiente são ferramenta ou ambiente, nunca comportamento.
 export const CLASSE_DA_FALHA_OPERACIONAL = congelar({
-  'tool-error': 'execucao',
+  'tool-error': 'diagnostico',
   'validation-error': 'execucao',
   timeout: 'ferramenta',
   permission: 'ferramenta',
@@ -93,7 +94,7 @@ export const CLASSE_DO_ACHADO = congelar({
   'mutation-without-readback': { classe: 'validacao', degrau: 3 },
   'delegation-still-running': { classe: null, degrau: 2 },
   'delegation-without-independent-verification': { classe: 'validacao', degrau: 3 },
-  'unresolved-tool-failure': { classe: 'execucao', degrau: 2 },
+  'unresolved-tool-failure': { classe: 'diagnostico', degrau: 2 },
   'repeated-failed-strategy': { classe: 'comportamento', degrau: null },
   'completion-claim-without-evidence': { classe: 'validacao', degrau: 1 },
   'turn-interrupted-recovery': { classe: null, degrau: null }
@@ -108,6 +109,16 @@ export function classeDaFalhaOperacional(failureClass) {
   return typeof failureClass === 'string' && Object.hasOwn(CLASSE_DA_FALHA_OPERACIONAL, failureClass)
     ? CLASSE_DA_FALHA_OPERACIONAL[failureClass]
     : 'diagnostico'
+}
+
+// EN5.15 r3 (84): erro de ferramenta genérico (saída com código de erro e mais nada) não prova que o ato foi
+// feito errado: é diagnóstico pendente, contado mas sem lição. Só vira execução quando a própria saída mostra a
+// causa: asserção reprovada, teste reprovado, erro de linguagem ou de compilação. O texto é lido aqui e
+// descartado; nenhum trecho dele vai para o registro.
+const CAUSA_DE_EXECUCAO = /\b(?:AssertionError|SyntaxError|TypeError|ReferenceError|RangeError)\b|^not ok \d+|^# fail [1-9]|\berror TS\d{3,5}\b|Traceback \(most recent call last\)|\bTests? failed\b/m
+
+export function causaDeExecucaoDemonstrada(saida) {
+  return typeof saida === 'string' && CAUSA_DE_EXECUCAO.test(saida)
 }
 
 export function licaoPermitida(classe) {
@@ -205,7 +216,7 @@ export function documentoDaEscada() {
     schemaVersion: 1,
     contract: CONTRATO_ESCADA,
     regraClasses: REGRA_CLASSES,
-    descricao: 'EN5.15 (r34 81, 84, 87 e 96.1; AC04, AC20, AC42). Escada única de evidência com quatro degraus de efeito e o eixo de autoridade à parte; três vereditos sem atalho; as seis classes de 96.1 mapeadas a degrau e veredito; as seis classes de falha do 84 com quem corrige e se geram lição. Classe errada corrige a regra (regraClasses sobe de versão), sem regravar o histórico.',
+    descricao: 'EN5.15 (r34 81, 84, 87 e 96.1; AC04, AC20, AC42). Escada única de evidência com quatro degraus de efeito e o eixo de autoridade à parte; três vereditos sem atalho; as seis classes de 96.1 mapeadas a degrau e veredito; as seis classes de falha do 84 com quem corrige e se geram lição. Classe errada corrige a regra (regraClasses sobe de versão), sem regravar o histórico. Desde a v2, erro de ferramenta genérico sem causa demonstrada na saída é diagnóstico, contado e sem lição.',
     degraus: DEGRAUS,
     eixoAutoridade: EIXO_AUTORIDADE,
     vereditos: VEREDITOS,

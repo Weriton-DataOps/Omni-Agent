@@ -132,7 +132,10 @@ async function tentarComponente(casa, nome, executar, falhas) {
 
 // Q23: a mesma causa (componente, classe e motivo) aparece uma vez no aviso do evento; causas diferentes
 // do mesmo componente continuam todas. Falha sem classe (a ativação, em TS) ganha a da regra.
-function avisoDegradacao(falhas) {
+// EN5.15 (Q11, C1): no subagente o aviso é neutro. Mantém o alerta (marcador e componentes) e a
+// fronteira de autoridade, que já vai no texto do SubagentStart, mas não leva regra de persona nem de
+// autonomia do dono: evento de subagente nunca herda a personalidade do pai.
+function avisoDegradacao(falhas, { subagente = false } = {}) {
   if (falhas.length === 0) return null
   const unicas = new Map()
   for (const { nome, mensagem, classe } of falhas) {
@@ -144,6 +147,13 @@ function avisoDegradacao(falhas) {
     .sort((a, b) => a.nome.localeCompare(b.nome))
     .map(({ nome, mensagem, classe }) => `${nome}: ${mensagem} (classe ${classe})`)
     .join(' | ')
+  if (subagente) {
+    return [
+      'ESTADO DE CONTEXTO: DEGRADADO.',
+      `Componentes que falharam neste evento: ${detalhes}`,
+      'Não invente o contexto ausente.'
+    ].join(' ')
+  }
   return [
     'ESTADO DE CONTEXTO: DEGRADADO.',
     'A personalidade do Omni permanece ativa; não volte ao assistente genérico.',
@@ -376,7 +386,7 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
         classe: 'contexto'
       })
     }
-    const degradation = avisoDegradacao(falhas)
+    const degradation = avisoDegradacao(falhas, { subagente: true })
     // EN2.2: o subagente não recebe ordem fixa de autonomia (critério 10 do 01). Recebe a mesma
     // fronteira do turno do dono: o que ele traz é evidência e cada efeito consulta o avaliador.
     return saidaComContexto(

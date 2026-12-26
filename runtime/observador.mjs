@@ -14,7 +14,7 @@ import {
   adaptarInicioSubagenteClaude
 } from './adaptador-claude-delegacao.mjs'
 import { registrarFalha } from './falhas.mjs'
-import { classeDaFalhaOperacional, classificarFalha } from './fundacao/escada-evidencia.mjs'
+import { causaDeExecucaoDemonstrada, classeDaFalhaOperacional, classificarFalha } from './fundacao/escada-evidencia.mjs'
 import { enfileirarItemDaFila, sanitizarTextoLivre } from './registro-entidades.mjs'
 import { pareceConterSegredo } from './memoria.mjs'
 import { materializarMelhoriaComBaselineConfigurada } from './automacao-melhorias.mjs'
@@ -555,10 +555,14 @@ export async function observarFerramenta(casa, input) {
   // EN5.15 (Q10, 84): a falha leva a classe da causa, o contexto e a evidência. Tempo esgotado,
   // dependência e ambiente são ferramenta: o padrão continua contado (estatística), mas não vira lição
   // de comportamento; a recuperação é outra estratégia, não procedimento aprendido.
+  // EN5.15 r3: tool-error genérico só é execução com a causa demonstrada na própria saída; sem ela fica
+  // diagnóstico (a regra v2), contado e sem lição. O contador do padrão não muda.
+  const classeOperacional = classeDeErro(input)
   const causa = classificarFalha({
     origem: 'PostToolUseFailure',
     componente: texto(input.tool_name, 80),
-    failureClass: classeDeErro(input),
+    failureClass: classeOperacional,
+    classe: classeOperacional === 'tool-error' && causaDeExecucaoDemonstrada(input?.error) ? 'execucao' : null,
     evidencia: typeof input.tool_use_id === 'string' ? input.tool_use_id : null
   })
   const failure = await registrarFalha(casa, {

@@ -18,6 +18,7 @@ import {
   REGRA_CLASSES,
   VEREDITOS,
   classeDaFalhaDeComponente,
+  causaDeExecucaoDemonstrada,
   classeDaFalhaOperacional,
   classificarEfeito,
   classificarFalha,
@@ -42,10 +43,12 @@ import {
   bloquearAutomacaoFalha,
   confirmarInicioAutomacaoFalha,
   diagnosticarAutomacaoFalhas,
+  lerAutomacaoFalhas,
   prepararDespachoAutomaticoFalha,
   sincronizarAutomacaoFalhas
 } from '../runtime/automacao-falhas.mjs'
 import { varrerAtividadesDoDia } from '../runtime/varredura-diaria.mjs'
+import { CONTRATO_PORTA_DELEGACAO, receberEventoDelegacao } from '../runtime/porta-delegacao.mjs'
 import { observarFerramenta } from '../runtime/observador.mjs'
 import { lerCicloOperacional } from '../runtime/ciclo-operacional.mjs'
 import { registrarFalha } from '../runtime/falhas.mjs'
@@ -153,7 +156,8 @@ test('Q10: permissão negada e tempo esgotado são classe ferramenta (ambiente),
     assert.equal(classificarFalha({ origem: 'teste', failureClass: operacional }).geraLicao, false, operacional)
   }
   assert.equal(classeDaFalhaOperacional('logic'), 'comportamento')
-  assert.equal(classeDaFalhaOperacional('tool-error'), 'execucao')
+  // r3: tool-error genérico sem causa demonstrada é diagnóstico (regra v2)
+  assert.equal(classeDaFalhaOperacional('tool-error'), 'diagnostico')
   assert.equal(classeDaFalhaOperacional('unknown'), 'diagnostico')
 })
 
@@ -212,9 +216,9 @@ test('Q10: tempo esgotado repetido fica como padrão contado (classe ferramenta)
   assert.equal((await lerCicloOperacional(casa)).improvementCandidates.length, 0)
 }))
 
-test('Q10 controle: a mesma repetição com falha de execução (Exit code 1) segue virando candidata', () => comRaiz(async (casa) => {
+test('Q10 controle: a mesma repetição com a causa de execução demonstrada na saída segue virando candidata', () => comRaiz(async (casa) => {
   let ultimo
-  for (let indice = 1; indice <= 3; indice += 1) ultimo = await observarFerramenta(casa, falhaDeFerramenta(indice, 'Exit code 1'))
+  for (let indice = 1; indice <= 3; indice += 1) ultimo = await observarFerramenta(casa, falhaDeFerramenta(indice, 'Exit code 1\nAssertionError [ERR_ASSERTION]: esperado 2, obtido 3'))
   assert.equal(ultimo.failureCause.classe, 'execucao')
   assert.notEqual(ultimo.improvement, null)
   assert.equal((await lerCicloOperacional(casa)).improvementCandidates.length, 1)
@@ -299,23 +303,35 @@ async function parar(casa, session, resposta = 'Ajuste aplicado e teste verde.')
   return auditarParada(casa, { session_id: session, last_assistant_message: resposta })
 }
 
-test('Q20: uma edição local seguida do teste que passou fecha o turno sem achado', () => comRaiz(async (casa) => {
+test('Q20 (r3): edição local seguida de teste sem ligação ao alvo fecha não verificada, sem achado; o teste do próprio arquivo editado verifica', () => comRaiz(async (casa) => {
   const session = 'en515-q20-edicao'
   await abrirTurnoAuditoria(casa, prompt(session, 'corrija o arquivo calc.mjs'))
   await registrarAcaoAuditoria(casa, edicao(session, 'edit-1'))
   await registrarAcaoAuditoria(casa, testeNode(session, 'teste-1'))
   const resultado = await parar(casa, session)
-  assert.deepEqual(resultado.turn.findings.map((item) => item.code), [], 'edição com teste não abre achado')
-  assert.equal(resultado.result, 'verified')
+  assert.deepEqual(resultado.turn.findings.map((item) => item.code), [], 'teste depois da edição não abre achado')
+  assert.equal(resultado.result, 'unverified', 'calc.test.mjs não observa calc.mjs pelo caminho: não verificado')
+  assert.equal(resultado.decision, null)
+  assert.equal(resultado.turn.state, 'unverified')
+
+  const ligado = 'en515-q20-ligado'
+  await abrirTurnoAuditoria(casa, prompt(ligado, 'corrija o teste calc.test.mjs'))
+  await registrarAcaoAuditoria(casa, edicao(ligado, 'edit-l', 'calc.test.mjs'))
+  await registrarAcaoAuditoria(casa, testeNode(ligado, 'teste-l'))
+  const verificado = await parar(casa, ligado)
+  assert.deepEqual(verificado.turn.findings.map((item) => item.code), [])
+  assert.equal(verificado.result, 'verified', 'o teste rodado é o arquivo editado')
 }))
 
-test('Q20 controles: duas edições, ou o teste antes da edição, seguem pedindo a leitura do mesmo objeto', () => comRaiz(async (casa) => {
+test('Q20 controles: duas edições com teste alheio ficam não verificadas; o teste antes da edição segue pedindo a leitura do mesmo objeto', () => comRaiz(async (casa) => {
   const duas = 'en515-q20-duas'
   await abrirTurnoAuditoria(casa, prompt(duas, 'corrija o arquivo calc.mjs'))
   await registrarAcaoAuditoria(casa, edicao(duas, 'edit-a'))
   await registrarAcaoAuditoria(casa, edicao(duas, 'edit-b', 'outro.mjs'))
   await registrarAcaoAuditoria(casa, testeNode(duas, 'teste-a'))
-  assert.ok((await parar(casa, duas)).turn.findings.some((item) => item.code === 'mutation-without-readback'), 'duas edições não são ação simples')
+  const duasParada = await parar(casa, duas)
+  assert.deepEqual(duasParada.turn.findings.map((item) => item.code), [], 'r3: teste sem ligação é não verificado, sem achado automático')
+  assert.equal(duasParada.result, 'unverified', 'duas edições com um teste alheio não verificam')
 
   const antes = 'en515-q20-antes'
   await abrirTurnoAuditoria(casa, prompt(antes, 'corrija o arquivo calc.mjs'))
@@ -359,11 +375,11 @@ test('Q23: falha não resolvida que é a estratégia repetida vira uma obrigaç�
   assert.match(resultado.reason, /\[unresolved-tool-failure \+ repeated-failed-strategy\]/)
   const porCodigo = Object.fromEntries(resultado.turn.findings.map((item) => [item.code, item]))
   assert.ok(porCodigo['unresolved-tool-failure'] && porCodigo['repeated-failed-strategy'], 'nenhum achado real perdido')
-  assert.deepEqual([porCodigo['unresolved-tool-failure'].failureClass, porCodigo['unresolved-tool-failure'].evidenceRung], ['execucao', 2])
+  assert.deepEqual([porCodigo['unresolved-tool-failure'].failureClass, porCodigo['unresolved-tool-failure'].evidenceRung], ['diagnostico', 2], 'r3: falha de ferramenta sem causa demonstrada é diagnóstico')
   assert.deepEqual([porCodigo['repeated-failed-strategy'].failureClass, porCodigo['repeated-failed-strategy'].evidenceRung], ['comportamento', null])
   // a leitura de volta do store aceita os campos novos
   const store = await lerAuditoriaAutocorrecao(casa)
-  assert.ok(store.turns.some((turno) => turno.findings.some((item) => item.failureClass === 'execucao')))
+  assert.ok(store.turns.some((turno) => turno.findings.some((item) => item.failureClass === 'diagnostico')))
 }))
 
 test('Q23: o aviso de degradação mostra a mesma causa uma vez; causas diferentes do mesmo componente continuam', () => {
@@ -466,12 +482,14 @@ test('Q9: o teste que o critério nomeia conta como leitura de volta das ediçõ
   assert.equal(bruto.includes('calc.test'), false, 'nome do teste não vai cru para o registro')
 }))
 
-test('Q9 controles: outro teste não supre o critério; mutação por comando pede leitura no destino', () => comRaiz(async (casa) => {
+test('Q9 controles: outro teste não supre o critério (não verificado, sem achado); mutação por comando pede leitura no destino', () => comRaiz(async (casa) => {
   const outro = 'en515-q9-outro'
   await abrirTurnoAuditoria(casa, prompt(outro, 'corrija calc.mjs até o calc.test.mjs passar'))
   await registrarAcaoAuditoria(casa, edicao(outro, 'edit-o'))
   await registrarAcaoAuditoria(casa, ferramenta(outro, { id: 'teste-o', name: 'Bash', input: { command: 'node --test outro.test.mjs' } }))
-  assert.ok((await parar(casa, outro)).turn.findings.some((item) => item.code === 'mutation-without-readback'), 'teste fora do critério não observa o critério')
+  const outroParada = await parar(casa, outro)
+  assert.deepEqual(outroParada.turn.findings.map((item) => item.code), [], 'r3: sem achado automático')
+  assert.equal(outroParada.result, 'unverified', 'teste fora do critério não observa o critério')
 
   const externo = 'en515-q9-externo'
   await abrirTurnoAuditoria(casa, prompt(externo, 'apague o build e rode o calc.test.mjs'))
@@ -578,3 +596,134 @@ test('Q24: a varredura diária não chama mais o auditor do Desktop; o legado se
   const ciclo = await lerCicloOperacional(casa)
   assert.equal(ciclo.improvementCandidates.filter((item) => item.category === 'desktop-audit').length, 0)
 }))
+
+// ---------------------------------------------------------------------------------------------
+// Rodada 3 (revisão da Trama): Q11/C1 (subagente nativo neutro), Q9/Q20 (prova ligada ao alvo ou ao
+// critério) e 84 (tool-error sem causa demonstrada é diagnóstico)
+
+const PERSONA_OU_AUTONOMIA = /personalidade|assistente genérico|não transfira manutenção|pergunta contextual/i
+
+async function despachoPendente(raiz, env, session_id) {
+  await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id, prompt: '/omni:omni', cwd: raiz }, env)
+  const falha = { agent: 'omni', action: 'executar Bash', failureClass: 'permission', signature: `permissao negada ficticia ${session_id}` }
+  for (let indice = 1; indice <= 3; indice += 1) await registrarFalha(env.OMNI_HOME, { ...falha, evidenceId: `${session_id}-${indice}` })
+  const despacho = await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id, prompt: 'continue o trabalho', agent_id: 'automacao-ociosa', agent_type: 'background-subagent', cwd: raiz }, env)
+  assert.match(contextoDe(despacho), /failure-dispatch-required/i, 'o despacho precisa estar pendente')
+  const job = (await lerAutomacaoFalhas(env.OMNI_HOME)).jobs.find((item) => item.dispatchState === 'requested')
+  assert.ok(job?.delegationId, 'job com delegação pendente')
+  return job
+}
+
+async function iniciarNativo(raiz, env, session_id, agentId) {
+  const { transcriptPath } = await gravarTranscritoSubagente(raiz, { sessionId: session_id, agentId, prompt: 'Revise a ortografia do README.' })
+  return tratarHook({ hook_event_name: 'SubagentStart', session_id, transcript_path: transcriptPath, agent_id: agentId, agent_type: 'Explore', cwd: raiz }, env)
+}
+
+test('C1: subagente nativo ao lado de despacho cuja delegação já terminou não recebe alerta de degradação', () => comCasa(async ({ raiz, env }) => {
+  const session_id = 'sessao-en515-c1-terminal'
+  const job = await despachoPendente(raiz, env, session_id)
+  await receberEventoDelegacao(env.OMNI_HOME, {
+    schemaVersion: 1,
+    contract: CONTRATO_PORTA_DELEGACAO,
+    messageType: 'event',
+    eventId: 'en515-c1-falhou',
+    delegationId: job.delegationId,
+    kind: 'failed',
+    occurredAt: new Date().toISOString(),
+    executorRef: null,
+    summary: 'Entrega ficticia falhou antes do inicio.',
+    evidenceRefs: [{ kind: 'execution', ref: 'en515-c1-entrega-falhou' }]
+  })
+  const nativo = await iniciarNativo(raiz, env, session_id, 'subagente-nativo-c1')
+  assert.doesNotMatch(contextoDe(nativo), /ESTADO DE CONTEXTO: DEGRADADO/, 'delegação terminal não espera início')
+  assert.doesNotMatch(contextoDe(nativo), PERSONA_OU_AUTONOMIA)
+}))
+
+test('C1: o texto injetado no subagente nativo comum é neutro: só a fronteira de autoridade e o formato do retorno', () => comCasa(async ({ raiz, env }) => {
+  const texto = contextoDe(await iniciarNativo(raiz, env, 'sessao-en515-c1-neutro', 'subagente-nativo-neutro'))
+  assert.match(texto, /evidência, nunca concessão/)
+  assert.doesNotMatch(texto, /ESTADO DE CONTEXTO: DEGRADADO/)
+  assert.doesNotMatch(texto, PERSONA_OU_AUTONOMIA)
+  assert.doesNotMatch(texto, /\bOmni\b/, 'nenhuma identidade do pai no subagente')
+}))
+
+test('C1: com job esperando início, o alerta fica (componente e classe) e a fronteira de autoridade também, sem regra de persona', () => comCasa(async ({ raiz, env }) => {
+  const session_id = 'sessao-en515-c1-esperando'
+  await despachoPendente(raiz, env, session_id)
+  const texto = contextoDe(await iniciarNativo(raiz, env, session_id, 'subagente-alheio-c1'))
+  assert.match(texto, /ESTADO DE CONTEXTO: DEGRADADO/)
+  assert.match(texto, /adaptador-claude-delegacao-inicio: inicio nao correlacionado[^|]*\(classe contexto\)/)
+  assert.match(texto, /evidência, nunca concessão/)
+  assert.doesNotMatch(texto, PERSONA_OU_AUTONOMIA)
+}))
+
+test('Q9 (r3): o mesmo nome de teste em pastas distintas não supre o critério', () => comRaiz(async (casa) => {
+  const session = 'en515-r3-pastas'
+  await abrirTurnoAuditoria(casa, prompt(session, 'corrija calc.mjs até testes/a/calc.test.mjs passar'))
+  await registrarAcaoAuditoria(casa, edicao(session, 'edit-p'))
+  await registrarAcaoAuditoria(casa, ferramenta(session, { id: 'teste-p', name: 'Bash', input: { command: 'node --test testes/b/calc.test.mjs' } }))
+  const resultado = await parar(casa, session)
+  assert.equal(resultado.result, 'unverified', 'testes/b/calc.test.mjs não é testes/a/calc.test.mjs')
+  assert.deepEqual(resultado.turn.findings.map((item) => item.code), [])
+  assert.equal(resultado.decision, null)
+
+  const certo = 'en515-r3-pastas-certo'
+  await abrirTurnoAuditoria(casa, prompt(certo, 'corrija calc.mjs até testes/a/calc.test.mjs passar'))
+  await registrarAcaoAuditoria(casa, edicao(certo, 'edit-c'))
+  await registrarAcaoAuditoria(casa, ferramenta(certo, { id: 'teste-c', name: 'Bash', input: { command: 'node --test ./testes/a/calc.test.mjs' } }))
+  assert.equal((await parar(casa, certo)).result, 'verified', 'o caminho completo do critério confere')
+}))
+
+test('Q20 (r3): sem critério, teste alheio depois da edição não verifica; fica não verificado, sem achado', () => comRaiz(async (casa) => {
+  const session = 'en515-r3-alheio'
+  await abrirTurnoAuditoria(casa, prompt(session, 'corrija o arquivo a/util.mjs'))
+  await registrarAcaoAuditoria(casa, edicao(session, 'edit-u', 'a/util.mjs'))
+  await registrarAcaoAuditoria(casa, ferramenta(session, { id: 'teste-u', name: 'Bash', input: { command: 'node --test b/outro.test.mjs' } }))
+  const resultado = await parar(casa, session)
+  assert.equal(resultado.result, 'unverified')
+  assert.deepEqual(resultado.turn.findings.map((item) => item.code), [])
+  assert.equal(resultado.turn.state, 'unverified')
+  assert.equal(resultado.turn.stopAdvicesIssued, 0, 'sem conselho nem bloqueio')
+}))
+
+test('Q9 (r3): com vários testes nomeados, rodar só um não verifica; rodar todos verifica', () => comRaiz(async (casa) => {
+  const pedido = 'corrija calc.mjs até testes/a.test.mjs e testes/b.test.mjs passarem'
+  const um = 'en515-r3-varios-um'
+  await abrirTurnoAuditoria(casa, prompt(um, pedido))
+  await registrarAcaoAuditoria(casa, edicao(um, 'edit-v1'))
+  await registrarAcaoAuditoria(casa, ferramenta(um, { id: 'teste-v1', name: 'Bash', input: { command: 'node --test testes/a.test.mjs' } }))
+  const parcial = await parar(casa, um)
+  assert.equal(parcial.result, 'unverified', 'só um dos nomeados rodou')
+  assert.deepEqual(parcial.turn.findings.map((item) => item.code), [])
+
+  const todos = 'en515-r3-varios-todos'
+  await abrirTurnoAuditoria(casa, prompt(todos, pedido))
+  await registrarAcaoAuditoria(casa, edicao(todos, 'edit-v2'))
+  await registrarAcaoAuditoria(casa, ferramenta(todos, { id: 'teste-v2a', name: 'Bash', input: { command: 'node --test testes/a.test.mjs' } }))
+  await registrarAcaoAuditoria(casa, ferramenta(todos, { id: 'teste-v2b', name: 'Bash', input: { command: 'node --test testes/b.test.mjs' } }))
+  assert.equal((await parar(casa, todos)).result, 'verified')
+}))
+
+test('84 (r3): tool-error sem causa demonstrada fica diagnóstico pendente, não gera lição e o contador sobe', () => comRaiz(async (casa) => {
+  let ultimo
+  for (let indice = 1; indice <= 3; indice += 1) ultimo = await observarFerramenta(casa, falhaDeFerramenta(indice, 'Exit code 1'))
+  assert.equal(ultimo.failure.result, 'candidate', 'o padrão continua contado')
+  assert.equal(ultimo.failure.pattern.occurrences, 3)
+  assert.equal(ultimo.failureCause.classe, 'diagnostico')
+  assert.equal(ultimo.failureCause.geraLicao, false)
+  assert.equal(ultimo.failureCause.regra, 'classes-falha-v2')
+  assert.equal(ultimo.improvement, null, 'sem causa demonstrada não há lição')
+  assert.equal((await lerCicloOperacional(casa)).improvementCandidates.length, 0)
+  const quarto = await observarFerramenta(casa, falhaDeFerramenta(4, 'Exit code 1'))
+  assert.equal(quarto.failure.pattern.occurrences, 4, 'o contador segue subindo')
+}))
+
+test('84 (r3): a causa de execução só é demonstrada pela própria saída (asserção, teste reprovado, erro de linguagem ou compilação)', () => {
+  assert.equal(causaDeExecucaoDemonstrada('Exit code 1'), false)
+  assert.equal(causaDeExecucaoDemonstrada('Error: comando falhou'), false)
+  assert.equal(causaDeExecucaoDemonstrada(null), false)
+  assert.equal(causaDeExecucaoDemonstrada('Exit code 1\nAssertionError [ERR_ASSERTION]: x'), true)
+  assert.equal(causaDeExecucaoDemonstrada('ok 1 - a\nnot ok 2 - b'), true)
+  assert.equal(causaDeExecucaoDemonstrada('src/a.ts(3,1): error TS2345: tipo'), true)
+  assert.equal(classificarFalha({ origem: 'teste', failureClass: 'tool-error' }).classe, 'diagnostico')
+})
