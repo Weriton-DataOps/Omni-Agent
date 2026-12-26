@@ -15,7 +15,7 @@ import {
 } from './ciclo-operacional.mjs'
 import { cancelamentosSemLeituraDeVolta } from './leitura-delegacoes.mjs'
 import { decidirCancelamentoDelegado, decidirRetornoDelegado } from './retorno-delegado.mjs'
-import { lerAuditoriaAutocorrecao } from './auditoria-autocorrecao.mjs'
+import { lerAuditoriaAutocorrecao, resolverTurnoAtivoAuditoria } from './auditoria-autocorrecao.mjs'
 import { carregarTextoDoEstado, gravarTextoDoEstado } from './estados.mjs'
 
 // v6 (EN1.1, X18): geração do despacho, contagem de briefings e o estado start-unconfirmed.
@@ -865,6 +865,21 @@ function passaNoPortao(job, { ownerAddressedOnly = false } = {}) {
   return !ownerAddressedOnly || job.diagnosisOnly === true
 }
 
+// N1 (revisão top-down, camada 0): a porta de delegação recusa, e continua recusando, delegação
+// sem turno auditado ativo do Omni. Quem despacha consulta antes, com a mesma leitura da porta, e
+// adia: nada de delegação, briefing contado, job marcado nem evento. A candidata fica como estava
+// e volta no próximo turno auditado. Antes, o despacho batia na porta, o erro escapava (o filtro
+// do catch nunca casou com a mensagem real) e todo PostToolUse saía DEGRADADO com a persona.
+export const ADIAMENTO_SEM_TURNO_AUDITADO = 'audited-turn-required'
+
+async function temTurnoAuditadoAtivo(casa, sessionId) {
+  return (await resolverTurnoAtivoAuditoria(casa, sessionId)).result === 'active'
+}
+
+function adiadoSemTurnoAuditado(job) {
+  return { result: 'deferred', reason: ADIAMENTO_SEM_TURNO_AUDITADO, job, prompt: null, request: null, delegation: null }
+}
+
 export async function prepararDespachoAutomaticoFalha(casa, input, { at } = {}) {
   const sessionId = safeText(input?.sessionId, 'Identificador da sessao', 3, 500)
   const gate = { ownerAddressedOnly: input?.ownerAddressedOnly === true }
@@ -916,19 +931,15 @@ export async function prepararDespachoAutomaticoFalha(casa, input, { at } = {}) 
           // fecha a geração e o job volta à fila sem destinatário.
           return { result: 'briefing-ceiling', job: pending, prompt: null, request: null, delegation: null }
         } else {
-          let neutral
-          try {
-            neutral = await criarSolicitacaoDelegacao(
-              casa,
-              solicitacaoDaFalha(pending, pattern, sessionId, contract),
-              { at: timestamp }
-            )
-          } catch (error) {
-            if (/turno Omni auditado ativo/i.test(error?.message ?? '')) {
-              return { result: 'active-turn-required', job: null, prompt: null, request: null, delegation: null }
-            }
-            throw error
+          if (!await temTurnoAuditadoAtivo(casa, sessionId)) {
+            await save(casa, store)
+            return adiadoSemTurnoAuditado(pending)
           }
+          const neutral = await criarSolicitacaoDelegacao(
+            casa,
+            solicitacaoDaFalha(pending, pattern, sessionId, contract),
+            { at: timestamp }
+          )
           pending.dispatchBriefings += 1
           pending.updatedAt = timestamp
           await save(casa, store)
@@ -996,23 +1007,22 @@ export async function prepararDespachoAutomaticoFalha(casa, input, { at } = {}) 
       await save(casa, store)
       return { result: gate.ownerAddressedOnly ? 'deferred' : 'empty', job: null, prompt: null, delegation: null }
     }
+    // Consulta antes da porta: sem turno auditado, a candidata selecionada fica intacta (só a
+    // limpeza de substituídos acima é gravada) e o despacho espera o próximo turno auditado.
+    if (!await temTurnoAuditadoAtivo(casa, sessionId)) {
+      await save(casa, store)
+      return adiadoSemTurnoAuditado(job)
+    }
 
     let neutral
     // Uma delegação por geração. Se a chave da geração já pertence a uma delegação que não está
     // viva (store restaurado, chave reaproveitada), a geração avança: terminal nunca é reusada.
     for (let guard = 0; ; guard += 1) {
-      try {
-        neutral = await criarSolicitacaoDelegacao(
-          casa,
-          solicitacaoDaFalha(job, pattern, sessionId, contract),
-          { at: timestamp }
-        )
-      } catch (error) {
-        if (/turno Omni auditado ativo/i.test(error?.message ?? '')) {
-          return { result: 'active-turn-required', job: null, prompt: null, request: null, delegation: null }
-        }
-        throw error
-      }
+      neutral = await criarSolicitacaoDelegacao(
+        casa,
+        solicitacaoDaFalha(job, pattern, sessionId, contract),
+        { at: timestamp }
+      )
       if (delegacaoViva(neutral.delegation)) break
       if (guard >= 8) throw new Error('Despacho de falha sem geracao livre para delegacao nova.')
       job.dispatchGeneration += 1

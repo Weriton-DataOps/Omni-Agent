@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path'
 
 import { registrarAcaoAuditoria, registrarDelegacaoAuditoria } from './auditoria-autocorrecao.mjs'
 import {
+  ADIAMENTO_SEM_TURNO_AUDITADO,
   confirmarInicioAutomacaoFalha,
   devolverBriefingNaoEntregueFalha,
   lerAutomacaoFalhas,
@@ -151,6 +152,11 @@ async function prepararContextoFalhasClaude(
     { sessionId, ownerAddressedOnly, briefingAfterStateChange },
     { at }
   )
+  // N1: sem turno auditado o despacho foi adiado antes da porta; o árbitro precisa saber que há
+  // candidata esperando, para não ocupar a vez dela com outra automação.
+  if (dispatch.result === 'deferred' && dispatch.reason === ADIAMENTO_SEM_TURNO_AUDITADO) {
+    return { context: null, entrega: null, adiamento: ADIAMENTO_SEM_TURNO_AUDITADO }
+  }
   if (dispatch.result !== 'dispatch-required') return null
   const context = [
     '[failure-dispatch-required] AUTOMAÇÃO DE FALHAS: o trabalho abaixo continua obrigatório até o adaptador registrar um início real.',
@@ -181,7 +187,7 @@ async function prepararContextoFalhasClaude(
 }
 
 async function entregarAgora(preparado) {
-  if (!preparado) return null
+  if (!preparado?.context) return null
   await preparado.entrega.confirmar()
   return preparado.context
 }
@@ -238,7 +244,11 @@ export async function contextoProximaAutomacaoClaude(
   } = {}
 ) {
   const resolver = async (preparado) => {
-    if (!preparado) return { context: null, entrega: null }
+    if (!preparado?.context) {
+      return preparado?.adiamento
+        ? { context: null, entrega: null, adiamento: preparado.adiamento }
+        : { context: null, entrega: null }
+    }
     if (entregaAposMontagem) return { context: preparado.context, entrega: preparado.entrega }
     return { context: await entregarAgora(preparado), entrega: null }
   }
@@ -303,6 +313,8 @@ export async function contextoProximaAutomacaoClaude(
   }
   const failure = await contextoFalha({ sessionId, hookEventName, at, ownerAddressedOnly })
   if (failure.context) return { kind: 'failure', ...failure }
+  // Falha adiada por falta de turno auditado segue primeira da fila: a melhoria não passa na frente.
+  if (failure.adiamento) return { kind: 'deferred-audited-turn-required', context: null }
   if (portaoInterativo) return { kind: 'deferred-interactive-session', context: null }
   const improvement = await contextoMelhoria({ sessionId, hookEventName, at })
   return improvement.context ? { kind: 'improvement', ...improvement } : { kind: null, context: null }
