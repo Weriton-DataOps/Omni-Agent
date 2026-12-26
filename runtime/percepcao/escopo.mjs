@@ -34,3 +34,29 @@ export function escoparContinuidadeDoTurno({ sessoes = [], missoes = [] } = {}, 
   }
   return { sessoes: sessoesDoTurno, missoes: missoesDoTurno, excluidas }
 }
+
+/**
+ * EN5.3 (C4) · A mesma regra para a continuidade estruturada (checkpoints e backlog da casa).
+ * { checkpoints, backlog } da persistência; { sessaoAtual, projetoAtual } como acima →
+ * { checkpoints, backlog, excluidas }. Elegível = gravado pela própria sessão (sessionFingerprint) ou
+ * vinculado ao projeto do turno resolvido (projectId, ID do registro). A sobreposição de palavras e a
+ * recência só ordenam DEPOIS, dentro do elegível (build-turn-context.ts). Legado sem vínculo não entra:
+ * sem projeto conhecido, entrar seria escolher pela recência ou pela palavra, que é a mistura do C4.
+ */
+export function escoparContextoEstruturado({ checkpoints = [], backlog = [] } = {}, { sessaoAtual = null, projetoAtual = null } = {}) {
+  const digitalDaSessao = typeof sessaoAtual === 'string' && sessaoAtual ? sha256(sessaoAtual) : null
+  const projeto = typeof projetoAtual === 'string' && projetoAtual ? projetoAtual : null
+  const excluidas = []
+  const elegivel = (tipo) => (item) => {
+    if (digitalDaSessao !== null && item?.sessionFingerprint === digitalDaSessao) return true
+    const projetoDoItem = typeof item?.projectId === 'string' && item.projectId ? item.projectId : null
+    if (projeto && projetoDoItem === projeto) return true
+    excluidas.push({ tipo, id: item?.id ?? null, motivo: projetoDoItem ? 'outro-projeto' : (item?.sessionFingerprint ? 'outra-sessao' : 'legado-sem-vinculo') })
+    return false
+  }
+  return {
+    checkpoints: (Array.isArray(checkpoints) ? checkpoints : []).filter(elegivel('checkpoint')),
+    backlog: (Array.isArray(backlog) ? backlog : []).filter(elegivel('descoberta')),
+    excluidas
+  }
+}

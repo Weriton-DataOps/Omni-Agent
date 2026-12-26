@@ -84,6 +84,36 @@ export function validarDefinicaoTarefa(task) {
   return normalized
 }
 
+// EN5.3 (C4): o vínculo do checkpoint e da descoberta com o turno. Aditivo e opcional: o leitor antigo
+// ignora os campos novos; item sem vínculo é legado e não entra no turno de ninguém por recência.
+// O projeto é o ID estável do registro (nunca o caminho nem o nome); a sessão só entra como digital.
+const ID_PROJETO = /^projeto-[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$/
+const DIGITAL = /^[a-f0-9]{64}$/
+
+function vinculoDaOrigem(vinculo) {
+  if (vinculo === undefined || vinculo === null) return {}
+  const resultado = {}
+  if (vinculo.projectId !== undefined && vinculo.projectId !== null) {
+    if (typeof vinculo.projectId !== 'string' || !ID_PROJETO.test(vinculo.projectId)) {
+      throw new Error('Vínculo de projeto fora do contrato: use o ID do registro de projetos.')
+    }
+    resultado.projectId = vinculo.projectId
+  }
+  if (vinculo.sessionId !== undefined && vinculo.sessionId !== null) {
+    // A digital é do id cru, como no ciclo (observarEvento) e no escopo do turno (sha256 do session_id).
+    if (typeof vinculo.sessionId !== 'string' || !vinculo.sessionId.trim() || vinculo.sessionId.length > 240) {
+      throw new Error('Vínculo de sessão fora do contrato.')
+    }
+    resultado.sessionFingerprint = hash(vinculo.sessionId)
+  }
+  return resultado
+}
+
+function vinculoValido(item) {
+  return (item.projectId === undefined || (typeof item.projectId === 'string' && ID_PROJETO.test(item.projectId))) &&
+    (item.sessionFingerprint === undefined || (typeof item.sessionFingerprint === 'string' && DIGITAL.test(item.sessionFingerprint)))
+}
+
 function limitedItems(value, label, limit) {
   if (value === undefined) return { items: [], dropped: 0 }
   if (!Array.isArray(value)) throw new Error(`${label} precisa ser uma lista.`)
@@ -113,7 +143,8 @@ function checkpointValid(item) {
       Number.isInteger(item.compression.summaryCharactersAfter) && item.compression.summaryCharactersAfter >= 0 &&
       Number.isInteger(item.compression.droppedItems) && item.compression.droppedItems >= 0 &&
       item.compression.rawConversationStored === false &&
-      Number.isFinite(Date.parse(item.createdAt))
+      Number.isFinite(Date.parse(item.createdAt)) &&
+      vinculoValido(item)
   )
 }
 
@@ -126,7 +157,8 @@ function backlogValid(item) {
       typeof item.reason === 'string' &&
       typeof item.source === 'string' &&
       item.implemented === false &&
-      Number.isFinite(Date.parse(item.recordedAt))
+      Number.isFinite(Date.parse(item.recordedAt)) &&
+      vinculoValido(item)
   )
 }
 
@@ -227,8 +259,9 @@ export async function lerPersistenciaContexto(casa) {
   }
 }
 
-export async function registrarCheckpoint(casa, input, { at } = {}) {
+export async function registrarCheckpoint(casa, input, { at, vinculo } = {}) {
   const policy = await readPolicy()
+  const escopoDoTurno = vinculoDaOrigem(vinculo)
   if (containsForbiddenField(input, policy.forbiddenFields)) {
     throw new Error('Checkpoint recusado: conversa bruta, transcript ou mensagens não são persistência estruturada.')
   }
@@ -245,6 +278,7 @@ export async function registrarCheckpoint(casa, input, { at } = {}) {
   const checkpoint = {
     id: `checkpoint-${randomUUID()}`,
     runFingerprint: hash(runId),
+    ...escopoDoTurno,
     task,
     state: {
       summary,
@@ -279,10 +313,11 @@ export function classificarDescoberta({ requiredForDefinitionOfDone }) {
   return requiredForDefinitionOfDone === true ? 'required-for-dod' : 'backlog'
 }
 
-export async function registrarDescoberta(casa, input, { at } = {}) {
+export async function registrarDescoberta(casa, input, { at, vinculo } = {}) {
   const policy = await readPolicy()
   const item = {
     id: `discovery-${randomUUID()}`,
+    ...vinculoDaOrigem(vinculo),
     title: safeText(input?.title, 'Título da descoberta', 3, 240),
     reason: safeText(input?.reason, 'Motivo da descoberta', 3, 500),
     source: safeText(input?.source, 'Origem da descoberta', 2, 240),

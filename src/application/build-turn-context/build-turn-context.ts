@@ -338,6 +338,9 @@ function selectLearnedProcedures(
     .map(({ item }) => item)
 }
 
+// EN5.3 (C4): `store` já chega escopado por loadStructuredContext (própria sessão ou projeto do turno
+// resolvido pelo registro). A sobreposição de palavras e a recência só ORDENAM dentro desse conjunto;
+// nunca tornam elegível um checkpoint ou uma descoberta de outro projeto.
 function selectContinuity(store: StructuredContext, intent: string): {
   fast: ProjectedItem[]
   deep: ProjectedItem[]
@@ -469,7 +472,7 @@ export function createBuildTurnContext(sources: TurnContextSources) {
       sources.loadPersonality(),
       sources.loadBudgetPolicy(),
       sources.loadArchitecture(),
-      sources.loadStructuredContext(home),
+      sources.loadStructuredContext(home, options),
       sources.loadOperationalCycle(home, options),
       sources.loadShortcuts(home),
       sources.loadLearnedRules(),

@@ -222,6 +222,9 @@ function selectLearnedProcedures(procedures, intent, limit = 2) {
         .slice(0, limit)
         .map(({ item }) => item);
 }
+// EN5.3 (C4): `store` já chega escopado por loadStructuredContext (própria sessão ou projeto do turno
+// resolvido pelo registro). A sobreposição de palavras e a recência só ORDENAM dentro desse conjunto;
+// nunca tornam elegível um checkpoint ou uma descoberta de outro projeto.
 function selectContinuity(store, intent) {
     const wantsContinuity = CONTINUITY_PATTERN.test(intent);
     const checkpoints = store.checkpoints
@@ -332,7 +335,7 @@ export function createBuildTurnContext(sources) {
             sources.loadPersonality(),
             sources.loadBudgetPolicy(),
             sources.loadArchitecture(),
-            sources.loadStructuredContext(home),
+            sources.loadStructuredContext(home, options),
             sources.loadOperationalCycle(home, options),
             sources.loadShortcuts(home),
             sources.loadLearnedRules(),

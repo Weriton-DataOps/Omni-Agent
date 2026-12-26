@@ -111,6 +111,31 @@ function memoryType(value) {
   return 'semantic'
 }
 
+// EN5.3 (C4): o vínculo de origem do checkpoint e da descoberta. O projeto é o ID do registro: o
+// `--projeto` explícito precisa existir lá (senão recusa, em vez de gravar sem vínculo); sem ele, o cwd
+// desta máquina resolve pelo registro, como no hook. Cwd fora do registro grava sem projeto (nunca o
+// caminho como identidade). A sessão, quando vier, vira digital na persistência.
+async function vinculoDoRegistro(home, options) {
+  const { lerRegistroProjetos, resolverProjeto } = await import('./percepcao/projetos.mjs')
+  const { maquinaDoContrato } = await import('./percepcao/normalizar.mjs')
+  const vinculo = options.sessao ? { sessionId: options.sessao } : {}
+  let registro
+  try {
+    registro = await lerRegistroProjetos(home)
+  } catch (erro) {
+    // Registro ilegível não impede guardar o checkpoint; sem projeto, ele só não entra em turno alheio.
+    if (options.projeto) throw erro
+    return vinculo
+  }
+  if (options.projeto) {
+    const porId = resolverProjeto(registro, { id: options.projeto })
+    if (porId.estado !== 'resolvido') throw new Error(`Projeto ${options.projeto} não está no registro de projetos.`)
+    return { ...vinculo, projectId: porId.projetoId }
+  }
+  const pelaPasta = resolverProjeto(registro, { caminho: process.cwd(), maquina: maquinaDoContrato() })
+  return pelaPasta.estado === 'resolvido' ? { ...vinculo, projectId: pelaPasta.projetoId } : vinculo
+}
+
 function lerOpcoes(argumentos) {
   const options = {}
   const positionals = []
@@ -670,8 +695,9 @@ async function main() {
   }
   if (action === 'checkpoint-registrar') {
     const { options } = lerOpcoes(parts)
-    if (!options.arquivo) throw new Error('Use: checkpoint-registrar --arquivo <caminho absoluto>.')
-    return { ok: true, persistence: await registrarCheckpoint(home, await lerEntradaJson(options.arquivo)) }
+    if (!options.arquivo) throw new Error('Use: checkpoint-registrar --arquivo <caminho absoluto> [--projeto <id do registro>] [--sessao <id>].')
+    const vinculo = await vinculoDoRegistro(home, options)
+    return { ok: true, persistence: await registrarCheckpoint(home, await lerEntradaJson(options.arquivo), { vinculo }) }
   }
   if (action === 'backlog') {
     const store = await lerPersistenciaContexto(home)
@@ -684,6 +710,7 @@ async function main() {
   }
   if (action === 'descoberta-registrar') {
     const { options } = lerOpcoes(parts)
+    const vinculo = await vinculoDoRegistro(home, options)
     return {
       ok: true,
       persistence: await registrarDescoberta(home, {
@@ -691,7 +718,7 @@ async function main() {
         reason: options.motivo,
         source: options.origem,
         requiredForDefinitionOfDone: options.necessaria === true
-      })
+      }, { vinculo })
     }
   }
   if (action === 'descoberta-resolver') {

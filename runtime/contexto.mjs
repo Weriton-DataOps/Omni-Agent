@@ -12,7 +12,7 @@ import { lerPersonalidadeAtiva } from './personalidade.mjs'
 import { ranquearMemorias } from './recuperacao.mjs'
 import { comBancoDaCasa, registrarDegradacao } from './casa/banco.mjs'
 import { listarMissoesAtivas } from './casa/loja-operacao.mjs'
-import { escoparContinuidadeDoTurno } from './percepcao/escopo.mjs'
+import { escoparContextoEstruturado, escoparContinuidadeDoTurno } from './percepcao/escopo.mjs'
 import { resolverProjeto } from './percepcao/projetos.mjs'
 
 const raiz = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -58,13 +58,22 @@ async function carregarCicloDoTurno(home, { sessionId = null, projectId = null }
   }
 }
 
+// EN5.3 (C4): checkpoints e backlog passam pelo mesmo escopo do ciclo (própria sessão ou projeto
+// resolvido pelo registro) antes de chegar ao selectContinuity, que só ordena dentro do elegível.
+// Checkpoint de outro projeto não entra, então também não força a rota deep.
+async function carregarContextoEstruturadoDoTurno(home, { sessionId = null, projectId = null } = {}, registroProjetos = null) {
+  const store = await lerPersistenciaContexto(home)
+  const escopo = { sessaoAtual: sessionId, projetoAtual: projetoAtualDoTurno(projectId, registroProjetos) }
+  const { checkpoints, backlog } = escoparContextoEstruturado({ checkpoints: store.checkpoints, backlog: store.backlog }, escopo)
+  return { ...store, checkpoints, backlog }
+}
+
 const fontesFixas = {
   loadMemory: lerMemoria,
   loadCapabilityCatalog: () => lerJson(caminhos.capabilityCatalog),
   loadPersonality: () => lerPersonalidadeAtiva({ pluginRoot: raiz }),
   loadBudgetPolicy: () => lerJson(caminhos.budgetPolicy),
   loadArchitecture: () => lerJson(caminhos.architecture),
-  loadStructuredContext: lerPersistenciaContexto,
   loadShortcuts: lerAtalhos,
   loadLearnedRules: () => lerJson(caminhos.learnedRules),
   loadLearnedProcedures: () => lerJson(caminhos.learnedProcedures),
@@ -81,6 +90,7 @@ export async function montarContexto(casa, options = {}) {
   const registroProjetos = options.registroProjetos ?? null
   const construirContexto = createBuildTurnContext({
     ...fontesFixas,
+    loadStructuredContext: (home, opcoes) => carregarContextoEstruturadoDoTurno(home, opcoes, registroProjetos),
     loadOperationalCycle: (home, opcoes) => carregarCicloDoTurno(home, opcoes, registroProjetos),
     rankMemories: (confirmed, query) => ranquearMemorias(confirmed, { ...query, registroProjetos })
   })
