@@ -10,6 +10,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
+import { sincronizarAutomacaoFalhas } from '../runtime/automacao-falhas.mjs'
+import { sincronizarAutomacaoMelhorias } from '../runtime/automacao-melhorias.mjs'
 import { lerFalhas, registrarFalha } from '../runtime/falhas.mjs'
 
 const failure = {
@@ -79,3 +81,61 @@ test('r4 trava de falhas: contencao sem fim ainda termina em trava ocupada, sem 
     await rm(casa, { recursive: true, force: true })
   }
 })
+
+// EN5.4 r5 · a mesma contencao nas duas travas do arbitro de automacoes. A medicao da trava do ciclo
+// (depois da correcao, sem carga) ainda teve 1 rodada em 8 caindo com EPERM na trava de falhas do
+// arbitro: lock() de automacao-falhas e adquirirTrava() de automacao-melhorias so reconheciam EEXIST.
+async function comAberturasRecusadasEm(sufixo, codigo, vezes, executar) {
+  const original = fsp.open
+  let recusadas = 0
+  fsp.open = async (caminho, ...resto) => {
+    if (String(caminho).endsWith(sufixo) && recusadas < vezes) {
+      recusadas += 1
+      throw Object.assign(new Error(`${codigo}: operation not permitted, open '${caminho}'`), { code: codigo })
+    }
+    return original(caminho, ...resto)
+  }
+  syncBuiltinESMExports()
+  try {
+    await executar()
+    return recusadas
+  } finally {
+    fsp.open = original
+    syncBuiltinESMExports()
+  }
+}
+
+const TRAVAS_DO_ARBITRO = [
+  { nome: 'automacao de falhas', sufixo: 'failure-automation.lock', ocupada: 'OMNI_FALHAS_TRAVA_OCUPADA', tomar: (casa) => sincronizarAutomacaoFalhas(casa) },
+  { nome: 'automacao de melhorias', sufixo: 'operational-improvement-automation.lock', ocupada: 'OMNI_MELHORIAS_TRAVA_OCUPADA', tomar: (casa) => sincronizarAutomacaoMelhorias(casa) }
+]
+
+for (const trava of TRAVAS_DO_ARBITRO) {
+  for (const codigo of ['EPERM', 'EACCES']) {
+    test(`r5 trava da ${trava.nome}: ${codigo} ao abrir o lock e contencao, a escrita espera e segue`, async () => {
+      const casa = await mkdtemp(join(tmpdir(), 'omni-trava-contencao-'))
+      try {
+        const recusadas = await comAberturasRecusadasEm(trava.sufixo, codigo, 3, async () => {
+          await assert.doesNotReject(trava.tomar(casa))
+        })
+        assert.equal(recusadas, 3, 'a troca do open alcancou a trava')
+      } finally {
+        await rm(casa, { recursive: true, force: true })
+      }
+    })
+  }
+
+  test(`r5 trava da ${trava.nome}: erro que nao e contencao sobe na hora e contencao sem fim termina em trava ocupada`, async () => {
+    const casa = await mkdtemp(join(tmpdir(), 'omni-trava-contencao-'))
+    try {
+      await comAberturasRecusadasEm(trava.sufixo, 'ENOSPC', 1, async () => {
+        await assert.rejects(trava.tomar(casa), { code: 'ENOSPC' })
+      })
+      await comAberturasRecusadasEm(trava.sufixo, 'EPERM', 1_000, async () => {
+        await assert.rejects(trava.tomar(casa), { code: trava.ocupada })
+      })
+    } finally {
+      await rm(casa, { recursive: true, force: true })
+    }
+  })
+}
