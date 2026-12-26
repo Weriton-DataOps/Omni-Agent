@@ -550,7 +550,12 @@ async function confirmarInicioCorrelacionado(casa, input, executorRef, binding, 
 // despacho esperando e o transcrito do subagente ainda não existe (o caso real no host).
 export async function adaptarInicioSubagenteClaude(casa, input, { at } = {}) {
   const executorRef = texto(input?.agent_id, 500)
-  if (!executorRef) return { result: 'ignored', delegation: null, automation: null }
+  // EN5.15 (Q11): jobEsperando diz se havia despacho pendente nesta sessão esperando um início. Sem
+  // ele, o subagente é comum e o início sem vínculo não é falha (o hook não degrada o contexto).
+  if (!executorRef) {
+    const jobEsperando = (await despachosPendentesDaSessao(casa, input?.session_id, at)).length > 0
+    return { result: 'ignored', delegation: null, automation: null, jobEsperando }
+  }
   const binding = await correlacaoPositiva(casa, input, { at })
   if (binding.estado === 'evidence-pending') {
     return { result: 'start-deferred', delegation: null, automation: null }
@@ -564,7 +569,7 @@ export async function adaptarInicioSubagenteClaude(casa, input, { at } = {}) {
       status: 'rejected',
       summary: 'Executor iniciou sem delegationId nem vinculo do briefing no proprio prompt.'
     }, { at })
-    return { result: 'uncorrelated', delegation: null, automation: null }
+    return { result: 'uncorrelated', delegation: null, automation: null, jobEsperando: binding.estado !== 'no-pending-dispatch' }
   }
   return confirmarInicioCorrelacionado(casa, input, executorRef, binding, { at })
 }

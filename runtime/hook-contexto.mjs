@@ -30,6 +30,7 @@ import {
 import { contextoFluxosOvercore } from './overcore-task-flow.mjs'
 import { casaDoOmni } from './memoria.mjs'
 import { registrarDegradacao } from './casa/banco.mjs'
+import { classeDaFalhaDeComponente, ehClasseFalha } from './fundacao/escada-evidencia.mjs'
 import { maquinaDoContrato } from './percepcao/normalizar.mjs'
 import { leitorDoRegistroProjetos, resolverProjeto } from './percepcao/projetos.mjs'
 import { processarExperiencia } from './pipeline-memoria.mjs'
@@ -67,6 +68,7 @@ import {
 const raiz = dirname(dirname(fileURLToPath(import.meta.url)))
 
 export {
+  avisoDegradacao as avisoDeDegradacao,
   limitLegacyAdditionalContext as limitarContextoAdicional,
   renderLegacyAdditionalContext as contextoAdicional
 }
@@ -101,25 +103,37 @@ function mensagemDoErro(erro) {
 // P7 (EN5.3): a falha do componente fica no aviso do turno e também em degradacoes.jsonl da casa, para
 // o diagnóstico ver depois. O log leva só a classe e o código do erro (mensagemDoErro), nunca a mensagem
 // crua: ela pode trazer caminho, trecho de memória ou do pedido.
+// EN5.15 (Q12, 84): a classe da causa sai do erro original (tipo e código), aqui, antes de virar texto;
+// vai no aviso e na linha do registro. "Error" sozinho, sem classe, não sai mais.
 async function tentarComponente(casa, nome, executar, falhas) {
   try {
     return await executar()
   } catch (erro) {
     const mensagem = mensagemDoErro(erro)
-    falhas.push({ nome, mensagem: mensagem || 'falha sem mensagem' })
+    const classe = classeDaFalhaDeComponente(erro)
+    falhas.push({ nome, mensagem: mensagem || 'falha sem mensagem', classe })
     registrarDegradacao(casa, `hook.${nome}`, {
       code: typeof erro?.code === 'string' && /^[A-Z0-9_-]{1,40}$/.test(erro.code) ? erro.code : null,
-      message: mensagem
+      message: mensagem,
+      classe
     })
     return null
   }
 }
 
+// Q23: a mesma causa (componente, classe e motivo) aparece uma vez no aviso do evento; causas diferentes
+// do mesmo componente continuam todas. Falha sem classe (a ativação, em TS) ganha a da regra.
 function avisoDegradacao(falhas) {
   if (falhas.length === 0) return null
-  const detalhes = [...falhas]
+  const unicas = new Map()
+  for (const { nome, mensagem, classe } of falhas) {
+    const classeDecidida = ehClasseFalha(classe) ? classe : classeDaFalhaDeComponente(mensagem)
+    const chave = `${nome}\u0000${classeDecidida}\u0000${mensagem}`
+    if (!unicas.has(chave)) unicas.set(chave, { nome, mensagem, classe: classeDecidida })
+  }
+  const detalhes = [...unicas.values()]
     .sort((a, b) => a.nome.localeCompare(b.nome))
-    .map(({ nome, mensagem }) => `${nome}: ${mensagem}`)
+    .map(({ nome, mensagem, classe }) => `${nome}: ${mensagem} (classe ${classe})`)
     .join(' | ')
   return [
     'ESTADO DE CONTEXTO: DEGRADADO.',
@@ -343,10 +357,14 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
     // adaptarInicioSubagenteClaude nao lanca excecao quando o inicio nao correlaciona
     // (delegacao expirada, binding ausente); sem isto, o job de automacao de falha/
     // melhoria fica preso em "queued" para sempre, sem nenhum sinal de degradacao.
-    if (inicio && ['ignored', 'uncorrelated', 'ignored-stale'].includes(inicio.result)) {
+    // EN5.15 (Q11, 84): subagente comum, sem job esperando aquele início, não é falha nem degrada o
+    // contexto. Só degrada (classe contexto: faltou o vínculo) quando havia despacho pendente na sessão
+    // ou o adaptador não sabe dizer (jobEsperando ausente conta como havia).
+    if (inicio && ['ignored', 'uncorrelated', 'ignored-stale'].includes(inicio.result) && inicio.jobEsperando !== false) {
       falhas.push({
         nome: 'adaptador-claude-delegacao-inicio',
-        mensagem: `inicio nao correlacionado a uma delegacao viva (${inicio.result}); a automacao de falha ou melhoria pendente pode nunca confirmar execucao real.`
+        mensagem: `inicio nao correlacionado a uma delegacao viva (${inicio.result}); a automacao de falha ou melhoria pendente pode nunca confirmar execucao real.`,
+        classe: 'contexto'
       })
     }
     const degradation = avisoDegradacao(falhas)
@@ -622,7 +640,8 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
     if (!falhas.some(({ nome }) => nome === 'contexto-memoria')) {
       falhas.push({
         nome: 'contexto-memoria',
-        mensagem: 'projeção de contexto indisponível; nenhuma memória adicional foi carregada'
+        mensagem: 'projeção de contexto indisponível; nenhuma memória adicional foi carregada',
+        classe: 'contexto'
       })
     }
     projecao = avisoDegradacao(falhas) ?? [

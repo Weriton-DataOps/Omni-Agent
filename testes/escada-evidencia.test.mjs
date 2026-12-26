@@ -1,0 +1,384 @@
+// EN5.15 · Escada única de evidência e classes de falha (r34/r35: 81, 84, 87 e 96.1; AC04, AC20,
+// AC42). Corrigido nesta entrega: Q10 a Q12 (classes de falha, P7 do 02), Q20 (proporção) e Q23 (sem
+// alerta redundante, sem perder achado). Tudo em casa temporária, com dados fictícios.
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+import {
+  CLASSES_EFEITO,
+  CLASSES_FALHA,
+  CLASSE_DO_ACHADO,
+  DEGRAUS,
+  REGRA_CLASSES,
+  VEREDITOS,
+  classeDaFalhaDeComponente,
+  classeDaFalhaOperacional,
+  classificarEfeito,
+  classificarFalha,
+  documentoDaEscada,
+  ehClasseFalha,
+  licaoPermitida,
+  vereditoDaEscada
+} from '../runtime/fundacao/escada-evidencia.mjs'
+import { ESTADOS } from '../runtime/fundacao/estados.mjs'
+import { pastaDoBanco, registrarDegradacao } from '../runtime/casa/banco.mjs'
+import {
+  abrirTurnoAuditoria,
+  auditarParada,
+  caminhoDaAuditoriaAutocorrecao,
+  lerAuditoriaAutocorrecao,
+  registrarAcaoAuditoria
+} from '../runtime/auditoria-autocorrecao.mjs'
+import { observarFerramenta } from '../runtime/observador.mjs'
+import { lerCicloOperacional } from '../runtime/ciclo-operacional.mjs'
+import { registrarFalha } from '../runtime/falhas.mjs'
+import { avisoDeDegradacao, tratarHook } from '../runtime/hook-contexto.mjs'
+import { maquinaDoContrato } from '../runtime/percepcao/normalizar.mjs'
+import { caminhoDoRegistroProjetos, registrarProjeto } from '../runtime/percepcao/projetos.mjs'
+import { gravarTranscritoSubagente } from './fixtures/transcrito-subagente.mjs'
+
+const lerJson = async (...partes) => JSON.parse(await readFile(new URL(`../${partes.join('/')}`, import.meta.url), 'utf8'))
+const contextoDe = (saida) => saida?.hookSpecificOutput?.additionalContext ?? ''
+
+async function comRaiz(executar, prefixo = 'omni-en515-') {
+  const raiz = await mkdtemp(join(tmpdir(), prefixo))
+  try {
+    return await executar(raiz)
+  } finally {
+    await rm(raiz, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 })
+  }
+}
+
+// Casa isolada também no processo (o hook resolve a casa pelo ambiente em alguns caminhos).
+async function comCasa(executar) {
+  return comRaiz(async (raiz) => {
+    const env = { ...process.env, OMNI_HOME: join(raiz, 'casa'), CLAUDE_PLUGIN_DATA: join(raiz, 'plugin-data') }
+    delete env.OMNI_CASA_BANCO
+    delete env.OMNI_CASA_SEM_SQLITE
+    const anteriores = { OMNI_HOME: process.env.OMNI_HOME, CLAUDE_PLUGIN_DATA: process.env.CLAUDE_PLUGIN_DATA, OMNI_CASA_BANCO: process.env.OMNI_CASA_BANCO }
+    Object.assign(process.env, { OMNI_HOME: env.OMNI_HOME, CLAUDE_PLUGIN_DATA: env.CLAUDE_PLUGIN_DATA })
+    delete process.env.OMNI_CASA_BANCO
+    try {
+      return await executar({ raiz, env, casa: env.OMNI_HOME })
+    } finally {
+      for (const [chave, valor] of Object.entries(anteriores)) {
+        if (valor === undefined) delete process.env[chave]
+        else process.env[chave] = valor
+      }
+    }
+  })
+}
+
+// ---------------------------------------------------------------------------------------------
+// 81 e 96.1 · a escada única
+
+test('paridade: contratos/fundacao/escada-evidencia.json é exatamente o contrato do módulo puro', async () => {
+  assert.deepEqual(await lerJson('contratos', 'fundacao', 'escada-evidencia.json'), JSON.parse(JSON.stringify(documentoDaEscada())))
+})
+
+test('81: quatro degraus, um eixo de autoridade à parte; os degraus 1 e 3 são os estados relatado e verificado da fundação', () => {
+  assert.deepEqual(DEGRAUS.map((item) => item.degrau), [1, 2, 3, 4])
+  assert.equal(DEGRAUS[0].estado, 'relatado')
+  assert.equal(DEGRAUS[2].estado, 'verificado')
+  // a máquina de estados única já diz que relatado é o degrau 1 e verificado o degrau 3
+  assert.match(ESTADOS.relatado.dono, /degrau 1/)
+  assert.match(ESTADOS.verificado.dono, /degrau 3/)
+  assert.deepEqual([...VEREDITOS], ['verificado', 'nao-verificado', 'incerto', 'falhou'])
+})
+
+test('81: veredito sem atalho; aprovação do dono não comprova efeito', () => {
+  assert.equal(vereditoDaEscada({ degrau: 1 }), 'nao-verificado', 'autorrelato só abre a verificação')
+  assert.equal(vereditoDaEscada({ degrau: 1, efeitoExterno: true }), 'incerto', 'efeito externo sem prova é incerto')
+  assert.equal(vereditoDaEscada({ degrau: 2, criterioPrevio: true, leituraConfere: true }), 'nao-verificado', 'estado do job não é prova')
+  assert.equal(vereditoDaEscada({ degrau: 3, leituraConfere: true }), 'nao-verificado', 'leitura sem critério declarado antes não verifica')
+  assert.equal(vereditoDaEscada({ degrau: 3, criterioPrevio: true, leituraConfere: true }), 'verificado')
+  assert.equal(vereditoDaEscada({ degrau: 3, criterioPrevio: true, leituraConfere: true, contradito: true }), 'falhou')
+  assert.equal(vereditoDaEscada({ degrau: 1, aprovacaoDoDono: true }), 'nao-verificado', 'a aprovação decide se podia, não se aconteceu')
+})
+
+test('96.1: as seis classes mapeadas a degrau e veredito da escada', () => {
+  assert.deepEqual(Object.keys(CLASSES_EFEITO), ['comprovada', 'util-nao-testada', 'oportunidade-insuficiente', 'sem-efeito', 'regressao', 'revogada-ou-substituida'])
+  assert.deepEqual(CLASSES_EFEITO.comprovada, { degrau: 4, veredito: 'verificado' })
+  assert.deepEqual(CLASSES_EFEITO['util-nao-testada'], { degrau: 3, veredito: 'nao-verificado' })
+  assert.deepEqual(CLASSES_EFEITO['oportunidade-insuficiente'], { degrau: 3, veredito: 'nao-verificado' })
+  assert.deepEqual(CLASSES_EFEITO['sem-efeito'], { degrau: 4, veredito: 'falhou' })
+  assert.deepEqual(CLASSES_EFEITO.regressao, { degrau: 4, veredito: 'falhou' })
+  assert.deepEqual(CLASSES_EFEITO['revogada-ou-substituida'], { degrau: null, veredito: null })
+})
+
+test('96.1: classificação do efeito com critério prévio, oportunidade e janela de carregamento', () => {
+  const base = { carregada: true, criterioPrevio: true, oportunidades: 3 }
+  assert.equal(classificarEfeito({ ...base, carregada: false, resultado: 'melhorou' }).motivo, 'fora-da-janela', 'não carregada não entra na janela (V23)')
+  assert.equal(classificarEfeito({ ...base, criterioPrevio: false, resultado: 'melhorou' }).classe, 'util-nao-testada', 'sem critério fixado antes não há prova')
+  assert.equal(classificarEfeito({ ...base, oportunidades: 1, resultado: 'piorou' }).classe, 'oportunidade-insuficiente', 'falha isolada não prova regressão')
+  assert.equal(classificarEfeito({ ...base, resultado: 'melhorou' }).classe, 'comprovada')
+  assert.equal(classificarEfeito({ ...base, resultado: 'parcial' }).parcial, true, 'redução sem eliminação é efeito parcial')
+  assert.equal(classificarEfeito({ ...base, resultado: 'igual' }).classe, 'sem-efeito')
+  assert.equal(classificarEfeito({ ...base, resultado: 'piorou' }).classe, 'regressao')
+  assert.equal(classificarEfeito({ ...base, revogada: true, resultado: 'melhorou' }).classe, 'revogada-ou-substituida')
+  assert.equal(classificarEfeito({ ...base, resultado: 'piorou' }).veredito, 'falhou')
+})
+
+// ---------------------------------------------------------------------------------------------
+// 84 · as seis classes de falha
+
+test('84: seis classes de falha; ferramenta, contexto e diagnóstico não geram lição de comportamento', () => {
+  assert.deepEqual(Object.keys(CLASSES_FALHA), ['ferramenta', 'contexto', 'execucao', 'diagnostico', 'validacao', 'comportamento'])
+  assert.deepEqual(Object.keys(CLASSES_FALHA).filter(licaoPermitida), ['execucao', 'validacao', 'comportamento'])
+  assert.equal(ehClasseFalha('toString'), false, 'chave herdada não vira classe')
+  assert.equal(classeDaFalhaOperacional('toString'), 'diagnostico')
+  assert.equal(licaoPermitida('constructor'), false)
+})
+
+test('Q10: permissão negada e tempo esgotado são classe ferramenta (ambiente), sem lição; correção do dono é comportamento', () => {
+  for (const operacional of ['timeout', 'permission', 'dependency', 'environment']) {
+    assert.equal(classeDaFalhaOperacional(operacional), 'ferramenta', operacional)
+    assert.equal(classificarFalha({ origem: 'teste', failureClass: operacional }).geraLicao, false, operacional)
+  }
+  assert.equal(classeDaFalhaOperacional('logic'), 'comportamento')
+  assert.equal(classeDaFalhaOperacional('tool-error'), 'execucao')
+  assert.equal(classeDaFalhaOperacional('unknown'), 'diagnostico')
+})
+
+test('Q12: a classe de componente sai do tipo e do código do erro; a falha classificada não leva a mensagem crua', () => {
+  const comCodigo = (code, mensagem = 'x') => Object.assign(new Error(mensagem), { code })
+  assert.equal(classeDaFalhaDeComponente(comCodigo('SQLITE_BUSY')), 'ferramenta')
+  assert.equal(classeDaFalhaDeComponente(comCodigo('OMNI_REGISTRO_FALHAS_TRAVA_OCUPADA')), 'ferramenta')
+  assert.equal(classeDaFalhaDeComponente(comCodigo('OMNI_BANCO_COM_CONEXAO')), 'ferramenta')
+  assert.equal(classeDaFalhaDeComponente(comCodigo('ERR_SQLITE_ERROR', 'database is locked')), 'ferramenta')
+  assert.equal(classeDaFalhaDeComponente({ message: 'Error/ETIMEDOUT' }), 'ferramenta')
+  assert.equal(classeDaFalhaDeComponente(comCodigo('OMNI_PROJETOS_FORA_DO_CONTRATO')), 'contexto')
+  assert.equal(classeDaFalhaDeComponente(comCodigo('OMNI_FALHAS_CONTRATO_FUTURO')), 'contexto')
+  assert.equal(classeDaFalhaDeComponente(comCodigo('ENOENT')), 'contexto')
+  let quebra
+  try { JSON.parse('{"segredo-ficticio": ') } catch (erro) { quebra = erro }
+  assert.equal(classeDaFalhaDeComponente(quebra), 'contexto')
+  assert.equal(classeDaFalhaDeComponente(new TypeError('x is not a function')), 'execucao')
+  assert.equal(classeDaFalhaDeComponente(new Error('falha sem codigo')), 'execucao')
+
+  const classificada = classificarFalha({ origem: 'hook', componente: 'percepcao-projeto', erro: comCodigo('OMNI_PROJETOS_FORA_DO_CONTRATO', 'C:/casa/privada/projetos.json fora do contrato v1') })
+  assert.equal(classificada.classe, 'contexto')
+  assert.equal(classificada.regra, REGRA_CLASSES)
+  assert.deepEqual(classificada.contexto, { origem: 'hook', componente: 'percepcao-projeto' })
+  assert.equal(classificada.evidencia.causa, 'Error/OMNI_PROJETOS_FORA_DO_CONTRATO')
+  assert.doesNotMatch(JSON.stringify(classificada), /privada|projetos\.json|fora do contrato v1/)
+})
+
+test('achados da auditoria: classe do 84 e degrau da escada; trabalho em curso e continuidade ficam sem classe', () => {
+  assert.deepEqual(CLASSE_DO_ACHADO['mutation-without-readback'], { classe: 'validacao', degrau: 3 })
+  assert.deepEqual(CLASSE_DO_ACHADO['completion-claim-without-evidence'], { classe: 'validacao', degrau: 1 })
+  assert.equal(CLASSE_DO_ACHADO['delegation-still-running'].classe, null)
+  assert.equal(CLASSE_DO_ACHADO['turn-interrupted-recovery'].classe, null)
+  for (const { classe } of Object.values(CLASSE_DO_ACHADO)) assert.ok(classe === null || ehClasseFalha(classe), String(classe))
+})
+
+// ---------------------------------------------------------------------------------------------
+// Q10 · tempo esgotado repetido não vira lição; falha de execução continua virando
+
+const falhaDeFerramenta = (indice, error, command = 'npm run sincronizar') => ({
+  hook_event_name: 'PostToolUseFailure',
+  session_id: 's-en515-q10',
+  tool_use_id: `q10-${indice}`,
+  tool_name: 'Bash',
+  tool_input: { command },
+  cwd: 'C:\\projeto-ficticio',
+  error
+})
+
+test('Q10: tempo esgotado repetido fica como padrão contado (classe ferramenta), sem candidata de procedimento', () => comRaiz(async (casa) => {
+  let ultimo
+  for (let indice = 1; indice <= 3; indice += 1) ultimo = await observarFerramenta(casa, falhaDeFerramenta(indice, 'Command timed out after 120000ms'))
+  assert.equal(ultimo.failure.result, 'candidate', 'o padrão continua contado')
+  assert.equal(ultimo.failureCause.classe, 'ferramenta')
+  assert.equal(ultimo.failureCause.geraLicao, false)
+  assert.equal(ultimo.improvement, null, 'tempo esgotado não vira lição de comportamento')
+  assert.equal((await lerCicloOperacional(casa)).improvementCandidates.length, 0)
+}))
+
+test('Q10 controle: a mesma repetição com falha de execução (Exit code 1) segue virando candidata', () => comRaiz(async (casa) => {
+  let ultimo
+  for (let indice = 1; indice <= 3; indice += 1) ultimo = await observarFerramenta(casa, falhaDeFerramenta(indice, 'Exit code 1'))
+  assert.equal(ultimo.failureCause.classe, 'execucao')
+  assert.notEqual(ultimo.improvement, null)
+  assert.equal((await lerCicloOperacional(casa)).improvementCandidates.length, 1)
+}))
+
+// ---------------------------------------------------------------------------------------------
+// Q11 · subagente comum sem job pendente não degrada
+
+test('Q11: subagente comum sem despacho pendente não deixa o contexto degradado', () => comCasa(async ({ raiz, env }) => {
+  const session_id = 'sessao-en515-q11-comum'
+  const { transcriptPath } = await gravarTranscritoSubagente(raiz, { sessionId: session_id, agentId: 'subagente-comum', prompt: 'Revise a ortografia do README.' })
+  const comum = await tratarHook({ hook_event_name: 'SubagentStart', session_id, transcript_path: transcriptPath, agent_id: 'subagente-comum', agent_type: 'Explore', cwd: raiz }, env)
+  assert.doesNotMatch(contextoDe(comum), /ESTADO DE CONTEXTO: DEGRADADO/, 'subagente comum não é falha')
+  const semId = await tratarHook({ hook_event_name: 'SubagentStart', session_id, agent_type: 'Explore', cwd: raiz }, env)
+  assert.doesNotMatch(contextoDe(semId), /ESTADO DE CONTEXTO: DEGRADADO/, 'sem agent_id e sem despacho pendente também não')
+}))
+
+test('Q11 controle: com despacho pendente na sessão, o início sem vínculo degrada com a classe contexto', () => comCasa(async ({ raiz, env }) => {
+  const session_id = 'sessao-en515-q11-pendente'
+  await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id, prompt: '/omni:omni', cwd: raiz }, env)
+  const falha = { agent: 'omni', action: 'executar Bash', failureClass: 'permission', signature: 'permissao negada ficticia en515' }
+  for (let indice = 1; indice <= 3; indice += 1) await registrarFalha(env.OMNI_HOME, { ...falha, evidenceId: `en515-q11-${indice}` })
+  // contexto não interativo despacha a candidata (o mesmo caminho do teste do hook)
+  const despacho = await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id, prompt: 'continue o trabalho', agent_id: 'automacao-ociosa', agent_type: 'background-subagent', cwd: raiz }, env)
+  assert.match(contextoDe(despacho), /failure-dispatch-required/i, 'o despacho precisa estar pendente para o controle valer')
+  const { transcriptPath } = await gravarTranscritoSubagente(raiz, { sessionId: session_id, agentId: 'subagente-alheio', prompt: 'Revise a ortografia do README.' })
+  const alheio = await tratarHook({ hook_event_name: 'SubagentStart', session_id, transcript_path: transcriptPath, agent_id: 'subagente-alheio', agent_type: 'Explore', cwd: raiz }, env)
+  assert.match(contextoDe(alheio), /ESTADO DE CONTEXTO: DEGRADADO/)
+  assert.match(contextoDe(alheio), /adaptador-claude-delegacao-inicio: inicio nao correlacionado[^|]*\(classe contexto\)/)
+}))
+
+// ---------------------------------------------------------------------------------------------
+// Q12 · componente do hook falha: aviso e registro com a classe da causa
+
+test('Q12: falha de componente no turno real leva a classe da causa ao aviso e ao registro, sem texto sensível', () => comCasa(async ({ raiz, env, casa }) => {
+  const maquina = maquinaDoContrato()
+  const alfa = join(raiz, 'alfa')
+  await registrarProjeto(casa, { nome: 'Alfa', caminhos: [{ maquina, caminho: alfa }] })
+  await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id: 'sessao-en515-q12', prompt: '/omni:omni', cwd: alfa }, env)
+  await writeFile(caminhoDoRegistroProjetos(casa), JSON.stringify({ schemaVersion: 1, contract: 'outro-contrato', projetos: [], pendentes: [] }), 'utf8')
+  const texto = contextoDe(await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id: 'sessao-en515-q12', prompt: 'Como funciona um buraco negro?', cwd: alfa }, env))
+  assert.match(texto, /percepcao-projeto: Error\/OMNI_PROJETOS_FORA_DO_CONTRATO \(classe contexto\)/)
+  const componentes = /Componentes que falharam neste evento: (.*?) Não invente/.exec(texto)?.[1] ?? ''
+  assert.ok(componentes.length > 0, 'o aviso precisa listar os componentes')
+  for (const parte of componentes.split(' | ')) assert.match(parte, /\(classe (ferramenta|contexto|execucao|diagnostico|validacao|comportamento)\)$/, `componente sem classe no aviso: ${parte}`)
+  const arquivo = join(pastaDoBanco(casa, env), 'degradacoes.jsonl')
+  assert.ok(existsSync(arquivo))
+  const linha = readFileSync(arquivo, 'utf8').trim().split('\n').map((item) => JSON.parse(item)).find((item) => item.operacao === 'hook.percepcao-projeto')
+  assert.ok(linha, 'faltou a linha do componente')
+  assert.equal(linha.classe, 'contexto')
+  assert.equal(linha.regraClasse, REGRA_CLASSES)
+  assert.doesNotMatch(JSON.stringify(linha), /fora do contrato v1|projetos\.json|omni-en515-/i)
+}))
+
+test('Q12: toda linha nova do registro de degradação leva classe; classe inventada ou herdada é ignorada', () => comRaiz(async (casa) => {
+  registrarDegradacao(casa, 'memoria.carregar', Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }), {})
+  registrarDegradacao(casa, 'estado.gravar', Object.assign(new Error('qualquer'), { classe: 'toString' }), {})
+  registrarDegradacao(casa, 'hook.teste', { code: null, message: 'TypeError', classe: 'comportamento' }, {})
+  const linhas = readFileSync(join(pastaDoBanco(casa, {}), 'degradacoes.jsonl'), 'utf8').trim().split('\n').map((item) => JSON.parse(item))
+  assert.deepEqual(linhas.map(({ operacao, classe, regraClasse }) => [operacao, classe, regraClasse]), [
+    ['memoria.carregar', 'ferramenta', REGRA_CLASSES],
+    ['estado.gravar', 'execucao', REGRA_CLASSES],
+    ['hook.teste', 'comportamento', REGRA_CLASSES]
+  ])
+}))
+
+// ---------------------------------------------------------------------------------------------
+// Q20 · ação simples e reversível não abre achado
+
+const prompt = (session_id, value) => ({ session_id, prompt: value })
+const ferramenta = (session_id, { id, name = 'Read', input = { file_path: 'arquivo.md' }, failed = false }) => ({
+  hook_event_name: failed ? 'PostToolUseFailure' : 'PostToolUse',
+  session_id,
+  tool_use_id: id,
+  tool_name: name,
+  tool_input: input
+})
+const edicao = (session, id, arquivo = 'calc.mjs') => ferramenta(session, { id, name: 'Edit', input: { file_path: arquivo, old_string: 'a', new_string: 'b' } })
+const testeNode = (session, id) => ferramenta(session, { id, name: 'Bash', input: { command: 'node --test calc.test.mjs' } })
+
+async function parar(casa, session, resposta = 'Ajuste aplicado e teste verde.') {
+  return auditarParada(casa, { session_id: session, last_assistant_message: resposta })
+}
+
+test('Q20: uma edição local seguida do teste que passou fecha o turno sem achado', () => comRaiz(async (casa) => {
+  const session = 'en515-q20-edicao'
+  await abrirTurnoAuditoria(casa, prompt(session, 'corrija o arquivo calc.mjs'))
+  await registrarAcaoAuditoria(casa, edicao(session, 'edit-1'))
+  await registrarAcaoAuditoria(casa, testeNode(session, 'teste-1'))
+  const resultado = await parar(casa, session)
+  assert.deepEqual(resultado.turn.findings.map((item) => item.code), [], 'edição com teste não abre achado')
+  assert.equal(resultado.result, 'verified')
+}))
+
+test('Q20 controles: duas edições, ou o teste antes da edição, seguem pedindo a leitura do mesmo objeto', () => comRaiz(async (casa) => {
+  const duas = 'en515-q20-duas'
+  await abrirTurnoAuditoria(casa, prompt(duas, 'corrija o arquivo calc.mjs'))
+  await registrarAcaoAuditoria(casa, edicao(duas, 'edit-a'))
+  await registrarAcaoAuditoria(casa, edicao(duas, 'edit-b', 'outro.mjs'))
+  await registrarAcaoAuditoria(casa, testeNode(duas, 'teste-a'))
+  assert.ok((await parar(casa, duas)).turn.findings.some((item) => item.code === 'mutation-without-readback'), 'duas edições não são ação simples')
+
+  const antes = 'en515-q20-antes'
+  await abrirTurnoAuditoria(casa, prompt(antes, 'corrija o arquivo calc.mjs'))
+  await registrarAcaoAuditoria(casa, testeNode(antes, 'teste-b'))
+  await registrarAcaoAuditoria(casa, edicao(antes, 'edit-c'))
+  assert.ok((await parar(casa, antes)).turn.findings.some((item) => item.code === 'mutation-without-readback'), 'teste antes da edição não prova a edição')
+}))
+
+test('Q20: só leituras num pedido de inspeção sem alvo nomeado não abrem achado; com alvo nomeado e lido outro, abre', () => comRaiz(async (casa) => {
+  const leitura = 'en515-q20-leitura'
+  await abrirTurnoAuditoria(casa, prompt(leitura, 'verifique o estado atual'))
+  await registrarAcaoAuditoria(casa, ferramenta(leitura, { id: 'read-1' }))
+  await registrarAcaoAuditoria(casa, ferramenta(leitura, { id: 'grep-1', name: 'Grep', input: { pattern: 'x' } }))
+  const simples = await parar(casa, leitura, 'Estado conferido.')
+  assert.deepEqual(simples.turn.findings.map((item) => item.code), [])
+
+  const comAlvo = 'en515-q20-alvo'
+  await abrirTurnoAuditoria(casa, prompt(comAlvo, 'verifique o arquivo config.json'))
+  await registrarAcaoAuditoria(casa, ferramenta(comAlvo, { id: 'read-2', input: { file_path: 'outro.md' } }))
+  assert.ok((await parar(casa, comAlvo, 'Conferido.')).turn.findings.some((item) => item.code === 'requested-action-not-executed'), 'achado real não some')
+
+  const mudanca = 'en515-q20-mudanca'
+  await abrirTurnoAuditoria(casa, prompt(mudanca, 'corrija o estado atual'))
+  await registrarAcaoAuditoria(casa, ferramenta(mudanca, { id: 'read-3' }))
+  assert.ok((await parar(casa, mudanca, 'Olhei.')).turn.findings.some((item) => item.code === 'requested-action-not-executed'), 'pedido de mudança só com leitura segue achado')
+}))
+
+// ---------------------------------------------------------------------------------------------
+// Q23 · uma obrigação por causa; nenhum achado perdido
+
+test('Q23: falha não resolvida que é a estratégia repetida vira uma obrigação só; os dois achados seguem gravados, com classe e degrau', () => comRaiz(async (casa) => {
+  const session = 'en515-q23'
+  const mesmo = { command: 'comando-ficticio --check' }
+  await abrirTurnoAuditoria(casa, prompt(session, 'execute a verificação necessária'))
+  await registrarAcaoAuditoria(casa, ferramenta(session, { id: 'bash-1', name: 'Bash', input: mesmo, failed: true }))
+  await registrarAcaoAuditoria(casa, ferramenta(session, { id: 'bash-2', name: 'Bash', input: mesmo, failed: true }))
+  const resultado = await parar(casa, session, 'Não consegui.')
+  assert.equal(resultado.decision, 'block')
+  const linhas = resultado.reason.split('\n').filter((linha) => linha.startsWith('- obrigação interna'))
+  assert.equal(linhas.filter((linha) => /unresolved-tool-failure|repeated-failed-strategy/.test(linha)).length, 1, `alerta redundante para a mesma causa:\n${resultado.reason}`)
+  assert.match(resultado.reason, /\[unresolved-tool-failure \+ repeated-failed-strategy\]/)
+  const porCodigo = Object.fromEntries(resultado.turn.findings.map((item) => [item.code, item]))
+  assert.ok(porCodigo['unresolved-tool-failure'] && porCodigo['repeated-failed-strategy'], 'nenhum achado real perdido')
+  assert.deepEqual([porCodigo['unresolved-tool-failure'].failureClass, porCodigo['unresolved-tool-failure'].evidenceRung], ['execucao', 2])
+  assert.deepEqual([porCodigo['repeated-failed-strategy'].failureClass, porCodigo['repeated-failed-strategy'].evidenceRung], ['comportamento', null])
+  // a leitura de volta do store aceita os campos novos
+  const store = await lerAuditoriaAutocorrecao(casa)
+  assert.ok(store.turns.some((turno) => turno.findings.some((item) => item.failureClass === 'execucao')))
+}))
+
+test('Q23: o aviso de degradação mostra a mesma causa uma vez; causas diferentes do mesmo componente continuam', () => {
+  const aviso = avisoDeDegradacao([
+    { nome: 'arbitro-automacoes', mensagem: 'Error/OMNI_FALHAS_TRAVA_OCUPADA', classe: 'ferramenta' },
+    { nome: 'arbitro-automacoes', mensagem: 'Error/OMNI_FALHAS_TRAVA_OCUPADA', classe: 'ferramenta' },
+    { nome: 'arbitro-automacoes', mensagem: 'TypeError', classe: 'execucao' },
+    { nome: 'ativacao', mensagem: 'Error' }
+  ])
+  assert.equal(aviso.match(/OMNI_FALHAS_TRAVA_OCUPADA/g).length, 1, aviso)
+  assert.match(aviso, /arbitro-automacoes: TypeError \(classe execucao\)/)
+  assert.match(aviso, /ativacao: Error \(classe execucao\)/, 'falha sem classe ganha a da regra')
+})
+
+test('histórico: achado gravado sem classe continua válido; classe fora das seis recusa o store', () => comRaiz(async (casa) => {
+  const session = 'en515-historico'
+  await abrirTurnoAuditoria(casa, prompt(session, 'corrija o arquivo calc.mjs'))
+  await registrarAcaoAuditoria(casa, edicao(session, 'edit-h'))
+  await registrarAcaoAuditoria(casa, edicao(session, 'edit-h2', 'outro.mjs'))
+  await parar(casa, session)
+  const caminho = caminhoDaAuditoriaAutocorrecao(casa)
+  const store = JSON.parse(await readFile(caminho, 'utf8'))
+  const achado = store.turns.at(-1).findings[0]
+  delete achado.failureClass
+  delete achado.evidenceRung
+  await writeFile(caminho, JSON.stringify(store), 'utf8')
+  await lerAuditoriaAutocorrecao(casa)
+  achado.failureClass = 'inventada'
+  await writeFile(caminho, JSON.stringify(store), 'utf8')
+  await assert.rejects(() => lerAuditoriaAutocorrecao(casa), /fora do contrato v1/)
+}))

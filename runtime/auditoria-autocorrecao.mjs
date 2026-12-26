@@ -11,6 +11,7 @@ import {
   OBJECTIVE_FINGERPRINT_ALGORITHM
 } from './passe.mjs'
 import { acquireLocalFileLock } from '../dist/adapters/local-json/node-local-file-lock.js'
+import { CLASSE_DO_ACHADO, ehClasseFalha } from './fundacao/escada-evidencia.mjs'
 
 export const AUDIT_SELF_CORRECTION_SCHEMA_VERSION = 1
 
@@ -202,12 +203,17 @@ function evidenceValid(item) {
   )
 }
 
+// EN5.15: achado novo leva a classe da falha (84) e o degrau da escada que falta (81); o histórico, sem
+// esses campos, continua válido e não é regravado.
 function findingValid(item) {
   return Boolean(
     item &&
       typeof item.id === 'string' && item.id.startsWith('audit-finding-') &&
       typeof item.code === 'string' &&
       ['warning', 'error'].includes(item.severity) &&
+      (item.failureClass === undefined || item.failureClass === null || ehClasseFalha(item.failureClass)) &&
+      (item.evidenceRung === undefined || item.evidenceRung === null ||
+        (Number.isInteger(item.evidenceRung) && item.evidenceRung >= 1 && item.evidenceRung <= 4)) &&
       fingerprintValid(item.fingerprint) &&
       FINDING_STATES.has(item.state) &&
       dateValid(item.detectedAt) &&
@@ -1049,6 +1055,7 @@ function preserveTurnForRecovery(turn, policy, timestamp) {
       id: `audit-finding-${randomUUID()}`,
       code: 'turn-interrupted-recovery',
       severity: 'error',
+      ...classeDoAchado('turn-interrupted-recovery'),
       fingerprint,
       state: 'open',
       detectedAt: timestamp,
@@ -1553,13 +1560,48 @@ function satisfiesRequestedWork(turn, succeeded) {
   return bound.length > 0
 }
 
+// Classe e degrau do achado pela escada única (CLASSE_DO_ACHADO); código fora do mapa fica sem os campos.
+function classeDoAchado(code) {
+  if (!Object.hasOwn(CLASSE_DO_ACHADO, code)) return {}
+  return { failureClass: CLASSE_DO_ACHADO[code].classe, evidenceRung: CLASSE_DO_ACHADO[code].degrau }
+}
+
+// EN5.15 (Q20; 87, proporção): ação simples e reversível não abre achado nem auditoria pesada. Simples:
+// nenhuma delegação e nenhuma falha de ferramenta no turno.
+const EDICAO_LOCAL = new Set(['write', 'edit', 'notebookedit', 'applypatch'])
+
+function turnoSimplesReversivel(turn) {
+  return !turn.actions.some((item) => item.effect === 'delegation' || item.state === 'failed')
+}
+
+// Uma edição de arquivo local, a única do turno, seguida do teste que passou: o teste é a leitura de volta
+// do que ele observa (81, degrau 3). Mais de uma edição, mutação por comando (git, rede, banco, apagar) ou
+// teste antes da edição seguem pedindo a leitura do mesmo objeto.
+function edicaoComTeste(turn, mutation, verifications) {
+  const mutations = turn.actions.filter((item) => item.effect === 'mutation')
+  return turnoSimplesReversivel(turn) &&
+    mutations.length === 1 && mutations[0] === mutation &&
+    EDICAO_LOCAL.has(normalized(mutation.toolName)) &&
+    verifications.some((item) => item.actionFamily === 'test' && actionAfter(turn, item, mutation))
+}
+
+// Só leituras que deram certo, num pedido de inspeção que não nomeia alvo: ligar o cumprimento ao pedido
+// é impossível (diagnóstico impossível, 84), e isso não é achado. Pedido com alvo nomeado, ou de mudança
+// e execução, continua exigindo a ação ligada a ele.
+function leituraSimplesSemAlvo(turn) {
+  return turn.requestKind === 'inspection' &&
+    (turn.requestTargetFingerprints ?? []).length === 0 &&
+    turn.actions.length > 0 &&
+    turn.actions.every((item) => item.effect === 'verification' && item.state === 'succeeded')
+}
+
 function currentFindings(turn, input, policy) {
   const findings = []
   const succeeded = turn.actions.filter((item) => item.state === 'succeeded' || item.state === 'reported')
   const verifications = turn.actions.filter((item) => item.effect === 'verification' && item.state === 'succeeded')
   const material = succeeded.filter((item) => item.effect !== 'verification')
 
-  if (!satisfiesRequestedWork(turn, succeeded)) {
+  if (!satisfiesRequestedWork(turn, succeeded) && !leituraSimplesSemAlvo(turn)) {
     findings.push({ code: 'requested-action-not-executed', severity: 'error', subject: turn.requestFingerprint })
   }
 
@@ -1568,7 +1610,8 @@ function currentFindings(turn, input, policy) {
   if (
     policy.stopGate.requireVerificationAfterMutation &&
     lastMutation &&
-    !verifications.some((item) => actionAfter(turn, item, lastMutation) && verificaMesmoObjeto(lastMutation, item))
+    !verifications.some((item) => actionAfter(turn, item, lastMutation) && verificaMesmoObjeto(lastMutation, item)) &&
+    !edicaoComTeste(turn, lastMutation, verifications)
   ) findings.push({ code: 'mutation-without-readback', severity: 'error', subject: lastMutation.toolUseFingerprint })
 
   const delegations = turn.actions.filter((item) => item.effect === 'delegation')
@@ -1662,6 +1705,7 @@ function reconcileFindings(turn, detected, policy, timestamp) {
         id: `audit-finding-${randomUUID()}`,
         code: item.code,
         severity: item.severity,
+        ...classeDoAchado(item.code),
         fingerprint,
         state: 'open',
         detectedAt: timestamp,
@@ -1702,15 +1746,24 @@ function reconcileFindings(turn, detected, policy, timestamp) {
   return turn.findings.filter((item) => item.state === 'open')
 }
 
-function repairReason(openFindings) {
-  const actions = [...new Map(
-    openFindings
-      .map((item) => [item.code, REPAIR_TEXT[item.code]])
-      .filter(([, action]) => Boolean(action))
-  )]
+// EN5.15 (Q23): uma obrigação por causa. Achados com a mesma correção sobre o mesmo sujeito (a falha não
+// resolvida que é também a estratégia repetida) viram uma linha só, com todos os códigos, e o texto do
+// primeiro detectado; linhas de texto igual também não se repetem. Todo achado
+// continua gravado no turno: nada some do registro, só o alerta deixa de dizer a mesma coisa duas vezes.
+function repairReason(detected) {
+  const porCausa = new Map()
+  for (const item of detected) {
+    if (!REPAIR_TEXT[item.code]) continue
+    const chave = `${CORRECTION_BY_FINDING[item.code]}\u0000${item.subject}`
+    const codigos = porCausa.get(chave) ?? []
+    if (!codigos.includes(item.code)) codigos.push(item.code)
+    porCausa.set(chave, codigos)
+  }
+  const linhas = [...new Set([...porCausa.values()]
+    .map((codigos) => `- obrigação interna [${codigos.join(' + ')}]: ${REPAIR_TEXT[codigos[0]]}.`))]
   return [
     'A auditoria obrigatória encontrou divergência antes do fechamento; estas são obrigações internas do Omni.',
-    ...actions.map(([code, action]) => `- obrigação interna [${code}]: ${action}.`),
+    ...linhas,
     'O Omni continua neste mesmo turno, corrige somente dentro da autoridade atual e encerra após verificar o estado real.',
     'Este bloco nunca deve virar comando ou checklist para o proprietário.'
   ].join('\n')
@@ -1743,7 +1796,7 @@ export async function auditarParada(casa, input, { at } = {}) {
     if (canBlock) {
       turn.stopBlocksIssued += 1
       turn.state = 'repairing'
-      return { result: 'repair-required', decision: 'block', reason: repairReason(openFindings), turn }
+      return { result: 'repair-required', decision: 'block', reason: repairReason(detected), turn }
     }
 
     // A guarda de recursao impede outro bloqueio sincrono, nao transforma a
