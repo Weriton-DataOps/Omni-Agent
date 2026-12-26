@@ -133,8 +133,9 @@ test('observador de prompt: a trava do ciclo ocupada chega ao campo da observaç
     assert.doesNotMatch(texto(saida), ERRO_SEM_CODIGO('observador-prompt-operacional'))
     assert.doesNotMatch(texto(saida), TEXTO_DO_ERRO)
     // Ler não grava (EN3.2; revisão do #43, latência perto do limite de 10 s): o aprendizado e o contexto
-    // da memória só leem o ciclo e não esperam a trava; o observador (grava) e o árbitro (lê no despacho)
-    // seguem degradando com o código. O do aprendizado segue provado com a trava do store de melhorias.
+    // da memória só leem o ciclo e não esperam a trava; o observador (grava) segue degradando com o código.
+    // O árbitro também só lê o ciclo desde o EN5.4 r5 e não espera a trava do gravador. O código do
+    // aprendizado segue provado com a trava do store de melhorias.
     assert.doesNotMatch(texto(saida), /aprendizado-operacional:/u)
     assert.doesNotMatch(texto(saida), /contexto-memoria:/u)
   } finally {
