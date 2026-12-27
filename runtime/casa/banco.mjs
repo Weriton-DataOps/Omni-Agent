@@ -163,6 +163,10 @@ export function transacao(db, trabalho) {
 // (migrarBancosDaCasa), que a porta de ativação e o instalador da casa chamam, com backup antes.
 export const ESQUEMA_EM_DIA = 'em-dia'
 export const MIGRACAO_PENDENTE = 'migracao-pendente'
+// PV-12 · Banco com migração que este código não conhece (um Omni mais novo já passou por ele): a política
+// é ler degradado sem gravar (compatibilidade.json `estadoMaisNovoQueOCodigo`). Abre só leitura com esta
+// situação e as versões desconhecidas; a migração explícita recusa com OMNI_BANCO_MAIS_NOVO.
+export const ESQUEMA_MAIS_NOVO = 'estado-mais-novo-que-o-codigo'
 
 const situacoes = new WeakMap()
 
@@ -184,9 +188,32 @@ const DDL_MIGRACOES = `CREATE TABLE IF NOT EXISTS _migracoes (
 function fotografiaDoEsquema(db, migracoes) {
   db.exec('BEGIN')
   try {
-    return { pendentes: migracoesPendentes(db, migracoes), vazio: bancoVazio(db) }
+    return { pendentes: migracoesPendentes(db, migracoes), vazio: bancoVazio(db), desconhecidas: versoesDesconhecidas(db, migracoes) }
   } finally {
     db.exec('COMMIT')
+  }
+}
+
+// PV-12 · As versões registradas no banco que este código não conhece. Sem contrato de migrações não há
+// com o que comparar.
+function versoesDesconhecidas(db, migracoes) {
+  if (migracoes.length === 0) return []
+  const existe = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_migracoes'").get()
+  if (!existe) return []
+  const conhecidas = new Set(migracoes.map((migracao) => migracao.versao))
+  return db.prepare('SELECT versao FROM _migracoes ORDER BY versao').all()
+    .map((linha) => linha.versao)
+    .filter((versao) => !conhecidas.has(versao))
+}
+
+/** PV-12 · O banco está numa migração que este código não conhece: nada é gravado nem migrado. */
+export class BancoMaisNovoError extends Error {
+  constructor(arquivo, desconhecidas, migracoes) {
+    const conhecida = Math.max(0, ...migracoes.map((migracao) => migracao.versao))
+    super(`O ${basename(arquivo)} está na migração ${Math.max(...desconhecidas)} e este Omni conhece até a ${conhecida}; nada foi gravado nem migrado. Atualize o Omni antes de gravar neste banco.`)
+    this.name = 'BancoMaisNovoError'
+    this.code = 'OMNI_BANCO_MAIS_NOVO'
+    this.desconhecidas = [...desconhecidas]
   }
 }
 
@@ -220,6 +247,8 @@ function migracoesPendentes(db, migracoes) {
 function aplicarNaTrava(db, migracoes, { soSeVazio = false, antesDeAplicar = null } = {}) {
   return transacao(db, () => {
     if (soSeVazio && !bancoVazio(db)) return []
+    const desconhecidas = versoesDesconhecidas(db, migracoes)
+    if (desconhecidas.length > 0) throw new BancoMaisNovoError(db.location?.() ?? 'banco', desconhecidas, migracoes)
     const pendentes = migracoesPendentes(db, migracoes)
     if (pendentes.length === 0) return []
     const recusa = recusaDeMigracao.getStore()
@@ -298,7 +327,15 @@ export function abrirBanco(arquivo, migracoes = [], env = process.env) {
   let db = abrirComEspera(DatabaseSync, arquivo)
   try {
     let preparada = false
-    let { pendentes, vazio } = fotografiaDoEsquema(db, migracoes)
+    let { pendentes, vazio, desconhecidas } = fotografiaDoEsquema(db, migracoes)
+    if (desconhecidas.length > 0) {
+      // PV-12 · À frente do código: nada de DDL, pragma de escrita nem migração. Lê o que existe; quem
+      // tenta gravar recebe o erro do SQLite (somente leitura) e a situação diz o porquê.
+      db.close()
+      db = abrirComEspera(DatabaseSync, arquivo, { readOnly: true })
+      situacoes.set(db, { estado: ESQUEMA_MAIS_NOVO, pendentes: pendentes.map((migracao) => migracao.versao), desconhecidas })
+      return db
+    }
     if (pendentes.length > 0 && vazio) {
       prepararConexao(db)
       preparada = true
@@ -330,6 +367,8 @@ export function estadoDoBanco(arquivo, migracoes, env = process.env) {
   try {
     if (bancoVazio(db)) return { estado: 'vazio', pendentes: migracoes.map((migracao) => migracao.versao) }
     const pendentes = migracoesPendentes(db, migracoes).map((migracao) => migracao.versao)
+    const desconhecidas = versoesDesconhecidas(db, migracoes)
+    if (desconhecidas.length > 0) return { estado: ESQUEMA_MAIS_NOVO, pendentes, desconhecidas }
     return { estado: pendentes.length > 0 ? MIGRACAO_PENDENTE : ESQUEMA_EM_DIA, pendentes }
   } finally {
     db.close()
@@ -420,6 +459,8 @@ export function migrarBanco(arquivo, migracoes, env = process.env, { backupEm = 
     const vazio = bancoVazio(db)
     let aplicadas = []
     let backup = null
+    const desconhecidas = versoesDesconhecidas(db, migracoes)
+    if (desconhecidas.length > 0) throw new BancoMaisNovoError(arquivo, desconhecidas, migracoes)
     if (migracoesPendentes(db, migracoes).length > 0) {
       prepararConexao(db)
       // EN4.6 · Foto do backup com a trava de escrita na mão: o que ela tem é exatamente o que a migração
