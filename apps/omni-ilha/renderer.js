@@ -31,7 +31,7 @@
   const TEMPO = {
     intencao: 200,        // parado em cima do ícone por isto = quer abrir
     reintencao: 80,       // ainda se movendo rápido: olha de novo daqui a pouco
-    // Saídas curtas (Weriton, 19/10: "ao sair deve recolher mais rápido"). Escorregar para fora sem querer
+    // Saídas curtas (Weriton, 19/10: recolher mais rápido ao sair). Escorregar para fora sem querer
     // continua barato: voltar sobre a forma que ainda encolhe reabre de onde ela está (entrou()).
     saidaEspiando: 100,   // saiu do ícone espiado
     carenciaHover: 120,   // saiu do painel aberto por hover

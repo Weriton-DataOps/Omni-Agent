@@ -53,7 +53,7 @@ autenticado, com teto de **US$ 0,75 por chamada**, e informou que a própria ses
 PostgreSQL. Não autorizou criar uma instância alternativa nem redefinir a senha compartilhada.
 
 Foi localizada a sessão Codex `01a014c1-8df9-7460-80cc-605917bd1640`, no arquivo
-`C:/Users/wp.santos/.codex/sessions/2026/08/18/rollout-2026-08-18T09-03-44-01a014c1-8df9-7460-80cc-605917bd1640.jsonl`.
+`C:/Users/usuario/.codex/sessions/2026/08/18/rollout-2026-08-18T09-03-44-01a014c1-8df9-7460-80cc-605917bd1640.jsonl`.
 Os eventos de provisionamento são de **31/08**, apesar da data de criação do arquivo. A documentação
 operacional gerada indica a entrada **`Overcore.PostgreSQL.Admin`** no Gerenciador de Credenciais.
 Ela é a referência administrativa do servidor compartilhado, não a credencial `overcore_app`.
@@ -65,7 +65,7 @@ iniciados com `RunAs`; gravação no cofre de outra identidade é hipótese comp
 confirmada. Não se recuperou senha de transcrição nem se abriu cofre de outra conta.
 
 Em 08/09, `CredReadW`, fora do sandbox, confirmou **1168 / credential-not-found** para essa entrada
-sob `GR\wp.santos`. O resultado distingue ausência de entrada de indisponibilidade da sessão de
+sob `DOMINIO\usuario`. O resultado distingue ausência de entrada de indisponibilidade da sessão de
 logon. A API usa o cofre do token atual; ausência aqui não demonstra ausência em todas as contas.
 [Referência Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/wincred/nf-wincred-credreadw).
 
@@ -94,7 +94,7 @@ casos, mas impede que a infraestrutura temporária do host gere falso negativo d
 **PostgreSQL existente.** Serviço `postgresql-x64-18` em execução e cliente 18.6 disponível;
 conexão administrativa sem senha foi recusada. A referência administrativa foi localizada nos
 registros e confirmada somente sob a identidade administrativa `GR\dados`; ela segue ausente para
-`GR\wp.santos`. O bootstrap autorizado criou o banco dedicado `omni`, aplicou
+`DOMINIO\usuario`. O bootstrap autorizado criou o banco dedicado `omni`, aplicou
 `001-access-foundation` e criou o login mínimo `omni_access_broker`. A senha nova está na referência
 Windows `Omni/PostgreSQL/local/access-broker/v1`, no cofre de `GR\dados`, sem emissão para chat,
 logs, Git, memória ou a conta comum. O teste autenticado confirmou login e mapeamento RLS (`1|1`).

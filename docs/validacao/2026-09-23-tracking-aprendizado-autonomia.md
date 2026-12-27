@@ -16,8 +16,8 @@ O relato final correlaciona o workflow `35903205879`, o deployment `dpl_GwqH8xTR
 
 Conferência independente e anônima dos endpoints públicos em **23/09/2026, 15:43:51 BRT**:
 
-- `https://hub.grgroup.org/api/versao`: HTTP 200, commit `30dab140c184f71a2604f44deed71947ffc9acb3`.
-- `https://hub.grgroup.org/`: HTTP 200, contém `G-V1MJ663RGJ` no HTML.
+- `https://hub.empresa.invalid/api/versao`: HTTP 200, commit `30dab140c184f71a2604f44deed71947ffc9acb3`.
+- `https://hub.empresa.invalid/`: HTTP 200, contém `G-XXXXXXXXXX` no HTML.
 - Cabeçalho CSP permite o domínio googletagmanager.
 
 Isso confirma o código publicado e a presença da instrumentação; **não comprova eventos recebidos no GA4**, consentimento, precisão das conversões ou ausência de bloqueadores. O vínculo workflow/deployment vem da evidência registrada pelo executor, não de uma nova consulta autenticada ao GitHub/Vercel nesta auditoria.

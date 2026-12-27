@@ -125,7 +125,7 @@ test('pedido explícito vira memória confirmada no runtime, não no plugin', as
 test('fato operacional verificado é confirmado e consolidado sem guardar conversa bruta', async () => {
   const casa = await home()
   try {
-    const text = 'Projeto Growth: C:\\Workspaces\\Growth'
+    const text = 'Projeto Beta: C:\\Workspaces\\Beta'
     const first = await registrarFatoOperacional(casa, text, { source: 'runtime-verified-workspace' })
     const second = await registrarFatoOperacional(casa, text, { source: 'runtime-verified-workspace' })
     assert.equal(first.result, 'confirmed')

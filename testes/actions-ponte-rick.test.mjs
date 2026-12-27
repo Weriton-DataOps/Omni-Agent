@@ -296,7 +296,7 @@ test('issue sem projeto não trava: a execução nasce sem projeto e a ponte ped
 // casava contra os projetos VIGIADOS pelo Oracle, e não contra o projetos.md do Actions, que é onde o
 // carteiro do Omni procura a pasta. Agora a lista vem por rota própria, em nomes crus.
 test('lote 5, item 1: a lista de projetos chega em nomes crus e o `projeto:` escrito casa com ela', () => {
-  const NOMES = ['Station (Reengenharia GR)', 'Bot vendedora', 'Omni', 'Gaia', 'agent-skills-hub']
+  const NOMES = ['Saturno (Projeto Delta)', 'Bot vendedora', 'Omni', 'Gaia', 'agent-skills-hub']
   assert.equal(projetoDe({ titulo: 'ajuste', corpo: 'projeto: omni\nfazer x' }, NOMES), 'Omni')
   assert.equal(projetoDe({ titulo: 'mexer no agent-skills-hub', corpo: '' }, NOMES), '', 'EN5.3: nome no texto não adivinha projeto')
   assert.equal(projetoDe({ titulo: 'coisa', corpo: 'projeto: Oracle' }, NOMES), '', 'nome fora da lista não passa')
@@ -908,7 +908,7 @@ test('lote 8, item 4: Rick e Trama conversam numa issue sem etiqueta e a ponte n
 
 
 // ═══ lote 9: a conversa automática, no PR etiquetado ══════════════════════════════════════════════════
-// "Quero que fique automático: vc tem que receber sem eu ter que te pedir pra ler" (Weriton, 16/12). A
+// Pedido do dono em 16/12: a conversa chega sozinha, sem ele precisar pedir a leitura. A
 // conversa dos três mora no PR #11 do Actions — é PR porque a tarefa por evento do ChatGPT só acorda com
 // comentário de PR. Canal de conversa = ABERTO + etiqueta `conversa`; ali não existe demanda, importação,
 // resumo nem pergunta de andamento, e o único jeito de acordar o Omni é o `para:` com o nome dele.

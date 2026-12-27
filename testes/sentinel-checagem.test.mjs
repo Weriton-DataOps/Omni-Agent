@@ -17,7 +17,7 @@ beforeEach(() => { rmSync(pasta, { recursive: true, force: true }) })
 
 // quarta-feira 05/11/2026, horário local
 const quarta = (h, m = 0) => new Date(2026, 10, 5, h, m)
-const DONO = '5500000006601'
+const DONO = '5500000009999'
 
 function falsos({ caixa, triagem, sozinho = true, recusar } = {}) {
   const chamadas = { recados: 0, responder: [], lidos: [], tratados: [], cutucadas: [], enviados: [], triar: 0 }

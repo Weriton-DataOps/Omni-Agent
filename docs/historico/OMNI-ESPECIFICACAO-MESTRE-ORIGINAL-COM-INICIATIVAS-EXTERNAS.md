@@ -234,7 +234,7 @@ Contexto persistente específico de um projeto.
 projects/
 ├── omni/
 ├── overcore/
-├── growth/
+├── beta/
 └── other-projects/
 ```
 
