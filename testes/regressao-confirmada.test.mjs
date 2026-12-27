@@ -355,6 +355,10 @@ test('volta executada com readback divergente: não vira voltou, contém, relata
   assert.equal(r.registro.voltou, false)
   assert.equal(r.registro.decisao, 'degradado', JSON.stringify(r.registro))
   assert.match(r.registro.motivo, /plugin/)
+  // EN5.13 (r35:3397): divergência conclusiva (o plugin lido é outro): a volta falhou de fato, degradado é verdade.
+  assert.equal(r.registro.ativacaoIncerta, false, 'conclusivo: a volta não reproduziu o antes')
+  assert.equal(r.registro.estadoReal, 'divergente')
+  assert.doesNotMatch(r.registro.motivo, /^readback-inconclusivo:/)
   const estado = await lerEstadoDaAtivacao(ctx.base)
   assert.notEqual(estado.item.estado, 'aplicado', 'nunca finge que segue aplicado')
   assert.notEqual(estado.item.estado, 'preparado', 'nunca finge que voltou')
@@ -373,6 +377,85 @@ test('volta executada com readback divergente: não vira voltou, contém, relata
   assert.match(outra.registro.motivo, /contencao/)
   assert.equal(ctx.plugin.chamadas.length, chamadas, 'a mesma volta não roda de novo')
   assert.equal((await lerFilaDeDecisoes(ctx.casa)).length, 1, 'a fila consolida a mesma mudança num item só')
+})
+
+// Escritor com transação aberta no omni.db (o mesmo da EN4.2 em porta-ativacao.test.mjs): o checkpoint do
+// WAL não assenta e o readback por raiz fica sem hash do banco, sem que o banco tenha mudado.
+function escritorConcorrente(arquivo) {
+  const { DatabaseSync } = carregarSqlite()
+  const escritor = new DatabaseSync(arquivo)
+  escritor.exec('PRAGMA journal_mode = WAL')
+  escritor.exec('PRAGMA wal_autocheckpoint = 0')
+  escritor.prepare('INSERT INTO t VALUES (?)').run('commitada')
+  escritor.exec('BEGIN IMMEDIATE')
+  escritor.prepare('INSERT INTO t VALUES (?)').run('nao-commitada')
+  return () => {
+    escritor.exec('ROLLBACK')
+    escritor.close()
+  }
+}
+
+test('EN5.13 · readback inconclusivo (banco sem hash: o WAL não assentou) segue degradado, mas registra a incerteza: estado real desconhecido', async (t) => {
+  exigirModulo()
+  const ctx = await aplicado(t)
+  await concederVoltaARotina(ctx.casa)
+  const soltar = escritorConcorrente(join(ctx.pastaBanco, 'omni.db'))
+  let r
+  try {
+    r = await tratar(ctx, regressao('r-inconclusivo'))
+  } finally {
+    soltar()
+  }
+  // A volta rodou (plugin e ponteiro voltaram para N); o readback só não conseguiu provar o banco.
+  assert.equal(lerAtual(ctx.base).sha, SHA_N)
+  assert.equal(ctx.plugin.estado.versao, VERSAO_N)
+  assert.equal(r.resultado, 'degradado', JSON.stringify(r.registro))
+  assert.equal(r.registro.voltou, false, 'readback sem prova nunca vira voltou')
+  assert.equal(r.registro.ativacaoIncerta, true, 'inconclusivo: não se sabe o que ficou de pé')
+  assert.equal(r.registro.estadoReal, 'desconhecido')
+  assert.match(r.registro.motivo, /^readback-inconclusivo:/)
+  assert.match(r.registro.motivo, /banco/)
+
+  // O contrato v3 e a EN4.2 ficam de pé: o estado gravado é degradado, com contenção, e só o motivo diz a incerteza.
+  const estado = await lerEstadoDaAtivacao(ctx.base)
+  assert.equal(estado.item.estado, 'degradado')
+  assert.equal(trilha(estado).at(-1), 'aplicado>degradado:volta-falhou')
+  assert.match(estado.registros.at(-1).motivo, /^readback-inconclusivo:/)
+  const contencao = JSON.parse(await readFile(caminhoDaContencao(ctx.base), 'utf8'))
+  assert.match(contencao.motivo, /^readback-inconclusivo:/)
+
+  // O registro em versoes\regressoes.json leva a incerteza; o total segue em degradadas.
+  const relatorio = await rf3.lerRelatorioDeRegressoes(ctx.base)
+  const gravado = relatorio.registros.find((item) => item.id === 'r-inconclusivo')
+  assert.deepEqual([gravado.estadoReal, gravado.ativacaoIncerta], ['desconhecido', true])
+  assert.equal(relatorio.resumo.degradadas, 1)
+  const fila = await lerFilaDeDecisoes(ctx.casa)
+  assert.deepEqual(fila.map((item) => item.kind), ['attributed-regression'])
+  assert.match(fila[0].reason, /readback-inconclusivo/)
+
+  // Nenhuma nova tentativa automática: outra medição da mesma mudança encontra a contenção.
+  const chamadas = ctx.plugin.chamadas.length
+  const outra = await tratar(ctx, regressao('r-inconclusivo-2'))
+  assert.equal(outra.registro.voltou, false)
+  assert.match(outra.registro.motivo, /contencao/)
+  assert.equal(ctx.plugin.chamadas.length, chamadas, 'a mesma volta não roda de novo')
+})
+
+test('EN5.13 · banco sem hash não apaga a divergência conclusiva: plugin diferente com o WAL sem assentar segue divergente', async (t) => {
+  exigirModulo()
+  const ctx = await aplicado(t, { plugin: { mentePara: VERSAO_N } })
+  await concederVoltaARotina(ctx.casa)
+  const soltar = escritorConcorrente(join(ctx.pastaBanco, 'omni.db'))
+  let r
+  try {
+    r = await tratar(ctx, regressao('r-plugin-e-banco'))
+  } finally {
+    soltar()
+  }
+  assert.equal(r.resultado, 'degradado', JSON.stringify(r.registro))
+  assert.match(r.registro.motivo, /plugin/)
+  assert.doesNotMatch(r.registro.motivo, /^readback-inconclusivo:/, 'o plugin lido é outro: a volta falhou, isso é conhecido')
+  assert.deepEqual([r.registro.estadoReal, r.registro.ativacaoIncerta], ['divergente', false])
 })
 
 test('regressão atribuída a uma mudança que não é a aplicada não volta a aplicada: contém e pede decisão', async (t) => {

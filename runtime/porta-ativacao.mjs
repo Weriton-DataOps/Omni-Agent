@@ -691,7 +691,15 @@ async function voltarComTrava({ base, casa, env, plugin, autoridade, agora }) {
       recuperacaoNecessaria: true, preservado, banco, contencao
     }
   }
-  const motivo = falhou ? `${falhou.passo}: ${falhou.erro}` : `readback diverge do antes: ${divergencias.join(', ')}`
+  // EN5.13 (RF.3, r35:3397) · Readback inconclusivo: nenhum passo falhou, ponteiro, raiz e plugin batem e a
+  // única divergência é um banco sem hash (checkpoint do WAL não assentou ou o banco não abriu). Não se sabe
+  // o que ficou de pé, e isso não prova que a volta falhou. O estado continua o da v3 (degradado, com
+  // contenção, sem nova tentativa automática); só o motivo e o resultado registram a incerteza.
+  const readbackInconclusivo = !falhou && divergencias.length > 0 && divergencias.every((campo) => campo === 'banco') &&
+    !(bancoConfirmado(bancoEsperado) && bancoConfirmado(depois.banco))
+  const motivo = falhou
+    ? `${falhou.passo}: ${falhou.erro}`
+    : `${readbackInconclusivo ? 'readback-inconclusivo: banco sem hash assentado, o readback não prova o estado; ' : ''}readback diverge do antes: ${divergencias.join(', ')}`
   // A volta que falhou ou não reproduz o antes: da ativação incerta, sempre degradado; de aplicado,
   // degradado assim que algum passo teve efeito (contrato v3), porque o que está instalado já não é o
   // aplicado nem o de antes. Só sem efeito nenhum (concessão negada, banco sem assentar) o item segue
@@ -705,7 +713,7 @@ async function voltarComTrava({ base, casa, env, plugin, autoridade, agora }) {
   }
   const contencao = await conter(base, { item: item.id, estado, motivo, em })
   return {
-    ...resultado, passos, readback: depois, igualAoAntes: false, voltou: false, estado, banco, contencao,
+    ...resultado, passos, readback: depois, igualAoAntes: false, voltou: false, estado, banco, contencao, readbackInconclusivo,
     ...(recuperacaoNecessaria ? { recuperacaoNecessaria: true, preservado } : {})
   }
 }
