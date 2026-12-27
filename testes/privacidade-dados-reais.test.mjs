@@ -126,7 +126,8 @@ test('privacidade: a varredura acha termo de 1 a 3 palavras em qualquer separado
     'b.txt': 'const re = /\\bzulu\\b/i',
     'c.txt': 'kilozulu kilo e lima 10.0 e zúlu',
     'd.txt': 'C:\\Users\\usuario\\Documents e c--Users-x-Documents-Omni e C:/Users/Alguem/AppData',
-    'e.txt': 'cwd: "C:\\\\Users\\\\outra.pessoa\\\\AppData" e { pasta: \'c--Users-outra-pessoa-Documents-x\' }',
+    // montada em pedaços para a própria linha do teste não casar com a guarda quando ela varre este arquivo
+    'e.txt': 'cwd: "C:\\\\' + 'Users\\\\outra.pessoa\\\\AppData" e { pasta: \'c--' + 'Users-outra-pessoa-Documents-x\' }',
     'f.bin': '\u0000zulu'
   }
   const achados = varrer(Object.keys(linhas), (a) => Buffer.from(linhas[a]), termos)
