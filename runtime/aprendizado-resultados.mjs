@@ -49,15 +49,43 @@ export function enunciadoDaLicao(candidate) {
   return statement
 }
 
+// EN5.11 (09·A1, A2) · Régua da lição. Origem pela categoria da candidata: a heurística do Omni sobre a
+// própria resposta (conversation-eval) não é evidência externa e fica hipótese; o resto nasce com escopo
+// declarado, validade, origem e (na ativação) recibo vetável.
+const ORIGEM_POR_CATEGORIA = Object.freeze({
+  'conversation-eval': 'self-heuristic',
+  'owner-correction': 'owner-signal',
+  'owner-personality-feedback': 'owner-signal',
+  'repeated-tool-failure': 'tool-evidence',
+  'failure-pattern': 'tool-evidence',
+  'verified-daily-procedure': 'verified-procedure'
+})
+export const VALIDADE_DA_LICAO_MS = 90 * 24 * 60 * 60 * 1000
+export const origemDaCandidata = candidate => ORIGEM_POR_CATEGORIA[candidate?.category] ?? 'runtime-observation'
+
 export async function aprenderMelhoria(casa, candidate) {
   const statement = enunciadoDaLicao(candidate)
   if (!statement) return null
+  const origin = origemDaCandidata(candidate)
+  const hypothesis = origin === 'self-heuristic'
   const result = await registrarAprendizado(casa, {
     text: `Lição operacional observada: ${statement} Aplicar conforme a tarefa e as preferências atuais do proprietário; não amplia autorização.`,
     type: 'procedural', scope: { type: 'user' }, reference: referenciaDaLicao(candidate),
-    reasons: ['repeated-operational-observation', `candidate:${candidate.id}`, `occurrences:${candidate.occurrences}`]
+    // A candidata do ciclo não traz projeto nem missão: o escopo do dono fica declarado, não implícito.
+    reasons: ['repeated-operational-observation', `candidate:${candidate.id}`, `occurrences:${candidate.occurrences}`,
+      `category:${candidate.category}`, 'lesson-scope:user-no-project-in-candidate'],
+    expiresAt: new Date(Date.now() + VALIDADE_DA_LICAO_MS).toISOString(),
+    origin,
+    hypothesis
   })
-  return result.memory ? { memoryId: result.memory.id, candidateFingerprint: candidate.fingerprint } : null
+  // A hipótese fica registrada, mas não é lição aprendida: não vai ao turno, ao job nem à entidade.
+  if (hypothesis || result.memory?.status !== 'confirmed') return null
+  return {
+    memoryId: result.memory.id,
+    candidateFingerprint: candidate.fingerprint,
+    origin: result.memory.origin ?? null,
+    expiresAt: result.memory.expiresAt ?? null
+  }
 }
 
 export const FONTE_LICAO_ATRIBUIDA = 'runtime-attributed-learning-v1'

@@ -200,7 +200,9 @@ export function analisarExperiencias(texto, { scope = { type: 'user' }, registro
     if (isTransientMemory(original)) return [{ result: 'transient', reason: 'explicitly-transient', ...(signal && !pergunta ? { text: original, type: signal.type } : {}) }]
     if (pergunta) return []
     if (!signal) return []
-    if (/\b(?:so nesta sessao|somente nesta sessao|so agora|hoje apenas|temporariamente)\b/.test(normalized)) {
+    // EN5.4/EN5.11 (04·M6): o hook não recebe sinal estruturado de duração do host; as várias formas de dizer
+    // "só por agora" (sessão, chat, conversa, "por enquanto", "até eu avisar") ficam na sessão, nunca no banco.
+    if (/\b(?:so nesta sessao|somente nesta sessao|so agora|hoje apenas|temporariamente|nesta sessao|por enquanto|neste chat|nesta conversa|(?:durante (?:esta|essa)|pelo resto d(?:esta|essa)) (?:conversa|sessao)|ate eu avisar)\b/.test(normalized)) {
       return [{ result: 'transient', reason: 'explicitly-transient', text: original, type: signal.type }]
     }
     if (original.length < 12 || original.length > 800) return []
