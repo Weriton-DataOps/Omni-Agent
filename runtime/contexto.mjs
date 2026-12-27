@@ -115,6 +115,22 @@ function esperaDaMissao(missao) {
   return { kind: espera.kind === 'decisao' ? 'decisao' : 'dependencia', ref: espera.ref, reevaluateAt: typeof espera.reevaluateAt === 'string' ? espera.reevaluateAt : null }
 }
 
+// G5 (continuidade isolada por sessão): o compositor (build-turn-context.ts) mostra em "Objetivo vivo" e
+// "Passo atual" o item em foco e, quando nenhum está em foco, PROMOVE o mais recente da lista. Sem item em foco
+// (a missão própria pausada, encerrada, dormente ou perdida, ou o turno sem sessão no ciclo), o que sobra é de
+// outra sessão e seria promovido: a do mesmo projeto ou a do projeto pedido, que entraram pelo pedido explícito
+// do projeto. Então, sem item em foco, vai à frente o marcador "turno sem missão em foco" (em foco, sem
+// objetivo nem passo): o compositor o escolhe no lugar delas e não o mostra; a do projeto pedido sai só como
+// "Projeto pedido (consulta, sem posse)" e a do mesmo projeto não aparece. Assim a missão de outra sessão nunca
+// vira o Objetivo vivo nem o Passo atual deste turno. Nada é apagado nem regravado: é só o que o turno recebe.
+const SEM_MISSAO_EM_FOCO = 'turno-sem-missao-em-foco'
+function soOQueOTurnoMostra(sessoes, agora) {
+  if (sessoes.length === 0 || sessoes.some((sessao) => sessao.focused === true)) return sessoes
+  const quando = new Date(agora)
+  const marcador = { id: SEM_MISSAO_EM_FOCO, state: 'active', updatedAt: (Number.isNaN(quando.getTime()) ? new Date() : quando).toISOString(), objective: null, currentStep: null, focused: true }
+  return [marcador, ...sessoes]
+}
+
 async function carregarCicloDoTurno(home, { sessionId = null, projectId = null } = {}, registroProjetos = null, projetosSolicitados = [], agora = Date.now(), missoesCitadas = []) {
   let local
   try {
@@ -185,12 +201,12 @@ async function carregarCicloDoTurno(home, { sessionId = null, projectId = null }
       ...elegiveis.filter(({ missao }) => !consultadas.includes(missao)).map(({ missao, focused }) => paraOTurno(missao, focused && !comConsulta)),
       ...locaisSemLinha(linhas, terminais).map((sessao) => ({ ...sessao, focused: comConsulta ? false : sessao.focused, requested: pedidoDeOutro(projetoDeclarado(sessao.projectId)) }))
     ]
-    return { ...local, sessions: [...consultadas.map((missao) => paraOTurno(missao, true)), ...proprias], missionSource: { state: 'available', missing: [] } }
+    return { ...local, sessions: soOQueOTurnoMostra([...consultadas.map((missao) => paraOTurno(missao, true)), ...proprias], agora), missionSource: { state: 'available', missing: [] } }
   } catch (erro) {
     // Banco fora do ar não derruba o contexto: cai para o ciclo local e anota.
     // EN5.5c (K16): o que vem do ciclo local é o último visto, marcado incerto; o turno diz o que falta.
     registrarDegradacao(home, 'missoes.listar', erro)
-    return { ...local, sessions: locaisSemLinha([]).map((sessao) => ({ ...sessao, uncertain: true })), missionSource: { state: 'uncertain', missing: [FALTA_OMNI_DB] } }
+    return { ...local, sessions: soOQueOTurnoMostra(locaisSemLinha([]).map((sessao) => ({ ...sessao, uncertain: true })), agora), missionSource: { state: 'uncertain', missing: [FALTA_OMNI_DB] } }
   }
 }
 
