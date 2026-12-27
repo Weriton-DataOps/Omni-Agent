@@ -29,6 +29,8 @@ import * as aprendizado from '../runtime/aprendizado-resultados.mjs'
 import { montarContexto } from '../runtime/contexto.mjs'
 import { tratarHook } from '../runtime/hook-contexto.mjs'
 import { lembrarExplicitamente, lerMemoria } from '../runtime/memoria.mjs'
+import { maquinaDoContrato } from '../runtime/percepcao/normalizar.mjs'
+import { registrarProjeto } from '../runtime/percepcao/projetos.mjs'
 import * as observador from '../runtime/observador.mjs'
 import {
   caminhoDosRecibos,
@@ -339,10 +341,14 @@ async function repoCanonico(base, { git = false } = {}) {
   return repo
 }
 
-// Candidata `ready` preexistente (duas ocorrências), sem nenhum veto ainda.
+// Candidata `ready` preexistente (duas ocorrências), sem nenhum veto ainda. EN5.11 r2: as duas ocorrências
+// trazem o projeto que o produtor real (observarPrompt) manda quando a porta resolve o registro; sem ele a
+// lição teria escopo ambíguo e ficaria fora da recuperação.
+const PROJETO_DO_PRODUTOR = 'projeto-ficticio-g5'
 async function candidataPronta(casa, entrada = REGRA_PRONTA) {
-  await proporMelhoriaOperacional(casa, entrada, { at: '2031-04-01T00:00:00.000Z' })
-  const pronta = await proporMelhoriaOperacional(casa, entrada, { at: '2031-04-01T00:01:00.000Z' })
+  const comOrigem = { provenance: { projectId: PROJETO_DO_PRODUTOR }, ...entrada }
+  await proporMelhoriaOperacional(casa, comOrigem, { at: '2031-04-01T00:00:00.000Z' })
+  const pronta = await proporMelhoriaOperacional(casa, comOrigem, { at: '2031-04-01T00:01:00.000Z' })
   assert.equal(pronta.candidate.status, 'ready')
   return pronta.candidate
 }
@@ -1128,7 +1134,8 @@ test('EN5.11: o veto nao retira a memoria do dono que coincide com o texto da li
   try {
     const candidate = await candidataPronta(casa, PROCEDIMENTO)
     const texto = `Lição operacional observada: ${PROCEDIMENTO.statement} Aplicar conforme a tarefa e as preferências atuais do proprietário; não amplia autorização.`
-    const doDono = await lembrarExplicitamente(casa, texto)
+    // EN5.11 r2: a memória do dono coincide no texto e no escopo da lição (o projeto do produtor).
+    const doDono = await lembrarExplicitamente(casa, texto, 'semantic', { type: 'project', id: PROJETO_DO_PRODUTOR })
     const ativacao = await ativarAprendizadosOperacionais(casa, { at: '2031-04-04T00:00:00.000Z' })
     assert.deepEqual(ativacao.memoryIds, [doDono.memory.id], 'a lição caiu na memória que o dono já tinha')
     await vetarSoNoRegistro(casa, candidate)
@@ -1330,7 +1337,7 @@ const LICAO_LIVRE = Object.freeze({
 const MARCADOR_VETADA = /quasar vetado/
 const MARCADOR_LIVRE = /quasar livre/
 const INTENCAO_G5 = 'conferir o painel quasar antes de anunciar a entrega do relatorio'
-const PROJETO_G5 = 'projeto-ficticio-g5'
+const PROJETO_G5 = PROJETO_DO_PRODUTOR
 const textoDaLicao = (statement) =>
   `Lição operacional observada: ${statement} Aplicar conforme a tarefa e as preferências atuais do proprietário; não amplia autorização.`
 const contextoDoTurno = (casa) => montarContexto(casa, { intent: INTENCAO_G5, projectId: PROJETO_G5 })
@@ -1373,6 +1380,8 @@ test('G5 gate de recuperacao pelo hook integrado: o UserPromptSubmit logo depois
     { hook_event_name: 'UserPromptSubmit', session_id: 'sessao-g5-hook', prompt: INTENCAO_G5, cwd: casa }, env, { contextOnly: true }
   ))?.hookSpecificOutput?.additionalContext ?? ''
   try {
+    // EN5.11 r2: a lição tem o escopo do projeto do produtor; o turno do hook resolve o mesmo projeto pelo registro.
+    await registrarProjeto(casa, { id: PROJETO_DO_PRODUTOR, nome: 'Ficticio G5', caminhos: [{ maquina: maquinaDoContrato(), caminho: casa }] })
     await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id: 'sessao-g5-hook', prompt: '/omni:omni', cwd: casa }, env)
     const candidate = await candidataPronta(casa, LICAO_VETADA)
     assert.equal((await ativarAprendizadosOperacionais(casa, { at: AT_LICAO })).memoryIds.length, 1)
@@ -1433,8 +1442,9 @@ test('G5 gate de recuperacao: a licao vetada nao derruba a de outra candidata li
     assert.equal(ativacao.memoryIds.length, 2, 'as duas lições ficam ativas')
     const memoria = await lerMemoria(casa)
     const daVetada = licaoAtiva(memoria, LICAO_VETADA.statement)
-    // A memória do dono com o mesmo texto da lição vetada (escopo do projeto: fica separada da atribuída).
-    const doDono = await lembrarExplicitamente(casa, textoDaLicao(LICAO_VETADA.statement), 'procedural', { type: 'project', id: PROJETO_G5 })
+    // A memória do dono com o mesmo texto da lição vetada (escopo do dono: fica separada da atribuída, que desde a
+    // EN5.11 r2 tem o escopo do projeto do produtor).
+    const doDono = await lembrarExplicitamente(casa, textoDaLicao(LICAO_VETADA.statement), 'procedural', { type: 'user' })
     assert.notEqual(doDono.memory.id, daVetada.id)
     let contexto = await contextoDoTurno(casa)
     assert.equal(ocorrencias(contexto.projections.deep.text, MARCADOR_VETADA), 2, 'antes do veto: a lição atribuída e a memória do dono')

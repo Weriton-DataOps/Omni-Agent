@@ -43,8 +43,21 @@ definida por `OMNI_HOME`.
 ## Régua das lições (EN5.11)
 
 A lição que o runtime ativa sozinho (`runtime-attributed-learning-v1`) nasce com escopo declarado,
-validade (`expiresAt`, 90 dias), origem (`origin`) e evidência que a liga à candidata, e ganha um recibo
+validade (`expiresAt`), origem (`origin`) e evidência que a liga à candidata, e ganha um recibo
 vetável (`memory-confirm`, reversão `memory-unconfirm`) uma vez, na transição.
+
+- escopo (EN5.11 r2): sai do que o produtor demonstrou, nunca da falta de identidade. Projeto, quando
+  todas as ocorrências da candidata vieram com o mesmo projeto resolvido pelo registro na porta de
+  percepção; do dono (global), quando é o voto do dono sobre a persona, cuja continuidade não tem
+  projeto. Qualquer outro caso é ambíguo: a candidata fica no ciclo e a lição fica fora da recuperação
+  até ser identificada;
+- recibo antes do efeito (EN5.11 r2): a lição nasce pendente (`awaiting-veto-receipt`), fora da
+  recuperação, e só é confirmada com o recibo ativo já gravado (o id dele fica na validação). Falha do
+  ledger mantém a lição pendente até a próxima ativação conseguir o recibo; o recibo é um por memória,
+  conferido sob a trava do ledger;
+- validade: o padrão é 90 dias (`VALIDADE_DA_LICAO_MS`), a mesma janela do episódio avaliado, até
+  existir a renovação por uso comprovado (A17). É padrão de política, não prazo universal: quem ativa
+  pode passar outra validade (`validadeLicaoMs`), finita e positiva; ativar de novo não renova;
 
 - origem `self-heuristic` (o Omni julgando a própria resposta) nunca confirma: fica candidata pendente,
   à espera de evidência externa ao assistente;

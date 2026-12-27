@@ -30,8 +30,8 @@ import {
 import { verificarIntegridadeRelease } from './integridade-release.mjs'
 import { criarSolicitacaoDelegacao } from './porta-delegacao.mjs'
 import { cancelamentosSemLeituraDeVolta } from './leitura-delegacoes.mjs'
-import { aprenderMelhoria, enunciadoDaLicao, referenciaDaLicao } from './aprendizado-resultados.mjs'
-import { retirarAprendizadoAtribuido } from './memoria.mjs'
+import { aprenderMelhoria, enunciadoDaLicao, referenciaDaLicao, VALIDADE_DA_LICAO_MS } from './aprendizado-resultados.mjs'
+import { confirmarAprendizadoComRecibo, retirarAprendizadoAtribuido } from './memoria.mjs'
 import { lerRecibos, registrarRecibo } from './recibos-evolucao.mjs'
 import { registrarDegradacao } from './casa/banco.mjs'
 import {
@@ -662,32 +662,52 @@ function novoJob(candidate, state, timestamp) {
 }
 
 /**
- * EN5.11 (09·A2) · Recibo vetável da lição (recibo-com-veto): uma vez por memória, com a reversão
- * memory-unconfirm, que marca a lição obsoleta, e o veto passa a segurar (registrarAprendizado). Só a lição
- * da régua (com origem declarada) ganha recibo; a memória do dono e a lição legada não. O ledger só é lido
- * se houver lição assim; a que ficou sem recibo (ledger ocupado) recebe o dela na próxima ativação, e a
- * falha vai às degradações da casa, nunca some.
+ * EN5.11 (09·A2) · Recibo vetável da lição (recibo-com-veto): um por memória, com a reversão memory-unconfirm,
+ * que marca a lição obsoleta, e o veto passa a segurar (registrarAprendizado). Só a lição da régua (com origem
+ * declarada) ganha recibo; a memória do dono e a lição legada não.
+ * EN5.11 r2 · Recibo ANTES do efeito: a lição nova nasce pendente (fora da recuperação) e só é confirmada depois
+ * que o recibo ativo existe no ledger. O ledger é lido uma vez por ativação (sem trava, só se houver lição da
+ * régua); o recibo que falta é gravado com `unico`, conferido sob a trava, e dois fluxos concorrentes ficam com
+ * o mesmo. Falha do ledger (ou da confirmação) vai às degradações e a lição fica pendente, indisponível, até a
+ * próxima ativação conseguir o recibo. Recibo vetado ou revertido nunca confirma a lição. Uma falha do ledger
+ * vale para o resto da ativação: as lições seguintes ficam pendentes sem nova espera da trava (o hook tem 10 s).
+ * Devolve true quando a lição pode ser tratada como aprendida.
  */
-async function garantirRecibosDasLicoes(casa, itens) {
-  const daRegua = itens.filter(({ receipt }) => receipt?.origin)
-  if (!daRegua.length) return
+async function reciboAntesDaLicao(casa, candidate, receipt, ledger, aoAtivar) {
+  if (!receipt?.origin) return !receipt?.pending
+  if (ledger.indisponivel) return false
+  let recibo
   try {
-    const { receipts } = await lerRecibos(casa)
-    const comRecibo = new Set(receipts.filter((item) => item.kind === 'memory-confirm').map((item) => item.revert?.ref))
-    for (const { candidate, receipt } of daRegua) {
-      if (comRecibo.has(receipt.memoryId)) continue
-      await registrarRecibo(casa, {
+    ledger.snapshot ??= (await lerRecibos(casa)).receipts
+    recibo = ledger.snapshot.find((item) => item.kind === 'memory-confirm' &&
+      item.revert?.strategy === 'memory-unconfirm' && item.revert?.ref === receipt.memoryId)
+    if (!recibo) {
+      recibo = await registrarRecibo(casa, {
         kind: 'memory-confirm',
         summary: `Aprendi sozinho uma lição operacional: "${String(candidate.statement ?? '').slice(0, 180)}"`,
         reason: `Candidata ${candidate.id} com ${candidate.occurrences} ocorrências, origem ${receipt.origin}; ` +
           `vale até ${receipt.expiresAt ?? 'sem data'}. O veto tira a lição de uso e ela não volta sozinha.`,
         subjectId: receipt.memoryId,
         revert: { strategy: 'memory-unconfirm', ref: receipt.memoryId }
-      })
-      comRecibo.add(receipt.memoryId)
+      }, { unico: true })
+      ledger.snapshot.push(recibo)
     }
   } catch (erro) {
+    ledger.indisponivel = true
     registrarDegradacao(casa, 'aprendizado.recibo-licao', erro)
+    return false
+  }
+  if (recibo.status !== 'active') return false
+  if (!receipt.pending) return true
+  // O veto do recibo que chega entre o recibo e a confirmação (veto e reversão memory-unconfirm) tira a lição
+  // pendente; a confirmação não acha o que confirmar e a lição não é anunciada.
+  if (aoAtivar) await aoAtivar({ stage: 'after-receipt', candidate, receipt, recibo })
+  try {
+    const confirmacao = await confirmarAprendizadoComRecibo(casa, receipt.memoryId, recibo.id)
+    return ['confirmed', 'already-confirmed'].includes(confirmacao.result)
+  } catch (erro) {
+    registrarDegradacao(casa, 'aprendizado.recibo-licao', erro)
+    return false
   }
 }
 
@@ -709,7 +729,8 @@ export async function ativarAprendizadosOperacionais(casa, {
   candidateId,
   at,
   aoAtivar,
-  retirarLicao = retirarAprendizadoAtribuido
+  retirarLicao = retirarAprendizadoAtribuido,
+  validadeLicaoMs = VALIDADE_DA_LICAO_MS
 } = {}) {
   // Ler não grava (EN3.2): as candidatas só são lidas aqui, a cada UserPromptSubmit. A trava do ciclo fica
   // para quem grava; um gravador ocupado não soma espera ao turno (limite de 10 s do host).
@@ -733,6 +754,7 @@ export async function ativarAprendizadosOperacionais(casa, {
   // A fotografia (uma leitura do registro por ativação, só se houver candidata) filtra; a releitura fresca,
   // imediatamente antes do efeito, fica para as candidatas que de fato gravam lição (custo do hook por prompt).
   let fotografia = null
+  const ledger = { snapshot: null, indisponivel: false }
   for (const candidate of cycle.improvementCandidates) {
     if (candidateId && candidate.id !== candidateId) continue
     let antes
@@ -752,8 +774,11 @@ export async function ativarAprendizadosOperacionais(casa, {
       continue
     }
     if (aoAtivar) await aoAtivar({ stage: 'before-effect', candidate })
-    const receipt = await aprenderMelhoria(casa, candidate)
+    const receipt = await aprenderMelhoria(casa, candidate, { validadeMs: validadeLicaoMs })
     if (!receipt) continue
+    // EN5.11 r2: recibo antes do efeito. Sem o recibo, a lição fica pendente (fora da recuperação) e não é
+    // anunciada; a próxima ativação tenta de novo.
+    if (!await reciboAntesDaLicao(casa, candidate, receipt, ledger, aoAtivar)) continue
     if (aoAtivar) await aoAtivar({ stage: 'after-effect', candidate, receipt })
     // Rechecagem compensatória: o veto (ou a decisão ilegível) que chegou com o efeito em voo tira a lição.
     const depois = await decisaoFresca(candidate)
@@ -824,7 +849,6 @@ export async function ativarAprendizadosOperacionais(casa, {
       })
     }
   }
-  await garantirRecibosDasLicoes(casa, receipts.filter((item) => !vetadasNoFim.includes(item)))
   if (falhasDeRetirada.length) {
     const erro = new Error(`A retirada da lição vetada falhou (${[...new Set(falhasDeRetirada)].join(', ')}): ` +
       'a lição não é tratada como aprendida e a próxima ativação tenta de novo.')

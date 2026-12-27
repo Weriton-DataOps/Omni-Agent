@@ -54,9 +54,13 @@ const licoesAtivas = (memoria) => memoria.confirmed.filter(ehLicao)
 const licoesCandidatas = (memoria) => memoria.candidates.filter(ehLicao)
 const recibosDaMemoria = (store, memoryId) => (store.receipts ?? []).filter((item) => item.subjectId === memoryId)
 
+// EN5.11 r2: o produtor real da correção do dono (observarPrompt) manda o projeto que a porta de percepção
+// resolveu pelo registro; a fixture manda o mesmo formato. A heurística própria (observarParada) não manda.
+const PROJETO_DO_PRODUTOR = 'projeto-ficticio-en511'
 async function sinal(casa, entrada, vezes = 1) {
+  const comOrigem = entrada.category === 'owner-correction' ? { ...entrada, provenance: { projectId: PROJETO_DO_PRODUTOR } } : entrada
   let resultado
-  for (let i = 0; i < vezes; i += 1) resultado = await proporMelhoriaOperacional(casa, entrada)
+  for (let i = 0; i < vezes; i += 1) resultado = await proporMelhoriaOperacional(casa, comOrigem)
   return resultado.candidate
 }
 
@@ -96,9 +100,9 @@ test('A2: licao ativada nasce com escopo, validade, origem e recibo vetavel; o r
   assert.equal(ativacao.memoryIds.length, 1)
   const [licao] = licoesAtivas(await lerMemoria(casa))
   assert.equal(licao.id, ativacao.memoryIds[0])
-  // Escopo: a candidata do ciclo não traz projeto nem missão; o escopo do dono é declarado, não implícito.
-  assert.deepEqual(licao.scope, { type: 'user' })
-  assert.ok(licao.validation.reasons.includes('lesson-scope:user-no-project-in-candidate'), 'o motivo do escopo fica escrito')
+  // Escopo (EN5.11 r2, invertido): o projeto que o produtor demonstrou; antes, user por falta de projeto.
+  assert.deepEqual(licao.scope, { type: 'project', id: PROJETO_DO_PRODUTOR })
+  assert.ok(licao.validation.reasons.includes('lesson-scope:project-of-producer'), 'o motivo do escopo fica escrito')
   // Validade: obrigatória e finita (antes: expiresAt null).
   assert.notEqual(licao.expiresAt, null, 'a lição nasce com validade')
   const validade = Date.parse(licao.expiresAt) - Date.parse(licao.createdAt)
@@ -185,7 +189,8 @@ test('A27: so a decisao expressa do dono reativa a licao vetada; o historico do 
   await sinal(casa, CORRECAO, 1)
   await ativarAprendizadosOperacionais(casa)
   // Até aqui o veto segura (A3). O dono decide, de propósito, guardar de novo o mesmo procedimento.
-  const doDono = await lembrarExplicitamente(casa, licao.text, 'procedural')
+  // EN5.11 r2: o dono guarda no escopo da lição (o do projeto que o produtor demonstrou).
+  const doDono = await lembrarExplicitamente(casa, licao.text, 'procedural', licao.scope)
   assert.equal(doDono.result, 'confirmed')
   assert.equal(doDono.memory.source, 'explicit-plugin-command', 'quem reativou foi o comando expresso do dono')
   const ativacao = await ativarAprendizadosOperacionais(casa)
