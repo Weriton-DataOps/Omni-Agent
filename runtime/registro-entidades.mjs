@@ -40,6 +40,13 @@ const MAXIMO_EVIDENCIAS_ITEM = 20
 const MAXIMO_TRILHA_FILA = 500
 const ACOES_TRILHA_FILA = Object.freeze(['archived', 'restored', 'closed', 'discarded-closed'])
 const ITEM_FILA = /^queue-[a-f0-9]{40}$/
+// EN5.14 (AC22, RF.1, V35, V8): destino do saneamento por entidade inventariada, sempre com motivo. Campo
+// aditivo do v2 (sem coluna nem migração): o v1 nunca o guarda. Lacuna não ganha destino; vetada não volta.
+export const DESTINOS_SANEAMENTO = Object.freeze(['fila-canonica', 'arquivada', 'vetada'])
+export const POPULACOES_SANEAMENTO = Object.freeze(['melhoria', 'orfao', 'falha', 'padrao', 'delegacao'])
+const MAXIMO_DESTINOS_SANEAMENTO = 50_000
+const MAXIMO_HISTORICO_DESTINO = 20
+const REF_SANEAMENTO = /^[^\u0000-\u001f\u007f]{1,300}$/
 /** Marcação gravada no lugar de um campo livre que parece segredo. */
 export const MOTIVO_REDIGIDO = '[redigido: parece segredo]'
 // Controles C0/C1, separadores de linha/parágrafo, larguras zero e controles bidirecionais.
@@ -343,6 +350,27 @@ function arquivoDaFilaValido(arquivo) {
   )
 }
 
+function passoDeDestinoValido(passo) {
+  return Boolean(passo && DESTINOS_SANEAMENTO.includes(passo.destination) && textoCurtoValido(passo.reason, 300) && dataValida(passo.recordedAt))
+}
+
+function destinoSaneamentoValido(item) {
+  return Boolean(
+    item && REF_SANEAMENTO.test(item.ref ?? '') && POPULACOES_SANEAMENTO.includes(item.population) &&
+    passoDeDestinoValido(item) && typeof item.unverified === 'boolean' && Array.isArray(item.history) &&
+    item.history.length <= MAXIMO_HISTORICO_DESTINO && item.history.every(passoDeDestinoValido)
+  )
+}
+
+function saneamentoValido(saneamento) {
+  if (saneamento === undefined) return true
+  const refs = Array.isArray(saneamento?.destinations) ? saneamento.destinations.map((item) => item?.ref) : null
+  return Boolean(
+    refs && refs.length <= MAXIMO_DESTINOS_SANEAMENTO && saneamento.destinations.every(destinoSaneamentoValido) &&
+    new Set(refs).size === refs.length && HASH.test(saneamento.proposalFingerprint ?? '') && dataValida(saneamento.countedAt)
+  )
+}
+
 function filaSemRepeticao(registro) {
   const ids = [...registro.queue, ...(registro.queueArchive?.items ?? [])].map((item) => item.id)
   return new Set(ids).size === ids.length
@@ -407,10 +435,11 @@ function entidadeValida(item, versao = REGISTRO_ENTIDADES_SCHEMA_VERSION) {
 
 function validar(registro, caminho) {
   const v1 = registro?.schemaVersion === 1 && registro.contract === CONTRATO_REGISTRO_ENTIDADES_V1 &&
-    !Object.hasOwn(registro, 'queue') && !Object.hasOwn(registro, 'queueArchive')
+    !Object.hasOwn(registro, 'queue') && !Object.hasOwn(registro, 'queueArchive') && !Object.hasOwn(registro, 'sanitation')
   const v2 = registro?.schemaVersion === 2 && registro.contract === CONTRATO_REGISTRO_ENTIDADES &&
     Array.isArray(registro.queue) && registro.queue.length <= MAXIMO_ITENS_FILA &&
-    registro.queue.every((item) => itemFilaValido(item)) && arquivoDaFilaValido(registro.queueArchive) && filaSemRepeticao(registro)
+    registro.queue.every((item) => itemFilaValido(item)) && arquivoDaFilaValido(registro.queueArchive) && filaSemRepeticao(registro) &&
+    saneamentoValido(registro.sanitation)
   if (
     !(v1 || v2) ||
     registro.store?.id !== 'omni-local-improvement-entities' ||
@@ -431,10 +460,10 @@ function emMemoriaV2(registro) {
   }
 }
 
-// Forma em disco: v1 enquanto nada do v2 existe (decisão do dono, fila ou arquivo da fila), para a raiz
-// antiga seguir lendo.
+// Forma em disco: v1 enquanto nada do v2 existe (decisão do dono, fila, arquivo da fila ou destinos do
+// saneamento), para a raiz antiga seguir lendo.
 function formaEmDisco(registro) {
-  if (registro.queue.length > 0 || registro.queueArchive !== undefined || registro.entities.some(decidida)) return registro
+  if (registro.queue.length > 0 || registro.queueArchive !== undefined || registro.sanitation !== undefined || registro.entities.some(decidida)) return registro
   return {
     schemaVersion: 1,
     contract: CONTRATO_REGISTRO_ENTIDADES_V1,
@@ -504,7 +533,7 @@ async function alterar(casa, mutar) {
   try {
     const { bruto, versaoEmDisco, registro } = await lerComBruto(casa)
     const antes = JSON.stringify(registro)
-    const resultado = await mutar(registro)
+    const resultado = await mutar(registro, { bruto })
     // Ler não grava: sem mudança de conteúdo, nada é regravado nem carimbado.
     if (JSON.stringify(registro) === antes) return resultado
     registro.store.updatedAt = agora()
@@ -1041,5 +1070,135 @@ export async function resumoDaFilaDeDecisoes(casa) {
     restoredTotal: arquivo?.restoredTotal ?? 0,
     discardedClosedTotal: arquivo?.discardedClosedTotal ?? 0,
     trail: structuredClone(arquivo?.trail ?? [])
+  }
+}
+
+// ----- EN5.14: destinos do saneamento (AC22, RF.1, V35, V8) -----
+
+const mesmoDestino = (a, b) =>
+  a.destination === b.destination && a.reason === b.reason && a.unverified === b.unverified && a.population === b.population
+
+/**
+ * Mescla pura dos destinos propostos (`itens` = [{ ref, populacao, destino, motivo, naoVerificado }]) no bloco
+ * do registro. Só destino do RF.1 entra: lacuna (destino null) não ganha destino por palpite. Nada some: o
+ * destino gravado que a recontagem não cobre fica como está; destino que muda guarda o anterior no histórico.
+ * V8: vetada não volta; a recontagem que já não acha o veto (recibo que saiu do ledger) não rebaixa o destino.
+ */
+export function mesclarDestinosDoSaneamento(saneamento, itens = [], { instante, proposalFingerprint } = {}) {
+  const atual = saneamento ? structuredClone(saneamento) : { proposalFingerprint, countedAt: instante, destinations: [] }
+  const porRef = new Map(atual.destinations.map((item) => [item.ref, item]))
+  const contagem = { gravados: 0, inalterados: 0, lacunas: 0, vetadasMantidas: [] }
+  for (const proposto of itens) {
+    if (!DESTINOS_SANEAMENTO.includes(proposto?.destino)) {
+      contagem.lacunas += 1
+      continue
+    }
+    const novo = {
+      ref: proposto.ref,
+      population: proposto.populacao,
+      destination: proposto.destino,
+      reason: sanitizarTextoLivre(proposto.motivo, 300),
+      unverified: proposto.naoVerificado === true
+    }
+    const existente = porRef.get(novo.ref)
+    if (!existente) {
+      const item = { ...novo, recordedAt: instante, history: [] }
+      atual.destinations.push(item)
+      porRef.set(item.ref, item)
+      contagem.gravados += 1
+      continue
+    }
+    if (existente.destination === 'vetada' && novo.destination !== 'vetada') {
+      contagem.vetadasMantidas.push(novo.ref)
+      continue
+    }
+    if (mesmoDestino(existente, novo)) {
+      contagem.inalterados += 1
+      continue
+    }
+    existente.history = [...existente.history, { destination: existente.destination, reason: existente.reason, recordedAt: existente.recordedAt }]
+      .slice(-MAXIMO_HISTORICO_DESTINO)
+    Object.assign(existente, novo, { recordedAt: instante })
+    contagem.gravados += 1
+  }
+  const mudou = contagem.gravados > 0
+  if (mudou) {
+    atual.proposalFingerprint = proposalFingerprint
+    atual.countedAt = instante
+  }
+  return { saneamento: mudou ? atual : saneamento, mudou, ...contagem }
+}
+
+// Cópia ao lado do registro (regra da casa), nunca por cima de outra: carimbo e sufixo por tentativa.
+async function guardarAoLado(caminho, rotulo, bruto) {
+  const carimbo = new Date().toISOString().replace(/[:.]/g, '-')
+  for (let tentativa = 0; tentativa < 5; tentativa += 1) {
+    const arquivo = caminho.replace(/\.json$/, `.${rotulo}-${carimbo}${tentativa === 0 ? '' : `-${tentativa}`}.json`)
+    try {
+      await writeFile(arquivo, bruto, { encoding: 'utf8', flag: 'wx' })
+      return arquivo
+    } catch (erro) {
+      if (erro?.code !== 'EEXIST') throw erro
+    }
+  }
+  throw new Error(`Cópia ${rotulo} do registro de entidades não foi gravada.`)
+}
+
+/**
+ * Grava os destinos do saneamento sob a trava do registro. Antes do efeito, e dentro da mesma trava, a foto do
+ * registro de antes vai para o lado com o hash conferido: é dela que a volta restaura (o molde da porta do
+ * G4). Sem mudança (a mesma proposta de novo), nada é fotografado nem regravado. Entidades, decisão do dono e
+ * fila nunca são tocadas. Devolve a mescla, o registro de antes (para o readback) e a foto.
+ */
+export async function gravarDestinosDoSaneamento(casa, itens = [], { at, proposalFingerprint } = {}) {
+  if (!HASH.test(proposalFingerprint ?? '')) throw new Error('Destinos do saneamento sem a impressão da proposta recontada.')
+  const instante = agora(at)
+  return alterar(casa, async (registro, { bruto }) => {
+    const antes = structuredClone(registro)
+    const mescla = mesclarDestinosDoSaneamento(registro.sanitation, itens, { instante, proposalFingerprint })
+    if (!mescla.mudou) return { ...mescla, antes, foto: null }
+    let foto = { ausente: true, sha: null, copia: null }
+    if (bruto !== null) {
+      const copia = await guardarAoLado(caminhoDoRegistroEntidades(casa), 'antes-saneamento', bruto)
+      const hash = sha256(bruto)
+      if (sha256(await readFile(copia, 'utf8')) !== hash) throw new Error('A foto do registro antes do saneamento não confere: nada foi gravado.')
+      foto = { ausente: false, sha: hash, copia }
+    }
+    registro.sanitation = mescla.saneamento
+    return { ...mescla, antes, foto }
+  })
+}
+
+/**
+ * Volta do saneamento: restaura o registro da foto (ou o tira, se antes não existia), sob a trava. O que estava
+ * gravado na hora da volta fica guardado ao lado (V19: nada posterior se perde). Foto que não confere com o
+ * hash recusa antes de mexer. Devolve o hash lido depois e se ele é o do antes.
+ */
+export async function restaurarRegistroEntidades(casa, { bruto, sha } = {}) {
+  if (bruto !== null && sha256(bruto) !== sha) throw new Error('A foto da volta não confere com o hash guardado: nada foi restaurado.')
+  const caminho = caminhoDoRegistroEntidades(casa)
+  const lerAtual = async () => {
+    try {
+      return await readFile(caminho, 'utf8')
+    } catch (erro) {
+      if (erro?.code === 'ENOENT') return null
+      throw erro
+    }
+  }
+  const soltar = await adquirirTrava(casa)
+  try {
+    const atual = await lerAtual()
+    const depois = atual !== null && atual !== bruto ? await guardarAoLado(caminho, 'depois-saneamento', atual) : null
+    if (bruto === null) {
+      if (atual !== null) await unlink(caminho)
+    } else if (atual !== bruto) {
+      const temporario = `${caminho}.${process.pid}.${randomUUID()}.novo`
+      await writeFile(temporario, bruto, 'utf8')
+      await rename(temporario, caminho)
+    }
+    const lido = await lerAtual()
+    return { depois, sha: lido === null ? null : sha256(lido), igualAoAntes: lido === bruto }
+  } finally {
+    await soltar()
   }
 }

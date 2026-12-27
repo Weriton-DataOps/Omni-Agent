@@ -12,7 +12,9 @@
 // nenhuma ativação nem volta até o dono decidir; o resto segue) e põe a decisão na fila, com a recomendação.
 // Volta que diverge no readback fica no estado que a porta grava (contrato de estados v3: degradado, com
 // contenção) e nunca é tentada de novo sozinha: a mesma regressão devolve o que já foi tratado, e outra
-// medição da mesma mudança encontra a contenção.
+// medição da mesma mudança encontra a contenção. O registro separa a divergência conclusiva (estadoReal
+// 'divergente': a volta não reproduziu o antes) da inconclusiva (estadoReal 'desconhecido', ativacaoIncerta:
+// o readback não provou o banco), sem afirmar causa e sem abrir volta automática.
 //
 // Nunca amplia a autoridade: a volta autônoma pede sempre como rotina, que o avaliador só julga contra
 // concessões; comando do dono não vale para ela, e este módulo não grava nada no registro de autoridade.
@@ -139,6 +141,7 @@ function recomendacao(motivo) {
   if (motivo.startsWith('dependentes-nao-tratados')) return 'tratar os dependentes listados e so entao voltar pela porta'
   if (motivo.includes(':concessao')) return 'voltar pela porta com decisao do dono ou conceder a volta desta versao'
   if (motivo.startsWith('volta-nao-segura')) return 'refazer a volta testada da versao anterior antes de voltar'
+  if (motivo.startsWith('readback-inconclusivo')) return 'conferir o banco com o escritor solto; estado real desconhecido, nenhuma nova tentativa automatica da mesma volta'
   return 'recuperar pelo estado preservado da porta e decidir; nenhuma nova tentativa automatica da mesma volta'
 }
 
@@ -247,6 +250,14 @@ export async function tratarRegressaoConfirmada({ base, casa, env = process.env,
             registro.decisao = volta.estado === 'degradado' ? 'degradado' : 'contida'
             registro.motivo = texto(volta.contencao?.motivo ?? 'volta-sem-readback-igual')
             registro.contencao = Boolean(volta.contencao)
+            if (volta.igualAoAntes === false) {
+              // EN5.13 (r35:3397, r35:509): divergência conclusiva (ponteiro, raiz, plugin ou hashes do banco
+              // diferentes) é a volta que falhou; a inconclusiva (banco sem hash) deixa o estado real
+              // desconhecido. Os dois casos seguem no estado da porta, sem nova tentativa automática.
+              const incerta = volta.readbackInconclusivo === true
+              registro.estadoReal = incerta ? 'desconhecido' : 'divergente'
+              registro.ativacaoIncerta = incerta
+            }
           }
         }
       }

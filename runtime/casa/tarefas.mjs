@@ -10,9 +10,11 @@ export class ErroDeTarefa extends Error {
 }
 
 // As mesmas ferramentas da visita velha (o .ps1 aposentado no plano 5c): trabalha no Actions, nunca
-// publica, nunca entra em servidor.
-const LIBERADAS = ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash', 'PowerShell', 'WebSearch', 'WebFetch']
-const BARRADAS = ['Bash(git push:*)', 'Bash(gh:*)', 'Bash(ssh:*)', 'Bash(scp:*)', 'Bash(npm publish:*)', 'Bash(vercel:*)', 'Bash(pm2:*)']
+// publica, nunca entra em servidor. V25 (r35:529): a pesquisa externa (WebSearch, WebFetch) fica barrada em
+// toda tarefa com roteiro até existir o pesquisador em quarentena, porque aqui ela dividiria o processo com
+// Read e Bash, que alcançam dado privado. Só estreita; reabrir é trabalho próprio, não troca desta lista.
+const LIBERADAS = ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash', 'PowerShell']
+const BARRADAS = ['Bash(git push:*)', 'Bash(gh:*)', 'Bash(ssh:*)', 'Bash(scp:*)', 'Bash(npm publish:*)', 'Bash(vercel:*)', 'Bash(pm2:*)', 'WebSearch', 'WebFetch']
 
 const dois = (n) => String(n).padStart(2, '0')
 
