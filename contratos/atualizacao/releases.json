@@ -730,6 +730,12 @@
       "changes": [
         "Privacidade: fixtures sinteticos no lugar de dados reais, varredura generica com lista local fora do repositorio e portao manual antes do push, commit a commit."
       ]
+    },
+    {
+      "version": "0.47.3",
+      "changes": [
+        "Banco mais novo que o codigo (PV-12): o omni.db, o nucleo.db, o cofre.db e o actions.db com uma migracao que esta versao nao conhece abrem so leitura com a situacao estado-mais-novo-que-o-codigo (politica ler-degradado-sem-gravar), nenhuma escrita passa e o arquivo nao muda; a migracao explicita e o executor instalar recusam com OMNI_BANCO_MAIS_NOVO no JSON (saida 3), entao o passo casa do instalador para antes do ponteiro com o motivo. Voltar para uma versao anterior com o banco ja migrado exige restaurar o banco: hoje so pelo exportar feito antes e importar --substituir depois."
+      ]
     }
   ]
 }
