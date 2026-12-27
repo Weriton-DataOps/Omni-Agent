@@ -20,6 +20,9 @@ test('dono: a pasta do projeto; sem projeto, ponto do Actions é do Actions; o r
   assert.equal(donoDaExecucao({ projeto: '', slug: '' }, { pastaActions }), '', 'nem projeto nem ponto: ninguém')
 })
 
+// EN5.7 (RT2): até a base f947d7d "ociosa da pasta do projeto primeiro" escolhia station-2 entre duas
+// sessões do Station. Agora, com mais de uma, não há destino inequívoco: escolherDestino devolve null (a
+// pergunta com as candidatas está em testes/roteador-fila-canonica.test.mjs).
 test('destino: só sessão da pasta do dono; a de outro projeto nunca serve', () => {
   const S = [
     { nome: 'omni-24', cwd: 'c:\\users\\x\\omni', status: 'idle', startedAt: 5 },
@@ -27,10 +30,10 @@ test('destino: só sessão da pasta do dono; a de outro projeto nunca serve', ()
     { nome: 'station-1', cwd: 'C:\\Users\\x\\Station\\sub', status: 'busy', startedAt: 3 },
     { nome: 'station-2', cwd: 'C:\\Users\\x\\Station', status: 'idle', startedAt: 1 }
   ]
-  const d = escolherDestino(S, 'C:\\Users\\x\\Station')
-  assert.equal(d.nome, 'station-2', 'ociosa da pasta do projeto primeiro')
+  assert.equal(escolherDestino(S, 'C:\\Users\\x\\Station'), null, 'duas do projeto: nem a ociosa nem a mais nova, pergunta')
+  const d = escolherDestino(S.slice(0, 3), 'C:\\Users\\x\\Station')
+  assert.equal(d.nome, 'station-1', 'subpasta conta')
   assert.equal(d.motivo, 'sessão aberta na pasta do projeto')
-  assert.equal(escolherDestino(S.slice(0, 3), 'C:\\Users\\x\\Station').nome, 'station-1', 'subpasta conta')
   assert.equal(escolherDestino([...S.slice(0, 2), { nome: 'irma', cwd: 'C:\\Users\\x\\StationNova', status: 'idle', startedAt: 9 }], 'C:\\Users\\x\\Station'), null, 'projeto fechado espera: nem Actions, nem Omni, nem pasta irmã')
   assert.equal(escolherDestino(S, ''), null, 'sem dono, ninguém recebe')
   assert.equal(escolherDestino(undefined, 'C:\\Users\\x\\Station'), null)

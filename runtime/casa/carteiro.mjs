@@ -3,7 +3,7 @@
 // entrega por um `claude -p` de vida curta. Tudo pelo `chamar`, com o token de visita. Cada execução
 // termina num recibo (assumido, recusado ou falhou) que vira a linha do despacho no omni.db.
 import { aceitaPapel, rotaDeclarada } from './chamar-agente.mjs'
-import { donoDaExecucao, escolherDestino, montarPedido, origemDaExecucao } from './pedido-execucao.mjs'
+import { decidirDestino, donoDaExecucao, montarPedido, origemDaExecucao, perguntaDeDestino, referenciaDeSessao } from './pedido-execucao.mjs'
 import { atualizacoesPendentes, geracaoDaExecucao, identidadeDoDestino } from '../actions/vinculo-atualizacao.mjs'
 import { maquinaAtual, origemDaExecucaoActions, resumoDaConsulta } from '../autoridade-efeito.mjs'
 
@@ -49,6 +49,24 @@ function respostaPendente(eventos) {
   return null
 }
 
+// A sessão do destino já recebeu este trabalho (EN5.7, RT3): o carteiro grava o destino com a pasta e o
+// sessionId, e a nota `entregue a`, só depois de uma entrega que deu certo. O destino que só veio do
+// `assumir` ({ nome }) e nunca chegou não é continuidade: a demanda volta a ser decidida pela tabela.
+const ENTREGUE = /^entregue a /
+function jaRecebeu(ex) {
+  if (!ex?.destino || (!ex.destino.nome && !ex.destino.sessionId)) return false
+  return Boolean(ex.destino.cwd || ex.destino.sessionId) || (ex.eventos ?? []).some((e) => ENTREGUE.test(e?.nota ?? ''))
+}
+
+// A entrega foi nesta geração: a demanda está presa àquela sessão (RT3). Reaberta pela tela, a geração nova
+// é outro despacho (CF.4, K10): a sessão anterior, se viva, continua a preferida; fechada, decide a tabela.
+function recebeuNaGeracaoCorrente(ex) {
+  const entregas = (ex?.eventos ?? []).filter((e) => ENTREGUE.test(e?.nota ?? ''))
+  const g = geracaoDaExecucao(ex)
+  if (entregas.length) return (Number.isSafeInteger(entregas.at(-1).geracao) ? entregas.at(-1).geracao : 1) === g
+  return g === 1
+}
+
 // A atualização em voo mais antiga que ainda pode chegar à sessão (EN1.3): da geração corrente, numa
 // execução fora do terminal, com o destino prometido e sem reserva. A regra é a mesma do servidor
 // (vinculo-atualizacao.mjs); quem decide é ele, na reserva. Uma por volta, na ordem em que chegaram.
@@ -60,7 +78,7 @@ function atualizacaoPendente(ex) {
 export function criarCarteiro({
   chamar, agentes, sessoes, entregar, gravarPedido, marcar, maos,
   pastaActions = '', log = () => {}, intervaloMs = 60_000, intervaloSessoesMs = 5_000,
-  agora = Date.now, assentarMs = 15_000, consultarAutoridade = null
+  agora = Date.now, assentarMs = 15_000, consultarAutoridade = null, maquina = maquinaAtual()
 }) {
   // EN2.1: consulta ao avaliador no despacho do Actions, gravada no pedido e no recibo, sem bloquear
   // (a falha fecha no efeito). A origem sai da procedência provada; comentário de agente nunca é dono.
@@ -177,12 +195,22 @@ export function criarCarteiro({
     const resposta = eventoResposta?.resposta || ''
     const vivas = sessoes() || []
     const dono = donoDaExecucao(ex, { projeto, pastaActions: mesa.raiz })
-    const mesma = ex.destino && acharSessao(vivas, ex.destino)
+    // EN5.7 (RT.2): quem decide a sessão é a tabela, nesta ordem. A resposta dele com `sessão:` vale mais
+    // que tudo; depois, a sessão que já recebeu o trabalho (continuidade: se fechou na mesma geração, a
+    // demanda espera por ela, sem substituta, RT3); depois, a `sessão:` da instrução; por fim, a tabela do
+    // projeto (RT1, RT2, RT6). O que só foi assumido e nunca chegou não prende a demanda a ninguém.
+    const ref = referenciaDeSessao(ex)
+    const recebeu = ref.de !== 'resposta' && jaRecebeu(ex)
+    const mesma = recebeu ? acharSessao(vivas, ex.destino) : null
+    const continua = Boolean(mesma) || (recebeu && recebeuNaGeracaoCorrente(ex))
+    const decisao = continua ? null : decidirDestino(vivas, dono, { referencia: ref.referencia })
     const destino = mesma
       ? { ...mesma, motivo: 'a mesma sessão que já está no trabalho' }
-      : escolherDestino(vivas.filter(assentada), dono)
-    if (mesma ? !assentada(mesma) : !destino && escolherDestino(vivas, dono)) {
-      // a sessão certa acabou de abrir: é questão de segundos, não falta de sessão. Nada é relatado.
+      : decisao?.tipo === 'um' ? decisao.sessao : null
+    // a sessão certa (ou uma candidata) acabou de abrir e ainda troca de nome: é questão de segundos, não
+    // falta de sessão. Nada é relatado e nada é decidido antes de ela assentar.
+    const assentando = mesma ? !assentada(mesma) : (decisao?.candidatas ?? []).some((s) => !assentada(s))
+    if (assentando) {
       esperar(chave, jaRelatada)
       return null
     }
@@ -190,11 +218,13 @@ export function criarCarteiro({
       // a espera já relatada é silêncio: nem POST (que viraria comentário na issue), nem recibo novo — e
       // nada disso impede esta mesma rodada, ou a próxima, de entregá-la quando aparecer sessão.
       if (jaRelatada) { esperar(chave); return null }
-      const falta = dono
-        ? `nenhuma sessão do VS Code aberta para receber; abra uma em ${dono}`
-        : ex.projeto
+      const falta = !dono
+        ? ex.projeto
           ? `o projeto ${ex.projeto} não tem pasta cadastrada; sem dono, não vai para sessão nenhuma`
           : 'a demanda não diz de qual projeto é; sem dono, não vai para sessão nenhuma'
+        : perguntaDeDestino(continua ? decidirDestino(vivas, dono) : decisao, {
+          dono, projeto: ex.projeto, fechada: continua ? ex.destino.nome || ex.destino.sessionId : ''
+        })
       return relatarEspera(agente, id, chave, falta, geracaoDaExecucao(ex))
     }
 
@@ -209,11 +239,18 @@ export function criarCarteiro({
     const r = await entregarPelaIdentidade(destino, arquivo)
     if (r.sumiu) return relatarEspera(agente, id, chave, `a sessão ${destino.nome} fechou antes de receber`, geracaoDaExecucao(ex))
     if (r.ok) {
+      // EN5.7 (D1): o destino leva o ID da sessão e o da máquina; a ociosa que recebeu sem ser pedida leva
+      // o aviso no destino e no evento, que a tela e a issue mostram (RT1, D2)
       await estado(agente, id, {
         estado: 'enviada',
         geracao: geracaoDaExecucao(ex),
-        nota: `entregue a ${r.nome} (${destino.motivo})`,
-        destino: { nome: r.nome, cwd: destino.cwd, motivo: destino.motivo, ...(destino.sessionId ? { sessionId: destino.sessionId } : {}) }
+        nota: `entregue a ${r.nome} (${destino.motivo})${destino.aviso ? ` · aviso: ${destino.aviso}` : ''}`,
+        destino: {
+          nome: r.nome, cwd: destino.cwd, motivo: destino.motivo,
+          ...(destino.sessionId ? { sessionId: destino.sessionId } : {}),
+          maquina,
+          ...(destino.aviso ? { aviso: destino.aviso } : {})
+        }
       })
       return {
         estado: 'assumido',
