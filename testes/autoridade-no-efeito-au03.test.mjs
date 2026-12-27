@@ -273,6 +273,10 @@ test('AU-03 política fora do contrato recusa antes de qualquer efeito; o predic
   const negar = { decisao: { resultado: 'negar' } }
   const permitir = { decisao: { resultado: 'permitir' } }
   assert.equal(autoridade.POLITICA_NO_EFEITO_PADRAO, 'registro')
+  // Quem decide se há consulta antes do efeito é o nome da política, não o padrão: com o padrão trocado
+  // para `sempre`, a consulta tem que existir (rodada 2: comparar com o padrão a desligava).
+  assert.deepEqual(['registro', 'risco', 'sempre'].map((p) => autoridade.exigeConsultaNoEfeito(p)), [false, true, true])
+  assert.throws(() => autoridade.exigeConsultaNoEfeito('talvez'), /Politica do efeito fora do contrato/)
   assert.deepEqual(
     [
       autoridade.bloqueiaNoEfeito('registro', { efeito: c, resultado: negar }),

@@ -14,6 +14,7 @@ import {
   bloqueiaNoEfeito,
   consultarAvaliador,
   efeitoDaDelegacao,
+  exigeConsultaNoEfeito,
   maquinaAtual,
   origemDaFonteDeDelegacao,
   POLITICA_NO_EFEITO_PADRAO,
@@ -383,7 +384,7 @@ export async function criarSolicitacaoDelegacao(casa, value, { at, politicaNoEfe
   // efeito (depois dele o executor age só com as permissões do host). Negada, a delegação fica
   // preparada e o despacho não sai.
   let consultaAntesDoEfeito = null
-  if (politicaNoEfeito !== POLITICA_NO_EFEITO_PADRAO && delegation.state === 'prepared') {
+  if (exigeConsultaNoEfeito(politicaNoEfeito) && delegation.state === 'prepared') {
     consultaAntesDoEfeito = await consultarAvaliador(casa, pedidoDeAutoridade({ momento: 'antes-do-efeito' }), { at, fonte: reconhecida?.situacao ?? null })
     if (bloqueiaNoEfeito(politicaNoEfeito, { efeito, resultado: consultaAntesDoEfeito })) {
       throw Object.assign(new Error('Delegacao negada pelo avaliador imediatamente antes do efeito; segue preparada, sem efeito.'), {
@@ -405,7 +406,7 @@ export async function criarSolicitacaoDelegacao(casa, value, { at, politicaNoEfe
       ...(consultaAntesDoEfeito ? { effectConsultation: resumoDaConsulta(consultaAntesDoEfeito) } : {}),
       recognizedSource: reconhecida?.situacao ?? null,
       enforcement: 'record-at-dispatch-fail-closed-at-effect',
-      ...(politicaNoEfeito === POLITICA_NO_EFEITO_PADRAO ? {} : { enforcement: `fail-closed-at-effect:${politicaNoEfeito}` })
+      ...(exigeConsultaNoEfeito(politicaNoEfeito) ? { enforcement: `fail-closed-at-effect:${politicaNoEfeito}` } : {})
     },
     delegation,
     request: {

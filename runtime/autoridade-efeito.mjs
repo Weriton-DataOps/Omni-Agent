@@ -1301,7 +1301,15 @@ export function origemDaExecucaoActions(de) {
  */
 export const POLITICAS_NO_EFEITO = Object.freeze(['registro', 'risco', 'sempre'])
 export const POLITICA_NO_EFEITO_PADRAO = 'registro'
+// A política que só registra é `registro` pelo nome, não "a que for o padrão": trocar o padrão para
+// `sempre` tem que ligar a consulta antes do efeito, não desligá-la (achado da rodada 2 do AU-03).
+export const POLITICA_SO_REGISTRO = 'registro'
 const CLASSES_SEM_RISCO_NO_EFEITO = Object.freeze(['leitura', 'A', 'B1'])
+
+/** A política pede a consulta imediatamente antes do efeito? Só `registro` dispensa. */
+export function exigeConsultaNoEfeito(politica) {
+  return validarPoliticaNoEfeito(politica) !== POLITICA_SO_REGISTRO
+}
 
 export function validarPoliticaNoEfeito(politica) {
   if (!POLITICAS_NO_EFEITO.includes(politica)) {

@@ -6,7 +6,7 @@ import { aceitaPapel, rotaDeclarada } from './chamar-agente.mjs'
 import { decidirDestino, donoDaExecucao, montarPedido, origemDaExecucao, perguntaDeDestino, referenciaDeSessao } from './pedido-execucao.mjs'
 import { atualizacoesPendentes, geracaoDaExecucao, identidadeDoDestino } from '../actions/vinculo-atualizacao.mjs'
 import {
-  bloqueiaNoEfeito, maquinaAtual, origemDaExecucaoActions, POLITICA_NO_EFEITO_PADRAO, resumoDaConsulta, validarPoliticaNoEfeito
+  bloqueiaNoEfeito, exigeConsultaNoEfeito, maquinaAtual, origemDaExecucaoActions, POLITICA_NO_EFEITO_PADRAO, resumoDaConsulta, validarPoliticaNoEfeito
 } from '../autoridade-efeito.mjs'
 
 const AMOSTRA_ASSUMIR = '/v1/actions/execucoes/20261109-120000-abcd/assumir'
@@ -241,7 +241,7 @@ export function criarCarteiro({
     if (assumida.status !== 200) return { estado: 'falhou', detalhe: `assumir: ${erroDe(assumida)}` }
 
     const autoridade = await consultaNoDespacho(ex)
-    if (politicaNoEfeito !== POLITICA_NO_EFEITO_PADRAO) {
+    if (exigeConsultaNoEfeito(politicaNoEfeito)) {
       const antes = await consultar(ex, { momento: 'antes-do-efeito' })
       if (bloqueiaNoEfeito(politicaNoEfeito, { efeito: EFEITO_DO_ACTIONS, resultado: antes })) {
         const resumo = resumoDaConsulta(antes)
