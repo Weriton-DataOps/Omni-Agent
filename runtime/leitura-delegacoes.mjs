@@ -27,7 +27,8 @@ const MOTIVOS_DE_FALHA = new Map([
 
 const COM_EXECUCAO = new Set(['running', 'reported', 'blocked'])
 
-function inicioCorrelacionado(delegacao) {
+// Exportado para a porta neutra (DOD-OP05): só o executor provado tem término do host a esperar.
+export function inicioCorrelacionado(delegacao) {
   const historico = Array.isArray(delegacao?.transitionHistory) ? delegacao.transitionHistory : []
   const inicio = [...historico].reverse().find((item) => item?.to === 'running')
   return inicio?.kind === 'correlated-start'

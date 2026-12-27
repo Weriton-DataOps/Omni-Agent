@@ -7,6 +7,7 @@ import {
 import {
   atualizarDelegacao,
   lerCicloOperacional,
+  pedirCancelamentoDelegacao,
   prepararDelegacaoIdempotente,
   resolverAutoridadePermanenteAutocorrecao
 } from './ciclo-operacional.mjs'
@@ -21,6 +22,8 @@ import {
   resumoDaConsulta,
   validarPoliticaNoEfeito
 } from './autoridade-efeito.mjs'
+import { inicioCorrelacionado } from './leitura-delegacoes.mjs'
+import { decidirCancelamentoDelegado } from './retorno-delegado.mjs'
 
 export const CONTRATO_PORTA_DELEGACAO = 'omni-neutral-delegation-v1'
 // N1b: code estável da recusa sem turno auditado. Quem despacha adia por ele, nunca pelo texto.
@@ -456,6 +459,22 @@ export async function receberEventoDelegacao(casa, value, { reportAudit, startCo
       throw new Error('Relato existente nao possui binding local da auditoria do Omni.')
     }
     return { result: 'duplicate', delegation }
+  }
+  // X11 (DOD-OP05): `cancelled` sobre execução com executor provado (ou já com o pedido) não fecha a
+  // delegação: o Omni, ao receber o evento, pede o cancelamento e o executor segue de pé até o host
+  // confirmar o término; depois vem a leitura de volta (EN5.6). Gravar `cancelled` direto aqui
+  // prendia a vaga para sempre: terminal sem término do host nem leitura de volta possível.
+  if (event.kind === 'cancelled' && delegation.state === 'running' &&
+    (delegation.cancellationRequest || inicioCorrelacionado(delegation))) {
+    const decisao = decidirCancelamentoDelegado({
+      delegacao: delegation,
+      evento: { gatilho: 'cancelamento', origem: 'omni', motivo: event.summary }
+    })
+    if (decisao.gravar !== 'cancellation-request') return { result: decisao.motivo, delegation }
+    return pedirCancelamentoDelegacao(casa, delegation.id, {
+      reason: event.summary,
+      evidence: materialDaEvidencia(event)
+    }, { at })
   }
   if (!EVENT_FROM[event.kind].has(delegation.state)) {
     if (STALE_FROM[event.kind].has(delegation.state)) {
