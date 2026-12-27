@@ -139,8 +139,23 @@ function chaveDoProjeto(valor, registro) {
   return resolucao.estado === 'resolvido' ? resolucao.projetoId : null
 }
 
+// G6 (S2) · Memória de trabalho (objetivo, episódio, fato, capacidade) que a captura automática gravou como
+// do dono (scope user) não diz de que projeto veio: até a correção do G6 o hook gravava assim o que nascia em
+// qualquer pasta, e a varredura também, quando a atividade não tinha cwd. É escopo desconhecido, não global:
+// fica pendente e não entra em turno com projeto (como a memória da sessão de projeto incerto, a585); entra
+// só em turno sem projeto. A memória continua na casa; só a leitura a trata pelo que ela é. O que o dono
+// gravou por comando explícito (explicit-*) e as preferências seguem globais.
+const TIPOS_DE_TRABALHO = new Set(['objective', 'episodic', 'semantic', 'capability'])
+const CAPTURA_AUTOMATICA = /^(?:user-prompt-pipeline|daily-activity-scan|runtime-verified-workspace)/
+function projetoDesconhecido(memory) {
+  return TIPOS_DE_TRABALHO.has(memory.type) && CAPTURA_AUTOMATICA.test(memory.source || '')
+}
+
 function escopoScore(memory, current) {
-  if (memory.scope.type === 'user') return { eligible: true, score: 0.65 }
+  if (memory.scope.type === 'user') {
+    if (current.projectId && projetoDesconhecido(memory)) return { eligible: false, score: 0, pending: true }
+    return { eligible: true, score: 0.65 }
+  }
   if (memory.scope.type === 'project' && current.registroProjetos?.projetos?.length) {
     const daMemoria = chaveDoProjeto(memory.scope.id, current.registroProjetos)
     const doTurno = chaveDoProjeto(current.projectId, current.registroProjetos)
@@ -181,7 +196,8 @@ function filtroAntesDoRanking(memory, now, current) {
   if (memory.expiresAt !== null && memory.expiresAt !== undefined && Date.parse(memory.expiresAt) <= now) return 'expired'
   if (typeof memory.supersededBy === 'string' && memory.supersededBy) return 'superseded'
   if (memory.conflict && typeof memory.conflict === 'object') return 'conflict'
-  if (!escopoScore(memory, current).eligible) return 'scope-mismatch'
+  const escopo = escopoScore(memory, current)
+  if (!escopo.eligible) return escopo.pending ? 'scope-pending' : 'scope-mismatch'
   if (memory.validation?.status === 'pending') return 'unverified'
   return null
 }
@@ -280,7 +296,10 @@ export async function ranquearMemorias(memories, {
       : /\b(memoria|memorias|aprendizado\w*|autoaprimoramento)\b/.test(text) ? 'learning'
       : /\b(portugues|ingles|idioma)\b/.test(text) ? 'communication:language'
       : /\b(mapas?|diagramas?)\b/.test(text) ? 'communication:visual'
-      : /\b(textos?|respostas?|resumos?|concisao|detalh\w*)\b/.test(text) ? 'communication:length'
+      // G6 (S1): o tema de comprimento pede palavra de comprimento. "texto" ou "resposta" sozinhos não
+      // falam de tamanho: "a resposta é 'ainda não está no Manual', só se for falar de governança" ganhava
+      // a vaga fixa e entrava em todo turno, e a direção real ("textos curtos") perdia a vaga.
+      : /\b(curt[oa]s?|long[oa]s?|breves?|enxut[oa]s?|concis[oa]s?|concisao|resum\w*|detalh\w*|extens[oa]s?|tamanho)\b/.test(text) ? 'communication:length'
       : /\bomni\b/.test(text) && /\b(conduz\w*|deleg\w*|autonomia|evidencias|decisoes)\b/.test(text) ? 'coordination' : null
     if (topic && (!directions.has(topic) || decididaEm(memory) > decididaEm(directions.get(topic)))) directions.set(topic, memory)
   }
