@@ -28,6 +28,7 @@
   ],
   "coberturaFaltante": [],
   "validosQueFicam": [
+    { "arquivo": "testes/automacao-melhorias.test.mjs", "linhas": [1106], "motivo": "examinado no DOD-OP05 (opção B, decisão do dono de 27/12) e mantido: afirma que o cancelamento sem leitura de volta segura a vaga da melhoria; a fixture iniciava o executor de pé sem correlação, e pela opção B o pedido sem executor provado não segura a vaga. A fixture passa a declarar o início correlacionado (o executor de pé que o teste descreve); a asserção continua exata. Linha da base 0973eef" },
     { "arquivo": "testes/release-autonoma.test.mjs", "linhas": [281, 497, 734, 763], "motivo": "readback, store adulterado, falha antes do commit e repositório sujo; regressão do EN1.5, EN1.10, EN3.5 e EN4.2" },
     { "arquivo": "testes/release-autonoma.test.mjs", "linhas": [635, 668, 701], "motivo": "mantidos como caminho C com autorização (EN1.5)" },
     { "arquivo": "testes/aprendizado-resultados.test.mjs", "linhas": [22, 36, 43], "motivo": "regressão do EN1.6 e EN3.8" },

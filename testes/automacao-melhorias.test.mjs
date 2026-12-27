@@ -1114,7 +1114,9 @@ test('X11 até a EN5.6: com cancelamento sem leitura de volta, a melhoria pronta
       sessionId: 'sessao-do-executor-antigo'
     }, { at: '2026-08-29T10:02:10.000Z' })
     await atualizarDelegacao(casa, antigo.delegation.id, 'visible', { evidence: 'visivel-executor-antigo' }, { at: '2026-08-29T10:02:11.000Z' })
-    await atualizarDelegacao(casa, antigo.delegation.id, 'running', { evidence: 'inicio-executor-antigo' }, { at: '2026-08-29T10:02:12.000Z' })
+    // O executor de pé é o provado (início correlacionado): pela opção B do DOD-OP05, o pedido sobre um
+    // início sem correlação não segura a vaga (testes/cancelamento-dois-tempos.test.mjs).
+    await atualizarDelegacao(casa, antigo.delegation.id, 'running', { evidence: 'inicio-executor-antigo', correlatedStart: true }, { at: '2026-08-29T10:02:12.000Z' })
     const pedido = await pedirCancelamentoDelegacao(casa, antigo.delegation.id, { reason: 'job substituido' }, { at: '2026-08-29T10:02:13.000Z' })
     assert.equal(pedido.result, 'cancellation-requested')
 

@@ -27,8 +27,7 @@ const MOTIVOS_DE_FALHA = new Map([
 
 const COM_EXECUCAO = new Set(['running', 'reported', 'blocked'])
 
-// Exportado para a porta neutra (DOD-OP05): só o executor provado tem término do host a esperar.
-export function inicioCorrelacionado(delegacao) {
+function inicioCorrelacionado(delegacao) {
   const historico = Array.isArray(delegacao?.transitionHistory) ? delegacao.transitionHistory : []
   const inicio = [...historico].reverse().find((item) => item?.to === 'running')
   return inicio?.kind === 'correlated-start'
@@ -82,9 +81,16 @@ export function projetarDelegacao(delegacao) {
 // ocupada e nenhum consumidor repete o efeito por cima. Função pura sobre o store lido.
 const SEM_LEITURA_DE_VOLTA = new Set(['cancelamento-pedido', 'cancelamento-incerto'])
 
+// DOD-OP05, opção B (decisão do dono, 27/12): o pedido sem executor provado (início só pela CLI) não
+// segura a vaga. Nenhum evento do host chega a esse executor; prender a fila por um término que nunca
+// chega seria o OP06 de novo. O término confirmado pelo host segura sempre: o host viu o executor.
 export function cancelamentosSemLeituraDeVolta(store) {
   const delegacoes = Array.isArray(store?.delegations) ? store.delegations : []
-  return Object.freeze(delegacoes.map(projetarDelegacao).filter((item) => SEM_LEITURA_DE_VOLTA.has(item.projetado)))
+  return Object.freeze(delegacoes
+    .map((delegacao) => ({ delegacao, projecao: projetarDelegacao(delegacao) }))
+    .filter(({ delegacao, projecao }) => SEM_LEITURA_DE_VOLTA.has(projecao.projetado) &&
+      (projecao.projetado !== 'cancelamento-pedido' || inicioCorrelacionado(delegacao)))
+    .map(({ projecao }) => projecao))
 }
 
 const contar = (lista, chave) => Object.freeze(lista.reduce((acc, item) => {

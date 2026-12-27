@@ -22,7 +22,6 @@ import {
   resumoDaConsulta,
   validarPoliticaNoEfeito
 } from './autoridade-efeito.mjs'
-import { inicioCorrelacionado } from './leitura-delegacoes.mjs'
 import { decidirCancelamentoDelegado } from './retorno-delegado.mjs'
 
 export const CONTRATO_PORTA_DELEGACAO = 'omni-neutral-delegation-v1'
@@ -460,12 +459,12 @@ export async function receberEventoDelegacao(casa, value, { reportAudit, startCo
     }
     return { result: 'duplicate', delegation }
   }
-  // X11 (DOD-OP05): `cancelled` sobre execução com executor provado (ou já com o pedido) não fecha a
-  // delegação: o Omni, ao receber o evento, pede o cancelamento e o executor segue de pé até o host
-  // confirmar o término; depois vem a leitura de volta (EN5.6). Gravar `cancelled` direto aqui
-  // prendia a vaga para sempre: terminal sem término do host nem leitura de volta possível.
-  if (event.kind === 'cancelled' && delegation.state === 'running' &&
-    (delegation.cancellationRequest || inicioCorrelacionado(delegation))) {
+  // X11 (DOD-OP05): `cancelled` sobre execução não fecha a delegação: o Omni, ao receber o evento, pede o
+  // cancelamento e o executor segue de pé até o host confirmar o término; depois vem a leitura de volta
+  // (EN5.6). Com executor provado, gravar `cancelled` direto prendia a vaga para sempre; sem ele (início
+  // só pela CLI), dizia que acabou com o executor talvez vivo. O pedido sem executor provado não segura
+  // a vaga (opção B, cancelamentosSemLeituraDeVolta).
+  if (event.kind === 'cancelled' && delegation.state === 'running') {
     const decisao = decidirCancelamentoDelegado({
       delegacao: delegation,
       evento: { gatilho: 'cancelamento', origem: 'omni', motivo: event.summary }

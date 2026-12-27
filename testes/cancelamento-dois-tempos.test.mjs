@@ -533,3 +533,40 @@ test('porta neutra: cancelled sobre execução com executor provado é pedido; o
     await rm(casa)
   }
 })
+
+// DOD-OP05, opção B (decisão do dono, 27/12): com início só pela CLI não há executor provado nem término
+// do host que o confirme. O cancelled sobre running vira pedido mesmo assim (o store não diz que acabou),
+// mas esse pedido não segura a vaga: prender a fila por um término que nunca chega seria o OP06 de novo.
+test('porta neutra, opção B: cancelled sobre execução iniciada só pela CLI é pedido e não segura a vaga', async () => {
+  const semCorrelacao = comPedido({ transitionHistory: vivo().transitionHistory.map((item) => item.to === 'running' ? { ...item, kind: 'explicit-transition' } : item) })
+  assert.equal(projetarDelegacao(semCorrelacao).projetado, 'cancelamento-pedido')
+  assert.deepEqual(cancelamentosSemLeituraDeVolta({ delegations: [semCorrelacao] }), [])
+  assert.deepEqual(cancelamentosSemLeituraDeVolta({ delegations: [comPedido(), semCorrelacao] }).map((item) => item.id), [comPedido().id])
+
+  const casa = await mkdtemp(join(tmpdir(), 'omni-x11-porta-cli-'))
+  try {
+    await abrirTurnoAuditoria(casa, { session_id: 'x11-porta-cli', prompt: 'Delegue a correção do componente.' })
+    const preparada = await criarSolicitacaoDelegacao(casa, {
+      sessionId: 'x11-porta-cli', idempotencyKey: 'x11-porta-cli-1', destinationCapability: 'executor-x11',
+      brief: { objective: 'Corrigir o componente', scope: ['capacidade:executor-x11'], constraints: [], successCriteria: ['evidencia'] },
+      effectClasses: ['execute'], risk: { reversibility: 'reversible', reach: 'local-isolated', data: 'project', mode: 'proceed' }
+    })
+    await registrarEntregaClaude(casa, preparada.request, { source: 'cli-json-output' })
+    const id = preparada.delegation.id
+    const cli = fileURLToPath(new URL('../runtime/cli.mjs', import.meta.url))
+    const executar = (...args) => {
+      const run = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env: { ...process.env, OMNI_HOME: casa }, windowsHide: true })
+      assert.equal(run.status, 0, run.stderr)
+      return JSON.parse(run.stdout)
+    }
+    assert.equal(executar('delegacao-estado', id, 'running', '--executor', 'x11-cli-executor', '--evidencia', 'inicio-cli').delegation.state, 'running')
+    const pedido = executar('delegacao-estado', id, 'cancelled', '--evento', 'x11-porta-cli-cancelar', '--resumo', 'job substituido')
+    assert.equal(pedido.result, 'cancellation-requested', 'a porta gravou cancelled direto sobre o executor que pode estar de pé')
+    const pedida = await delegacaoNoCiclo(casa, id)
+    assert.equal(pedida.state, 'running')
+    assert.equal(projetarDelegacao(pedida).projetado, 'cancelamento-pedido')
+    assert.deepEqual(cancelamentosSemLeituraDeVolta(await lerCicloOperacional(casa)), [], 'pedido sem executor provado não segura a vaga')
+  } finally {
+    await rm(casa)
+  }
+})
