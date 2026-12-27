@@ -124,6 +124,19 @@ function esperaDaMissao(missao) {
 // "Projeto pedido (consulta, sem posse)" e a do mesmo projeto não aparece. Assim a missão de outra sessão nunca
 // vira o Objetivo vivo nem o Passo atual deste turno. Nada é apagado nem regravado: é só o que o turno recebe.
 const SEM_MISSAO_EM_FOCO = 'turno-sem-missao-em-foco'
+
+// G6 (S3): o objetivo inferido da missão viva da própria sessão (o primeiro pedido de trabalho, sem objetivo
+// declarado) que um pedido de trabalho mais novo do dono já superou (marca gravada pelo ciclo,
+// ciclo-operacional.mjs) não é o objetivo vivo deste turno. O item segue em foco, só sem objetivo: o
+// compositor não mostra Objetivo vivo nem Passo atual dele, e não promove a missão de outra sessão no lugar
+// (ela nem está na lista: K1). Antes, o primeiro pedido de uma sessão de dias aparecia como Objetivo vivo em
+// todo turno com uma palavra em comum. Nada é apagado nem regravado: a missão guarda o objetivo.
+function semObjetivoSuperado(item, propria) {
+  if (propria === null || typeof item?.objective !== 'string' || typeof propria.supersededObjectiveFingerprint !== 'string') return item
+  if (item.id !== propria.id && item.id !== identidadeDaMissaoViva(propria).missionId) return item
+  return propria.supersededObjectiveFingerprint === sha256(item.objective) ? { ...item, objective: null } : item
+}
+
 function soOQueOTurnoMostra(sessoes, agora) {
   if (sessoes.length === 0 || sessoes.some((sessao) => sessao.focused === true)) return sessoes
   const quando = new Date(agora)
@@ -196,17 +209,28 @@ async function carregarCicloDoTurno(home, { sessionId = null, projectId = null }
     // EN5.5b (comparação explícita): item de OUTRO projeto pedido pelo ID do registro vai marcado `requested`;
     // o compositor o mostra como consulta, ao lado da missão em foco, sem tomar o foco nem a posse.
     const pedidoDeOutro = (projectId) => projectId !== null && solicitados.has(projectId) && projectId !== escopo.projetoAtual
-    const paraOTurno = (missao, focused) => ({ id: missao.id, state: missao.state, updatedAt: missao.updatedAt, objective: missao.objective, currentStep: typeof missao.payload.currentStep === 'string' ? missao.payload.currentStep : null, focused, requested: pedidoDeOutro(projetoDeclarado(missao.payload?.projectId)), waiting: esperaDaMissao(missao) })
+    // G6 (S3): pelo mesmo motivo do K1 acima (o movimento mais recente vale), o objetivo e o passo da missão viva
+    // da própria sessão vêm do ciclo local quando ele é mais novo que a linha: o ciclo anda a cada turno e a linha
+    // só na varredura. Antes, o turno mostrava o objetivo e o passo da última varredura (o objetivo declarado
+    // agora só aparecia depois dela, e o "Passo atual" era o pedido de horas antes). Linha mais nova (outra
+    // máquina gravou), recuperação pendente ou lease perdido: vale a linha.
+    const daSessaoViva = (missao) => (vivaLocal !== null && !vivaLocal.recoveryPending && missao.id === foco.missionId && !perdeuOLease(missao, propria, foco) && Date.parse(vivaLocal.updatedAt) > Date.parse(missao.updatedAt) ? vivaLocal : null)
+    const paraOTurno = (missao, focused) => {
+      const viva = daSessaoViva(missao)
+      const objective = typeof viva?.objective === 'string' && viva.objective ? viva.objective : missao.objective
+      const currentStep = typeof viva?.currentStep === 'string' && viva.currentStep ? viva.currentStep : (typeof missao.payload.currentStep === 'string' ? missao.payload.currentStep : null)
+      return { id: missao.id, state: missao.state, updatedAt: missao.updatedAt, objective, currentStep, focused, requested: pedidoDeOutro(projetoDeclarado(missao.payload?.projectId)), waiting: esperaDaMissao(missao) }
+    }
     const proprias = [
       ...elegiveis.filter(({ missao }) => !consultadas.includes(missao)).map(({ missao, focused }) => paraOTurno(missao, focused && !comConsulta)),
       ...locaisSemLinha(linhas, terminais).map((sessao) => ({ ...sessao, focused: comConsulta ? false : sessao.focused, requested: pedidoDeOutro(projetoDeclarado(sessao.projectId)) }))
     ]
-    return { ...local, sessions: soOQueOTurnoMostra([...consultadas.map((missao) => paraOTurno(missao, true)), ...proprias], agora), missionSource: { state: 'available', missing: [] } }
+    return { ...local, sessions: soOQueOTurnoMostra([...consultadas.map((missao) => paraOTurno(missao, true)), ...proprias].map((item) => semObjetivoSuperado(item, propria)), agora), missionSource: { state: 'available', missing: [] } }
   } catch (erro) {
     // Banco fora do ar não derruba o contexto: cai para o ciclo local e anota.
     // EN5.5c (K16): o que vem do ciclo local é o último visto, marcado incerto; o turno diz o que falta.
     registrarDegradacao(home, 'missoes.listar', erro)
-    return { ...local, sessions: soOQueOTurnoMostra(locaisSemLinha([]).map((sessao) => ({ ...sessao, uncertain: true })), agora), missionSource: { state: 'uncertain', missing: [FALTA_OMNI_DB] } }
+    return { ...local, sessions: soOQueOTurnoMostra(locaisSemLinha([]).map((sessao) => semObjetivoSuperado({ ...sessao, uncertain: true }, propria)), agora), missionSource: { state: 'uncertain', missing: [FALTA_OMNI_DB] } }
   }
 }
 
@@ -287,7 +311,8 @@ export async function montarContexto(casa, options = {}) {
     },
     loadStructuredContext: (home, opcoes) => carregarContextoEstruturadoDoTurno(home, opcoes, registroProjetos, projetosSolicitados),
     loadOperationalCycle: (home, opcoes) => carregarCicloDoTurno(home, opcoes, registroProjetos, projetosSolicitados, agora, missoesCitadas),
-    rankMemories: (confirmed, query) => ranquearMemorias(confirmed, { ...query, taskId: query.taskId ?? sessao ?? undefined, registroProjetos })
+    // G6 (S2): a memória do projeto pedido pelo ID do registro entra como a missão dele (consulta explícita).
+    rankMemories: (confirmed, query) => ranquearMemorias(confirmed, { ...query, taskId: query.taskId ?? sessao ?? undefined, registroProjetos, projetosSolicitados })
   })
   return construirContexto(casa, options)
 }

@@ -158,6 +158,8 @@ function escopoDaFrase(original, fact, scope, registro, registroIndisponivel = f
 }
 
 const DURACAO_DE_SESSAO = 'sessao'
+// Os mesmos tipos que a varredura diária grava no projeto da atividade (varredura-diaria.mjs).
+const TIPOS_DE_TRABALHO = new Set(['objective', 'episodic', 'semantic', 'capability'])
 
 export function analisarExperiencia(texto, { scope = { type: 'user' }, registroProjetos = null, duracao = null } = {}) {
   return analisarExperiencias(texto, { scope, registroProjetos, duracao })[0] ?? { result: 'discarded', reason: 'no-memory-signal' }
@@ -168,7 +170,7 @@ export function analisarExperiencia(texto, { scope = { type: 'user' }, registroP
  * ('sessao' é o sinal estruturado de que tudo o que a mensagem declara vale só para a sessão: 04·M6).
  * Unidade só da sessão sai como { result: 'session', text, type, reason } e nunca como 'validated'.
  */
-export function analisarExperiencias(texto, { scope = { type: 'user' }, registroProjetos = null, registroIndisponivel = false, duracao = null } = {}) {
+export function analisarExperiencias(texto, { scope = { type: 'user' }, escopoDeTrabalho = null, registroProjetos = null, registroIndisponivel = false, duracao = null } = {}) {
   const soDaSessao = duracao === DURACAO_DE_SESSAO
   const bruto = typeof texto === 'string' ? texto.trim() : ''
   if (!bruto) return [{ result: 'discarded', reason: 'empty' }]
@@ -206,7 +208,10 @@ export function analisarExperiencias(texto, { scope = { type: 'user' }, registro
       return [{ result: 'transient', reason: 'explicitly-transient', text: original, type: signal.type }]
     }
     if (original.length < 12 || original.length > 800) return []
-    const escopo = escopoDaFrase(original, fact, scope, registroProjetos, registroIndisponivel)
+    // G6 (S2): objetivo, episódio, fato e capacidade são do trabalho da pasta em que nasceram, como na
+    // varredura diária; sem citar projeto, ficam no projeto do turno (escopoDeTrabalho) e não viram do dono.
+    const padrao = escopoDeTrabalho && TIPOS_DE_TRABALHO.has(signal.type) ? escopoDeTrabalho : scope
+    const escopo = escopoDaFrase(original, fact, padrao, registroProjetos, registroIndisponivel)
 
     const specificity = Math.min(1, Math.max(0.35, original.length / 240))
     const score = arredondar(signal.confidence * 0.5 + signal.importance * 0.35 + specificity * 0.15)
@@ -273,7 +278,12 @@ function projetoDaMemoriaDaSessao(texto, registro, indisponivel, options) {
 
 export async function processarExperiencia(casa, texto, options = {}) {
   const { registro: registroProjetos, indisponivel } = await registroDaEscrita(options)
-  const analyses = analisarExperiencias(texto, { ...options, registroProjetos, registroIndisponivel: indisponivel })
+  // G6 (S2): o hook não pede escopo; com o cwd do turno, a memória de trabalho fica no projeto dele (o caminho,
+  // como a varredura grava; a leitura o resolve pelo registro quando houver). Escopo pedido explícito vence.
+  const escopoDeTrabalho = options.scope === undefined && typeof options.cwd === 'string' && options.cwd.trim()
+    ? { type: 'project', id: options.cwd }
+    : null
+  const analyses = analisarExperiencias(texto, { ...options, escopoDeTrabalho, registroProjetos, registroIndisponivel: indisponivel })
   // EN5.4 (04·M6): o que vale só para a sessão fica no escopo dela (arquivo efêmero da sessão) e nunca
   // chega a registrar(): 0 escrita no omni.db e no memory.json. Sem ID de sessão, só não persiste.
   const daSessao = analyses.filter((analysis) => (analysis.result === 'session' || analysis.result === 'transient') && analysis.text)

@@ -139,12 +139,31 @@ function chaveDoProjeto(valor, registro) {
   return resolucao.estado === 'resolvido' ? resolucao.projetoId : null
 }
 
+// G6 (S2) · Memória de trabalho (objetivo, episódio, fato, capacidade) que a captura automática gravou como
+// do dono (scope user) não diz de que projeto veio: até a correção do G6 o hook gravava assim o que nascia em
+// qualquer pasta, e a varredura também, quando a atividade não tinha cwd. É escopo desconhecido, não global:
+// fica pendente e não entra no turno, com projeto ou sem (como a memória da sessão de projeto incerto, a585).
+// Turno sem projeto é ausência de foco (hook sem cwd, CLI, roteiros), não pedido de tudo: o pendente ali
+// virava global por padrão. A memória continua na casa; só a leitura a trata pelo que ela é. O que o dono
+// gravou por comando explícito (explicit-*) e as preferências seguem globais.
+const TIPOS_DE_TRABALHO = new Set(['objective', 'episodic', 'semantic', 'capability'])
+const CAPTURA_AUTOMATICA = /^(?:user-prompt-pipeline|daily-activity-scan|runtime-verified-workspace)/
+function projetoDesconhecido(memory) {
+  return TIPOS_DE_TRABALHO.has(memory.type) && CAPTURA_AUTOMATICA.test(memory.source || '')
+}
+
 function escopoScore(memory, current) {
-  if (memory.scope.type === 'user') return { eligible: true, score: 0.65 }
+  if (memory.scope.type === 'user') {
+    if (projetoDesconhecido(memory)) return { eligible: false, score: 0, pending: true }
+    return { eligible: true, score: 0.65 }
+  }
   if (memory.scope.type === 'project' && current.registroProjetos?.projetos?.length) {
     const daMemoria = chaveDoProjeto(memory.scope.id, current.registroProjetos)
     const doTurno = chaveDoProjeto(current.projectId, current.registroProjetos)
-    return daMemoria && daMemoria === doTurno ? { eligible: true, score: 1 } : { eligible: false, score: 0 }
+    // G6 (S2): a consulta explícita pelo ID do registro (projetosSolicitados, o mesmo canal que traz a missão
+    // do projeto pedido) traz a memória do projeto pedido, com ou sem foco. O pendente não entra por ela:
+    // nada nele diz que é do projeto pedido.
+    return daMemoria && (daMemoria === doTurno || current.solicitados.has(daMemoria)) ? { eligible: true, score: 1 } : { eligible: false, score: 0 }
   }
   const ids = {
     project: current.projectId,
@@ -181,7 +200,8 @@ function filtroAntesDoRanking(memory, now, current) {
   if (memory.expiresAt !== null && memory.expiresAt !== undefined && Date.parse(memory.expiresAt) <= now) return 'expired'
   if (typeof memory.supersededBy === 'string' && memory.supersededBy) return 'superseded'
   if (memory.conflict && typeof memory.conflict === 'object') return 'conflict'
-  if (!escopoScore(memory, current).eligible) return 'scope-mismatch'
+  const escopo = escopoScore(memory, current)
+  if (!escopo.eligible) return escopo.pending ? 'scope-pending' : 'scope-mismatch'
   if (memory.validation?.status === 'pending') return 'unverified'
   return null
 }
@@ -243,6 +263,7 @@ export async function ranquearMemorias(memories, {
   taskId,
   environmentId,
   registroProjetos = null,
+  projetosSolicitados = [],
   now = Date.now(),
   contract
 } = {}) {
@@ -253,7 +274,8 @@ export async function ranquearMemorias(memories, {
   const ranked = []
   const excluded = []
   const conflicts = []
-  const current = { projectId, taskId, environmentId, registroProjetos }
+  const solicitados = new Set(Array.isArray(projetosSolicitados) ? projetosSolicitados.filter((id) => typeof id === 'string' && id) : [])
+  const current = { projectId, taskId, environmentId, registroProjetos, solicitados }
   const elegiveis = []
   for (const memory of memories) {
     const motivo = filtroAntesDoRanking(memory, now, current)
@@ -280,7 +302,10 @@ export async function ranquearMemorias(memories, {
       : /\b(memoria|memorias|aprendizado\w*|autoaprimoramento)\b/.test(text) ? 'learning'
       : /\b(portugues|ingles|idioma)\b/.test(text) ? 'communication:language'
       : /\b(mapas?|diagramas?)\b/.test(text) ? 'communication:visual'
-      : /\b(textos?|respostas?|resumos?|concisao|detalh\w*)\b/.test(text) ? 'communication:length'
+      // G6 (S1): o tema de comprimento pede palavra de comprimento. "texto" ou "resposta" sozinhos não
+      // falam de tamanho: uma preferência de assunto estreito ("se perguntarem de X, a resposta é Y") ganhava
+      // a vaga fixa e entrava em todo turno, e a direção real de comprimento perdia a vaga.
+      : /\b(curt[oa]s?|long[oa]s?|breves?|enxut[oa]s?|concis[oa]s?|concisao|resum\w*|detalh\w*|extens[oa]s?|tamanho)\b/.test(text) ? 'communication:length'
       : /\bomni\b/.test(text) && /\b(conduz\w*|deleg\w*|autonomia|evidencias|decisoes)\b/.test(text) ? 'coordination' : null
     if (topic && (!directions.has(topic) || decididaEm(memory) > decididaEm(directions.get(topic)))) directions.set(topic, memory)
   }

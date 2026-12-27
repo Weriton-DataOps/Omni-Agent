@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { verificarIntegridadeRelease } from './integridade-release.mjs'
@@ -335,10 +335,14 @@ async function acquireLock(casa) {
   return () => lock.release()
 }
 
-async function load(casa) {
+// G6 S4 (EN5.15): carregar e gravar são síncronos. Com leitura e escrita assíncronas, cada ida ao disco
+// (são ~10 para 5,5 MB) deixava rodar o trabalho dos componentes irmãos do mesmo hook (observador,
+// cobertura, falhas) no meio da operação; com a trava presa, a posse ia de 167 a 205 ms (sozinha) para
+// 360 a 557 ms (PostToolUse) e 443 a 524 ms (auditoria de sistema), medido na cópia da casa em 27/12/2026.
+function load(casa) {
   const path = caminhoDaAuditoriaAutocorrecao(casa)
   try {
-    const store = JSON.parse(await readFile(path, 'utf8'))
+    const store = JSON.parse(readFileSync(path, 'utf8'))
     if (store.schemaVersion > AUDIT_SELF_CORRECTION_SCHEMA_VERSION) {
       throw new Error(`Auditoria v${store.schemaVersion} é mais nova que este plugin.`)
     }
@@ -419,9 +423,43 @@ function migrarTurnosRecuperaveis(store) {
   return store
 }
 
-async function save(casa, store, policy) {
+// No Windows, renomear por cima de um arquivo que outro processo está lendo falha com EPERM (medido em
+// 27/12/2026). A leitura não usa a trava (lerAuditoriaAutocorrecao), então a troca tenta de novo por pouco
+// tempo, sem sair do trecho síncrono, como o store JSON comum já faz (NodeLocalJsonStore.atomicWrite).
+const RENAME_CONTENTION_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+const RENAME_RETRY_WINDOW_MS = 1_000
+const RENAME_RETRY_DELAY_MS = 5
+// Tentativas otimistas antes de cair na escrita com a trava do começo ao fim (que garante progresso).
+const OPTIMISTIC_ATTEMPTS = 8
+
+function renameWithRetry(temporary, path) {
+  const deadline = Date.now() + RENAME_RETRY_WINDOW_MS
+  while (true) {
+    try {
+      renameSync(temporary, path)
+      return
+    } catch (error) {
+      if (!RENAME_CONTENTION_CODES.has(error?.code) || Date.now() >= deadline) throw error
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RENAME_RETRY_DELAY_MS)
+    }
+  }
+}
+
+// Identidade da versão no disco: cada gravação troca o arquivo por rename, e o arquivo novo tem outro
+// índice no NTFS (ino), outro nascimento e outra hora de escrita.
+function storeIdentity(path) {
+  try {
+    const stats = statSync(path, { bigint: true })
+    return `${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.birthtimeNs}`
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null
+    throw error
+  }
+}
+
+function writeTemporary(casa, store, policy) {
   const path = caminhoDaAuditoriaAutocorrecao(casa)
-  const temporary = `${path}.${process.pid}.novo`
+  const temporary = `${path}.${process.pid}.${randomUUID()}.novo`
   store.store.updatedAt = now()
   store.turns = store.turns.slice(-policy.retention.turns)
   const retainedTurns = new Set(store.turns.map((item) => item.id))
@@ -430,26 +468,70 @@ async function save(casa, store, policy) {
   }
   store.sessions = store.sessions.slice(-policy.retention.turns)
   validateStore(store, path)
-  await mkdir(join(casa, 'audits'), { recursive: true })
-  await writeFile(temporary, `${JSON.stringify(store, null, 2)}\n`, 'utf8')
-  await rename(temporary, path)
+  mkdirSync(join(casa, 'audits'), { recursive: true })
+  writeFileSync(temporary, `${JSON.stringify(store, null, 2)}\n`, 'utf8')
+  return temporary
 }
 
+function mutateStore(mutate, store, policy) {
+  const result = mutate(store, policy)
+  if (typeof result?.then === 'function') throw new TypeError('A mutação da auditoria precisa ser síncrona.')
+  return result
+}
+
+// G6 S4 (EN5.15): o trabalho lento (ler e validar 5,5 MB, mudar, serializar e gravar o temporário) fica
+// FORA da trava. A trava cobre só a conferência da versão lida e a troca do arquivo, alguns milissegundos.
+// Antes, a trava ficava presa o trabalho inteiro: medido na cópia da casa (27/12/2026), 167 a 205 ms
+// sozinha, 360 a 557 ms dentro do PostToolUse (o laço de eventos rodava os componentes irmãos com a trava
+// presa) e 268 a 417 ms com a CPU ocupada; com 6 ou 7 escritores chegando juntos (ferramentas paralelas,
+// subagentes, outra sessão subindo) o último passava dos 2 s e o hook saía DEGRADADO. Se outra escrita
+// trocou o arquivo nesse meio tempo, a tentativa recomeça da versão nova: nada se perde. A mutação roda
+// de novo a cada tentativa, sobre a versão lida, e precisa ser síncrona e sem efeito fora do store (todas são).
 async function change(casa, mutate) {
   const policy = await contract()
+  const path = caminhoDaAuditoriaAutocorrecao(casa)
+  for (let attempt = 0; attempt < OPTIMISTIC_ATTEMPTS; attempt += 1) {
+    const seen = storeIdentity(path)
+    const loaded = load(casa)
+    const result = mutateStore(mutate, loaded.store, policy)
+    const temporary = writeTemporary(casa, loaded.store, policy)
+    try {
+      const release = await acquireLock(casa)
+      try {
+        if (storeIdentity(path) === seen) {
+          renameWithRetry(temporary, path)
+          return result
+        }
+      } finally {
+        await release()
+      }
+    } finally {
+      rmSync(temporary, { force: true })
+    }
+  }
   const release = await acquireLock(casa)
   try {
-    const loaded = await load(casa)
-    const result = await mutate(loaded.store, policy)
-    await save(casa, loaded.store, policy)
+    const loaded = load(casa)
+    const result = mutateStore(mutate, loaded.store, policy)
+    const temporary = writeTemporary(casa, loaded.store, policy)
+    try {
+      renameWithRetry(temporary, path)
+    } finally {
+      rmSync(temporary, { force: true })
+    }
     return result
   } finally {
     await release()
   }
 }
 
+// G6 S4 (EN5.15): ler não é evento dono da auditoria. A leitura não pega a trava nem regrava o arquivo
+// inteiro: antes, cada consulta (árbitro, porta de delegação, falhas, auditoria de sistema da varredura)
+// era mais um escritor de 5,5 MB na fila da trava. A gravação troca o arquivo por rename atômico, então a
+// leitura sem trava vê o estado anterior ou o novo, inteiro. A migração dos turnos legados continua
+// valendo na leitura (load) e vai para o disco na próxima escrita de um evento dono.
 export async function lerAuditoriaAutocorrecao(casa) {
-  return change(casa, (store) => store)
+  return load(casa).store
 }
 
 function classifyRequest(prompt) {
