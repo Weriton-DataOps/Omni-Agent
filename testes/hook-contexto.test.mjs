@@ -694,7 +694,10 @@ test('feedback recorrente injeta direcao persistente em turnos e ativacoes ate c
       prompt: 'Continue a tarefa.'
     }, env)
     assert.match(neutral.hookSpecificOutput?.additionalContext, /DIRECAO PERSISTENTE APRENDIDA/)
-    assert.match(neutral.hookSpecificOutput?.additionalContext, /aumente presença e calor/i)
+    // EN5.2 (A5, L4): a direção persistente usa a entrada permanente do dicionário único, não a de turno
+    // ("aumente presença e calor", que a base afirmava aqui). Registro: testes/fixadores-de-defeito.json.
+    assert.match(neutral.hookSpecificOutput?.additionalContext, /Diminua a secura e aumente presenca humana sem perder objetividade/)
+    assert.doesNotMatch(neutral.hookSpecificOutput?.additionalContext, /aumente presença e calor/i)
 
     const newSession = await tratarHook({
       hook_event_name: 'UserPromptSubmit',
@@ -725,7 +728,7 @@ test('feedback recorrente injeta direcao persistente em turnos e ativacoes ate c
     const positiveDirection = afterCounterEvidence.hookSpecificOutput?.additionalContext
     assert.match(positiveDirection, /DIRECAO PERSISTENTE APRENDIDA/)
     assert.match(positiveDirection, /preserve o tom aprovado/i)
-    assert.doesNotMatch(positiveDirection, /aumente presenÃ§a e calor/i)
+    assert.doesNotMatch(positiveDirection, /Diminua a secura e aumente presenca humana/)
   } finally {
     await rm(raiz, { recursive: true, force: true })
   }

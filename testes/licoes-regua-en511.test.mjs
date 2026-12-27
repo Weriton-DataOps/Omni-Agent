@@ -226,8 +226,11 @@ test('A4 (L3 parte 2): diretiva explicita permanente e elogios depois: sem par m
     rule: 'explicit-owner-directive-prevails'
   }], 'a resolução fica sinalizada, com a regra de autoridade')
   const texto = renderPersistentPersonalityDirection(resumo) ?? ''
-  assert.match(texto, /mude claramente a entrega/)
-  assert.doesNotMatch(texto, /preserve a voz que acabou de funcionar/, 'o bloco persistente não manda mudar e preservar ao mesmo tempo')
+  // EN5.2 (L3 parte 3): a ordem sai na redação permanente do dicionário único, sem o texto de turno
+  // ("mude claramente a entrega anterior", que a base afirmava aqui). Registro: testes/fixadores-de-defeito.json.
+  assert.match(texto, /Mude a voz geral de forma perceptivel/)
+  assert.doesNotMatch(texto, /entrega anterior/, 'texto de turno fora da regra permanente')
+  assert.doesNotMatch(texto, /preserve a voz que acabou de funcionar|Preserve a entrega geral aprovada/, 'o bloco persistente não manda mudar e preservar ao mesmo tempo')
   // O elogio vale no escopo dele: o turno seguinte ao elogio.
   const turno = renderTurnPersonalityAdjustment({ adjustment: ultimo.adjustment, persistentAdjustment: resumo.persistentAdjustment }) ?? ''
   assert.match(turno, /preserve a voz que acabou de funcionar/, 'a aprovação segue valendo para a resposta seguinte')
