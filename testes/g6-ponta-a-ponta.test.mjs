@@ -754,7 +754,8 @@ test('EN6.1 · retomada do checkpoint: parado depois do experimento, o percurso 
   const m = await mundo(t)
   const r = await percorrer(m, 'experimento')
   const ramo = pontaDoRamo(m)
-  // Processo novo: nada em memória, só o que ficou gravado na casa, na base e no git temporários.
+  // Mesmo processo, sem reinício real: cada chamada relê só o que ficou gravado na casa, na base e no git
+  // temporários. O reinício com processo novo sobre o mesmo omni.db é o K6 de missao-ciclo-de-vida.
   const revisao = await revisar(m, { now: local(DIA, 18) })
   assert.equal(revisao.result, 'no-new-work', 'o cursor da revisão é o checkpoint: nada a reler')
   assert.equal((await candidata(m)).status, 'materialized-pending-release', 'o estado da candidata sobreviveu')
