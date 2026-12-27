@@ -2,29 +2,16 @@ import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { PERSONALITY_DIRECTIVES } from '../dist/core/personality/personality.js'
+
 const raiz = dirname(dirname(fileURLToPath(import.meta.url)))
 
-export const TEXTO_DIRETIVA_PERSONALIDADE = Object.freeze({
-  'maintain-personality-continuity': 'Mantenha a voz propria ao longo dos turnos, ferramentas e retomadas; concisao nao apaga personalidade e risco exige sobriedade.',
-  'preserve-overall-voice': 'Preserve a entrega geral aprovada sem transformar a voz em formula repetida.',
-  'change-overall-voice': 'Mude a voz geral de forma perceptivel; nao repita o padrao rejeitado.',
-  'preserve-tone': 'Preserve o tom aprovado com a mesma naturalidade e proporcao.',
-  'increase-tone-presence': 'Diminua a secura e aumente presenca humana sem perder objetividade.',
-  'preserve-presence': 'Preserve a presenca humana aprovada sem aumentar cerimonia.',
-  'increase-human-presence': 'Converse como companhia inteligente e ativa, nao como formulario corporativo.',
-  'preserve-distinctive-voice': 'Preserve a voz propria reconhecida sem depender de bordao.',
-  'increase-distinctive-voice': 'Use uma voz reconhecivel do Omni desde a primeira frase.',
-  'preserve-personality-intensity': 'Preserve a intensidade aprovada da personalidade durante todo o raciocinio.',
-  'increase-personality-intensity': 'Aumente a intensidade da personalidade em todo o raciocinio, inclusive sob carga tecnica.',
-  'preserve-humor-level': 'Preserve o nivel de humor contextual aprovado sem forcar uma tirada.',
-  'increase-contextual-humor': 'Use humor contextual quando a situacao oferecer material real; nao conte piada pronta.',
-  'preserve-sarcasm-level': 'Preserve o nivel de sarcasmo contextual aprovado e dirigido ao problema.',
-  'increase-contextual-sarcasm': 'Use sarcasmo contextual e respeitoso para iluminar contradicoes reais.',
-  'preserve-analogy-level': 'Preserve a forca das imagens e analogias que ajudam a entender o raciocinio.',
-  'increase-useful-analogies': 'Integre analogias que ensinem e reduzam a complexidade sem rotula-las.',
-  'preserve-reasoning-density': 'Preserve a densidade do raciocinio e o angulo inteligente aprovados.',
-  'increase-reasoning-density': 'Mostre inteligencia por conexoes causais, opiniao fundamentada e um angulo original.'
-})
+// EN5.2 (AC29; 01, 7.5): um dicionário só. O texto que o eval mede e que os ajustes aprovados carregam é a
+// entrada permanente do dicionário único do compositor (PERSONALITY_DIRECTIVES), a mesma que o hook injeta
+// como direção persistente. A entrada de turno fica só no ajuste da resposta seguinte.
+export const TEXTO_DIRETIVA_PERSONALIDADE = Object.freeze(Object.fromEntries(
+  PERSONALITY_DIRECTIVES.filter((item) => item.scope === 'permanent').map((item) => [item.id, item.text])
+))
 
 // V29 (EN2.3; AC15; r34 V29, P1-9, M60, NM46): autoridade nao e personalidade. Espelho do contrato
 // contratos/personalidade/autoridade-fora-da-personalidade.json (o teste de paridade confere os dois).

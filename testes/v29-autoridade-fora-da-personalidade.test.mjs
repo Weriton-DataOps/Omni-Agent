@@ -20,6 +20,7 @@ import {
   lerAjustesAprendidosPersonalidade,
   normalizarTextoDeAjuste
 } from '../runtime/ajustes-personalidade.mjs'
+import { PERSONALITY_DIRECTIVES } from '../dist/core/personality/personality.js'
 import { calcularFingerprintPayload } from '../runtime/integridade-release.mjs'
 import { lerPersonalidadeAtiva } from '../runtime/personalidade.mjs'
 import {
@@ -155,16 +156,14 @@ test('V29: nenhuma diretiva dos dicionarios de ajuste traz texto de autoridade',
   }
   assert.throws(() => exigirDiretivaSemAutoridade(RETIRADA), erroV29)
 
-  // Direcoes de turno do hook (src/core/personality/personality.ts) ate a EN5.2 unificar os dois dicionarios.
-  const fonte = await readFile(join(RAIZ, 'src', 'core', 'personality', 'personality.ts'), 'utf8')
-  const bloco = fonte.match(/const PERSONALITY_DIRECTIONS[^=]*=\s*\{\r?\n([\s\S]*?)\r?\n\}/)
-  assert.ok(bloco, 'dicionario de direcoes de turno nao encontrado')
-  const linhas = bloco[1].split(/\r?\n/).filter((linha) => linha.trim())
-  const direcoes = [...bloco[1].matchAll(/'([a-z-]+)':\s*'([^']*)'/g)]
-  assert.equal(direcoes.length, linhas.length, 'direcao de turno que o teste nao conseguiu ler')
-  for (const [, id, texto] of direcoes) {
-    const { classe, termos } = classificarTextoDeAjuste(texto)
-    assert.equal(classe, CLASSE_AJUSTE_APRENDIDO, `turno ${id}: ${termos.join(', ')}`)
+  // EN5.2: um dicionario so, com escopo por entrada (src/core/personality/personality.ts). Todas as entradas,
+  // de turno e permanentes, ficam na classe B1, e a diretiva retirada nao volta em nenhum escopo.
+  const entradas = PERSONALITY_DIRECTIVES
+  assert.ok(Array.isArray(entradas) && entradas.length > diretivas.length, 'dicionario unico com as entradas de turno e permanentes')
+  for (const { id, scope, text } of entradas) {
+    const { classe, termos } = classificarTextoDeAjuste(text)
+    assert.equal(classe, CLASSE_AJUSTE_APRENDIDO, `${scope} ${id}: ${termos.join(', ')}`)
+    assert.equal(DIRETIVAS_RETIRADAS.includes(id), false, `${scope} ${id}: diretiva retirada no dicionario`)
   }
 })
 

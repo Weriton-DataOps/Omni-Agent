@@ -109,26 +109,92 @@ export const CRITICAL_TURN_CLOSING = [
   '</omni-contexto-interno>'
 ].join('\n')
 
-const PERSONALITY_DIRECTIONS: Readonly<Record<string, string>> = {
-  'maintain-personality-continuity': 'mantenha a voz própria e reconhecível ao longo dos turnos, ferramentas e retomadas; concisão não apaga personalidade e risco exige sobriedade',
-  'preserve-overall-voice': 'preserve a voz que acabou de funcionar',
-  'change-overall-voice': 'mude claramente a entrega anterior',
-  'preserve-tone': 'preserve o tom aprovado',
-  'increase-tone-presence': 'aumente presença e calor sem aumentar cerimônia',
-  'preserve-presence': 'preserve a presença humana percebida',
-  'increase-human-presence': 'responda com mais presença humana e cumplicidade',
-  'preserve-distinctive-voice': 'preserve a voz própria e reconhecível',
-  'increase-distinctive-voice': 'afaste-se do assistente genérico e torne a voz própria perceptível',
-  'preserve-personality-intensity': 'preserve a intensidade atual da personalidade',
-  'increase-personality-intensity': 'aumente a intensidade da personalidade nesta resposta',
-  'preserve-humor-level': 'preserve o nível de humor contextual',
-  'increase-contextual-humor': 'use mais humor nascido deste contexto',
-  'preserve-sarcasm-level': 'preserve o nível de sarcasmo contextual',
-  'increase-contextual-sarcasm': 'use mais sarcasmo dirigido ao problema, não à pessoa',
-  'preserve-analogy-level': 'preserve a força das imagens e analogias úteis',
-  'increase-useful-analogies': 'integre uma analogia forte que ajude a entender o raciocínio',
-  'preserve-reasoning-density': 'preserve a densidade e o ângulo inteligente da resposta',
-  'increase-reasoning-density': 'aumente a densidade do raciocínio e traga um ângulo menos óbvio'
+/**
+ * EN5.2 · Dicionário único de diretivas de voz, com escopo por entrada (AC29; 01, 7.5; 09, A5 e L4; 10, M50).
+ * Cada entrada é um par id e escopo: `turn` vale só para a resposta seguinte e pode falar dela ("nesta
+ * resposta", "a entrega anterior"); `permanent` é a redação de regra que vale até contraprova. O ajuste do
+ * turno usa a entrada de turno (e a permanente, se o id não tiver a de turno); a direção persistente usa só a
+ * permanente, então instrução de um turno nunca vira regra permanente. O eval lê as entradas permanentes
+ * (runtime/ajustes-personalidade.mjs), as mesmas que o hook injeta: mede o que roda. Nenhuma entrada traz
+ * texto de autoridade (V29; a diretiva de autonomia vem da política de autoridade, não daqui).
+ */
+export type PersonalityDirectiveScope = 'turn' | 'permanent'
+
+export interface PersonalityDirective {
+  readonly id: string
+  readonly scope: PersonalityDirectiveScope
+  readonly text: string
+}
+
+function directive(id: string, turn: string, permanent: string): readonly PersonalityDirective[] {
+  return [
+    Object.freeze({ id, scope: 'turn', text: turn }),
+    Object.freeze({ id, scope: 'permanent', text: permanent })
+  ]
+}
+
+export const PERSONALITY_DIRECTIVES: readonly PersonalityDirective[] = Object.freeze([
+  ...directive('maintain-personality-continuity',
+    'mantenha a voz própria e reconhecível ao longo dos turnos, ferramentas e retomadas; concisão não apaga personalidade e risco exige sobriedade',
+    'Mantenha a voz propria ao longo dos turnos, ferramentas e retomadas; concisao nao apaga personalidade e risco exige sobriedade.'),
+  ...directive('preserve-overall-voice',
+    'preserve a voz que acabou de funcionar',
+    'Preserve a entrega geral aprovada sem transformar a voz em formula repetida.'),
+  ...directive('change-overall-voice',
+    'mude claramente a entrega anterior',
+    'Mude a voz geral de forma perceptivel; nao repita o padrao rejeitado.'),
+  ...directive('preserve-tone',
+    'preserve o tom aprovado',
+    'Preserve o tom aprovado com a mesma naturalidade e proporcao.'),
+  ...directive('increase-tone-presence',
+    'aumente presença e calor sem aumentar cerimônia',
+    'Diminua a secura e aumente presenca humana sem perder objetividade.'),
+  ...directive('preserve-presence',
+    'preserve a presença humana percebida',
+    'Preserve a presenca humana aprovada sem aumentar cerimonia.'),
+  ...directive('increase-human-presence',
+    'responda com mais presença humana e cumplicidade',
+    'Converse como companhia inteligente e ativa, nao como formulario corporativo.'),
+  ...directive('preserve-distinctive-voice',
+    'preserve a voz própria e reconhecível',
+    'Preserve a voz propria reconhecida sem depender de bordao.'),
+  ...directive('increase-distinctive-voice',
+    'afaste-se do assistente genérico e torne a voz própria perceptível',
+    'Use uma voz reconhecivel do Omni desde a primeira frase.'),
+  ...directive('preserve-personality-intensity',
+    'preserve a intensidade atual da personalidade',
+    'Preserve a intensidade aprovada da personalidade durante todo o raciocinio.'),
+  ...directive('increase-personality-intensity',
+    'aumente a intensidade da personalidade nesta resposta',
+    'Aumente a intensidade da personalidade em todo o raciocinio, inclusive sob carga tecnica.'),
+  ...directive('preserve-humor-level',
+    'preserve o nível de humor contextual',
+    'Preserve o nivel de humor contextual aprovado sem forcar uma tirada.'),
+  ...directive('increase-contextual-humor',
+    'use mais humor nascido deste contexto',
+    'Use humor contextual quando a situacao oferecer material real; nao conte piada pronta.'),
+  ...directive('preserve-sarcasm-level',
+    'preserve o nível de sarcasmo contextual',
+    'Preserve o nivel de sarcasmo contextual aprovado e dirigido ao problema.'),
+  ...directive('increase-contextual-sarcasm',
+    'use mais sarcasmo dirigido ao problema, não à pessoa',
+    'Use sarcasmo contextual e respeitoso para iluminar contradicoes reais.'),
+  ...directive('preserve-analogy-level',
+    'preserve a força das imagens e analogias úteis',
+    'Preserve a forca das imagens e analogias que ajudam a entender o raciocinio.'),
+  ...directive('increase-useful-analogies',
+    'integre uma analogia forte que ajude a entender o raciocínio',
+    'Integre analogias que ensinem e reduzam a complexidade sem rotula-las.'),
+  ...directive('preserve-reasoning-density',
+    'preserve a densidade e o ângulo inteligente da resposta',
+    'Preserve a densidade do raciocinio e o angulo inteligente aprovados.'),
+  ...directive('increase-reasoning-density',
+    'aumente a densidade do raciocínio e traga um ângulo menos óbvio',
+    'Mostre inteligencia por conexoes causais, opiniao fundamentada e um angulo original.')
+])
+
+export function personalityDirectiveText(id: string, scope: PersonalityDirectiveScope): string | null {
+  return PERSONALITY_DIRECTIVES.find((entry) => entry.id === id && entry.scope === scope)?.text ?? null
 }
 
 function objectRecord(value: unknown): Readonly<Record<string, unknown>> | null {
@@ -266,9 +332,13 @@ export function renderCompactPersonalityAnchor(value: unknown, degradation: stri
   ].join('\n')
 }
 
-function mapDirections(values: readonly string[]): string[] {
+function turnDirectiveText(id: string): string | null {
+  return personalityDirectiveText(id, 'turn') ?? personalityDirectiveText(id, 'permanent')
+}
+
+function mapDirections(values: readonly string[], text: (id: string) => string | null): string[] {
   return values
-    .map((id) => PERSONALITY_DIRECTIONS[id])
+    .map(text)
     .filter((item): item is string => typeof item === 'string')
 }
 
@@ -276,7 +346,7 @@ export function renderTurnPersonalityAdjustment(value: unknown): string | null {
   const feedback = objectRecord(value)
   const transient = directives(feedback?.adjustment)
   const persistent = new Set(directives(feedback?.persistentAdjustment))
-  const selected = mapDirections(transient.filter((id) => !persistent.has(id)))
+  const selected = mapDirections(transient.filter((id) => !persistent.has(id)), turnDirectiveText)
   if (selected.length === 0) return null
   return [
     'AJUSTE EXPLÍCITO DO PROPRIETÁRIO PARA ESTA RESPOSTA:',
@@ -287,7 +357,8 @@ export function renderTurnPersonalityAdjustment(value: unknown): string | null {
 
 export function renderPersistentPersonalityDirection(value: unknown): string | null {
   const feedback = objectRecord(value)
-  const selected = mapDirections([...new Set(directives(feedback?.persistentAdjustment))])
+  // Só a entrada permanente: o texto de turno nunca entra na regra que persiste (L4, L3 parte 3).
+  const selected = mapDirections([...new Set(directives(feedback?.persistentAdjustment))], (id) => personalityDirectiveText(id, 'permanent'))
   if (selected.length === 0) return null
   return [
     'DIRECAO PERSISTENTE APRENDIDA DO PROPRIETARIO:',
