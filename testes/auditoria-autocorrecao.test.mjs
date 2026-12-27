@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -929,6 +931,159 @@ test('familia estrutural e marcador vinculam build real sem aceitar prova generi
       last_assistant_message: 'Build executado e estado conferido.'
     })
     assert.equal(accepted.result, 'verified')
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+// G6 S4 (EN5.15): concorrência real entre processos. Cada processo de hook é um escritor; o "irmão" é o
+// trabalho dos outros componentes do mesmo hook (observador, cobertura, falhas), que roda sempre que o
+// laço de eventos gira. Aqui ele tem 2,5 s de trabalho pronto e roda na primeira volta do laço em que o
+// próprio processo segura a trava. Na 0.47.0 a trava ficava presa enquanto o irmão rodava, e o outro
+// escritor estourava os 2 s da trava (LocalJsonLockTimeoutError, o aviso DEGRADADO de auditoria-acao/turno).
+const MODULO_AUDITORIA = new URL('../runtime/auditoria-autocorrecao.mjs', import.meta.url).href
+const ESCRITOR_FILHO = `
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+const [modulo, casa, sessao, ferramenta, modo, irmaoMs, esperarPid, largada] = process.argv.slice(1)
+const auditoria = await import(modulo)
+const trava = join(casa, 'audits', 'self-correction.lock')
+const donoDaTrava = () => { try { return JSON.parse(readFileSync(trava, 'utf8')).pid } catch { return null } }
+if (Number(largada) > Date.now()) await new Promise((r) => setTimeout(r, Number(largada) - Date.now()))
+if (Number(esperarPid) > 0) {
+  const limite = Date.now() + 4000
+  while (Date.now() < limite && donoDaTrava() !== Number(esperarPid)) await new Promise((r) => setTimeout(r, 1))
+}
+const ocupar = (ms) => { const fim = Date.now() + ms; while (Date.now() < fim) {} }
+let ocupou = false
+const irmao = Number(irmaoMs) > 0 ? setInterval(() => {
+  if (ocupou || donoDaTrava() !== process.pid) return
+  ocupou = true
+  ocupar(Number(irmaoMs))
+}, 0) : null
+try {
+  if (modo === 'ler') await auditoria.lerAuditoriaAutocorrecao(casa)
+  else await auditoria.registrarAcaoAuditoria(casa, { hook_event_name: 'PostToolUse', session_id: sessao,
+    tool_use_id: ferramenta, tool_name: 'Read', tool_input: { file_path: 'arquivo.md' } })
+  process.stdout.write(JSON.stringify({ ok: true }))
+} catch (erro) {
+  process.stdout.write(JSON.stringify({ erro: erro?.name ?? 'Error' }))
+} finally {
+  if (irmao) clearInterval(irmao)
+}
+`
+
+function escritorFilho(casa, sessao, ferramenta, { modo = 'registrar', irmaoMs = 0, esperarPid = 0, largada = 0 } = {}) {
+  const filho = spawn(process.execPath, ['--input-type=module', '-e', ESCRITOR_FILHO,
+    MODULO_AUDITORIA, casa, sessao, ferramenta, modo, String(irmaoMs), String(esperarPid), String(largada)], { windowsHide: true })
+  let saida = ''
+  filho.stdout.on('data', (parte) => { saida += parte })
+  const fim = new Promise((resolve) => {
+    filho.on('close', () => {
+      try { resolve(JSON.parse(saida)) } catch { resolve({ erro: 'saida-invalida' }) }
+    })
+  })
+  return { pid: filho.pid, fim }
+}
+
+const ferramentaGravada = (store, sessao, ferramenta) => store.turns
+  .filter((turn) => turn.sessionFingerprint === createHash('sha256').update(sessao, 'utf8').digest('hex'))
+  .some((turn) => turn.actions.some((action) => action.toolUseFingerprint === createHash('sha256').update(ferramenta, 'utf8').digest('hex')))
+
+test('dois escritores concorrentes: a trava nao fica presa enquanto o hook faz outro trabalho, e nenhum registro se perde', async () => {
+  const casa = await home()
+  const sessao = 'sessao-dois-escritores'
+  try {
+    await abrirTurnoAuditoria(casa, prompt(sessao, 'rode os testes e corrija a trava'))
+    // A: escritor cujo hook tem trabalho de um irmão pronto para a próxima volta do laço de eventos.
+    const a = escritorFilho(casa, sessao, 'escritor-a', { irmaoMs: 2_500 })
+    // B: escritor de outro processo (outra sessão, subagente ou ferramenta paralela), que chega com A na trava.
+    const b = escritorFilho(casa, sessao, 'escritor-b', { esperarPid: a.pid })
+    const [resultadoA, resultadoB] = await Promise.all([a.fim, b.fim])
+    assert.deepEqual(resultadoA, { ok: true })
+    assert.deepEqual(resultadoB, { ok: true }, 'o segundo escritor esperou a trava presa durante o trabalho do outro hook')
+    const store = await lerAuditoriaAutocorrecao(casa)
+    assert.equal(ferramentaGravada(store, sessao, 'escritor-a'), true)
+    assert.equal(ferramentaGravada(store, sessao, 'escritor-b'), true)
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('escritores que largam juntos gravam todos: a troca so vale sobre a versao que cada um leu', async () => {
+  const casa = await home()
+  const sessao = 'sessao-escritores-juntos'
+  try {
+    await abrirTurnoAuditoria(casa, prompt(sessao, 'rode os testes e corrija a trava'))
+    // Ferramentas paralelas e subagentes: oito processos leem a mesma versão e tentam trocar o arquivo.
+    const largada = Date.now() + 2_500
+    const escritores = Array.from({ length: 8 }, (_, i) => escritorFilho(casa, sessao, `paralelo-${i}`, { largada }))
+    const resultados = await Promise.all(escritores.map((item) => item.fim))
+    assert.deepEqual(resultados, Array.from({ length: 8 }, () => ({ ok: true })))
+    const store = await lerAuditoriaAutocorrecao(casa)
+    const perdidos = Array.from({ length: 8 }, (_, i) => `paralelo-${i}`).filter((id) => !ferramentaGravada(store, sessao, id))
+    assert.deepEqual(perdidos, [], 'uma escrita trocou o arquivo por cima de outra e apagou o registro')
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('leitor concorrente nao disputa a trava com o escritor', async () => {
+  const casa = await home()
+  const sessao = 'sessao-leitor-escritor'
+  try {
+    await abrirTurnoAuditoria(casa, prompt(sessao, 'rode os testes e corrija a trava'))
+    // A: uma consulta (árbitro, porta de delegação, auditoria de sistema) num processo ocupado.
+    const a = escritorFilho(casa, sessao, 'leitor-a', { modo: 'ler', irmaoMs: 2_500 })
+    const b = escritorFilho(casa, sessao, 'escritor-b', { esperarPid: a.pid })
+    const [resultadoA, resultadoB] = await Promise.all([a.fim, b.fim])
+    assert.deepEqual(resultadoA, { ok: true })
+    assert.deepEqual(resultadoB, { ok: true }, 'a leitura segurou a trava e o escritor estourou o prazo')
+    assert.equal(ferramentaGravada(await lerAuditoriaAutocorrecao(casa), sessao, 'escritor-b'), true)
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('ler a auditoria nao pega a trava nem regrava o arquivo', async () => {
+  const casa = await home()
+  const sessao = 'sessao-leitura-pura'
+  try {
+    await abrirTurnoAuditoria(casa, prompt(sessao, 'confira o estado do arquivo'))
+    const path = caminhoDaAuditoriaAutocorrecao(casa)
+    const antes = await readFile(path, 'utf8')
+    // Um escritor vivo segura a trava (documento recente, deste processo): a leitura responde sem esperar.
+    await mkdir(join(casa, 'audits'), { recursive: true })
+    await writeFile(join(casa, 'audits', 'self-correction.lock'),
+      `${JSON.stringify({ token: 'escritor-vivo', pid: process.pid, acquiredAt: new Date().toISOString() })}\n`, 'utf8')
+    const inicio = Date.now()
+    const lido = await lerAuditoriaAutocorrecao(casa).then((store) => store, (erro) => ({ erro: erro?.name }))
+    assert.equal(lido.erro, undefined, 'a leitura esperou a trava do escritor')
+    assert.ok(Date.now() - inicio < 1_000)
+    assert.equal(ferramentaGravada(lido, sessao, 'nenhuma'), false)
+    assert.equal(lido.turns.length, 1)
+    assert.equal(await readFile(path, 'utf8'), antes, 'a leitura regravou o arquivo da auditoria')
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+test('escrita espera o leitor de outro processo soltar o arquivo em vez de perder o registro', async () => {
+  const casa = await home()
+  const sessao = 'sessao-leitor-com-arquivo-aberto'
+  try {
+    await abrirTurnoAuditoria(casa, prompt(sessao, 'rode os testes e corrija a trava'))
+    const path = caminhoDaAuditoriaAutocorrecao(casa)
+    // Leitor sem trava com o arquivo aberto por 600 ms (no Windows, rename por cima dele dá EPERM).
+    const leitor = spawn(process.execPath, ['-e', `
+      const fs = require('node:fs'); const fd = fs.openSync(process.argv[1], 'r'); process.stdout.write('aberto')
+      setTimeout(() => fs.closeSync(fd), 600)`, path], { windowsHide: true })
+    await new Promise((resolve) => leitor.stdout.once('data', resolve))
+    const gravado = await registrarAcaoAuditoria(casa, tool(sessao, { id: 'durante-leitura' }))
+      .then((valor) => valor, (erro) => ({ erro: erro?.code ?? erro?.name }))
+    await new Promise((resolve) => leitor.on('close', resolve))
+    assert.equal(gravado.erro, undefined, 'a troca do arquivo falhou com o leitor aberto')
+    assert.equal(ferramentaGravada(await lerAuditoriaAutocorrecao(casa), sessao, 'durante-leitura'), true)
   } finally {
     await rm(casa, { recursive: true, force: true })
   }
