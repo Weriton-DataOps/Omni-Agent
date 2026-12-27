@@ -25,9 +25,12 @@ import { montarContexto } from './contexto.mjs'
 import { citacoesDeMissao } from './missao-projeto.mjs'
 import { falaDoDono, fronteiraWhatsappDoProcesso, textoEhNaoDono } from './percepcao/origem.mjs'
 import {
+  ativacaoJaEmitidaNoPrompt,
+  EVENTOS_DA_ATIVACAO,
   gravarRegistroDoTurno,
   identidadeDoTurnoOuNada,
-  memoriasAplicadas
+  memoriasAplicadas,
+  promptDoHost
 } from './compositor-turno.mjs'
 import { contextoFluxosOvercore } from './overcore-task-flow.mjs'
 import { casaDoOmni } from './memoria.mjs'
@@ -333,6 +336,10 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
   if (isOmniActivationCommand(input)) {
     const persistirEscopo = ['UserPromptSubmit', 'UserPromptExpansion'].includes(input.hook_event_name)
     const ativacao = await activationStore.activate(input, { persistScope: persistirEscopo })
+    // C30: uma ativação por prompt. O marcador da sessão é gravado acima em todo evento (nada muda no
+    // estado); só o texto não se repete quando outro evento do mesmo prompt já o entregou.
+    const promptDoTurno = promptDoHost(input)
+    if (ativacaoJaEmitidaNoPrompt(casa, promptDoTurno, env)) return saidaVazia()
     const falhas = [...ativacao.falhas]
     const [persona, feedback] = await Promise.all([
       tentarComponente(
@@ -348,19 +355,20 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
         falhas
       )
     ])
-    // EN5.1: a ativação digitada é um turno (UserPromptSubmit) e grava registro; a expansão da skill e o
-    // PreToolUse da Skill pertencem ao mesmo turno ou à mesma chamada e não abrem registro próprio.
-    const turnoDeAtivacao = input.hook_event_name === 'UserPromptSubmit'
+    // EN5.1: a ativação digitada é um turno (UserPromptSubmit) e grava registro. C30: com o prompt_id do
+    // host, quem entregar a ativação primeiro no prompt (o prompt, a expansão ou o PreToolUse da Skill)
+    // grava o registro com o prompt_id no id do evento; é ele que deduplica os outros eventos do prompt.
+    const gravaRegistro = input.hook_event_name === 'UserPromptSubmit' || promptDoTurno !== null
     const montagem = buildActivationContext({
       persona,
       mode: 'activate',
       degradation: avisoDegradacao(falhas),
       persistentDirection: renderPersistentPersonalityDirection(feedback),
-      record: turnoDeAtivacao
-        ? await identidadeDoTurnoOuNada(casa, { evento: 'user-prompt-activation', sessao: input.session_id }, env)
+      record: gravaRegistro
+        ? await identidadeDoTurnoOuNada(casa, { evento: EVENTOS_DA_ATIVACAO[input.hook_event_name], sessao: input.session_id, idDoEvento: promptDoTurno }, env)
         : null
     })
-    if (turnoDeAtivacao) gravarRegistroDoTurno(casa, montagem.registroDoTurno, env)
+    if (gravaRegistro) gravarRegistroDoTurno(casa, montagem.registroDoTurno, env)
     return saidaComContexto(input.hook_event_name, montagem.text)
   }
 

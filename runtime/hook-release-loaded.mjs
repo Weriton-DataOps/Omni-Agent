@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { ClaudeActivationStore } from '../dist/adapters/claude/activation-store.js'
+import { isOmniActivationCommand } from '../dist/adapters/claude/host-input.js'
 import { consultarManifesto, criarConferente, lerCompatibilidade, saidaDaCompatibilidade } from './compatibilidade-raiz.mjs'
 import { comConferenciaNaTrava } from './conferencia-raiz.mjs'
 import { casaDoOmni } from './memoria.mjs'
@@ -14,6 +16,16 @@ const CONFIRMAR_RELEASES = 'release-loaded.confirmar-releases'
 
 function hash(value) {
   return createHash('sha256').update(String(value ?? ''), 'utf8').digest('hex')
+}
+
+// Ler o marcador nunca derruba o hook: falha conta como sessão não ativada (sem carimbo; o readback segue).
+async function sessaoAtivaNoPrompt(input, casa, env) {
+  try {
+    if (isOmniActivationCommand(input)) return true
+    return (await new ClaudeActivationStore(casa, env).isSessionActive(input)).ativa === true
+  } catch {
+    return false
+  }
 }
 
 export async function tratarHookReleaseLoaded(input, env = process.env, deps = {}) {
@@ -29,10 +41,18 @@ export async function tratarHookReleaseLoaded(input, env = process.env, deps = {
   const guardiao = partida
     ? () => lerReadbackGuardiao(raizesDoGuardiao(env, raizCarregada, compatibilidade), deps.guardiaoDeps)
     : undefined
-  const loaded = await observarRuntimeCarregado(input, casa, raizCarregada, { guardiao, ...deps.observationDeps })
-  // O `guardiao` fica só no arquivo da sessão: a saída do hook continua a mesma de antes.
-  const { guardiao: _gravadoNaSessao, ...observado } = loaded ?? {}
-  const identity = loaded ? { loadedPlugin: observado, hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: contextoRuntimeCarregado(loaded) } } : {}
+  // C2: portão do carimbo. Só o prompt de sessão ativada pode trazê-lo; o comando de ativação digitado
+  // conta como ativado (este hook roda antes do hook-contexto, que grava o marcador da sessão).
+  const sessaoAtiva = partida ? false : await sessaoAtivaNoPrompt(input, casa, env)
+  const loaded = await observarRuntimeCarregado(input, casa, raizCarregada, { guardiao, sessaoAtiva, ...deps.observationDeps })
+  // O `guardiao` e a marca do carimbo ficam só no arquivo da sessão: loadedPlugin continua o mesmo de antes.
+  const { guardiao: _gravadoNaSessao, carimbo: _marcaNaSessao, emitirCarimbo, ...observado } = loaded ?? {}
+  const identity = loaded
+    ? {
+        loadedPlugin: observado,
+        ...(emitirCarimbo ? { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: contextoRuntimeCarregado(loaded) } } : {})
+      }
+    : {}
   if (input.hook_event_name === 'UserPromptSubmit') return { suppressOutput: true, ...identity }
   const manifesto = consultarManifesto(compatibilidade, [CONFIRMAR_RELEASES])
   // EN4.1: a confirmação (a volta da release) confere de novo dentro da trava do estado; o aviso Q17

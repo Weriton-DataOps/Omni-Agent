@@ -15,6 +15,28 @@ async function lerGuardiao(ler) {
   }
 }
 
+// C2: o carimbo textual sai só em sessão ativada, no primeiro prompt dela ou na mudança real de versão,
+// integridade ou raiz executada. A marca do que já foi emitido mora no próprio readback da sessão
+// (campo `carimbo`); o SessionStart regrava o readback sem ela e nunca emite (o compositor já usa o
+// orçamento ali), então o primeiro prompt depois da compactação ou da retomada traz o carimbo de volta.
+const CAMPOS_DO_CARIMBO = ['version', 'integrity', 'rootFingerprint', 'payloadFingerprint']
+
+function identidadeDoCarimbo(observation) {
+  return Object.fromEntries(CAMPOS_DO_CARIMBO.map((campo) => [campo, observation[campo] ?? null]))
+}
+
+function mesmoCarimbo(anterior, observation) {
+  return Boolean(anterior) && typeof anterior === 'object' &&
+    CAMPOS_DO_CARIMBO.every((campo) => anterior[campo] === (observation[campo] ?? null))
+}
+
+function decidirCarimbo(anterior, observation, sessaoAtiva) {
+  const ativaNoPrompt = observation.hookEvent === 'UserPromptSubmit' && sessaoAtiva === true
+  const emitir = ativaNoPrompt && !mesmoCarimbo(anterior?.carimbo, observation)
+  const carimbo = emitir ? identidadeDoCarimbo(observation) : ativaNoPrompt ? anterior.carimbo : null
+  return { emitir, carimbo }
+}
+
 export async function observarRuntimeCarregado(input, casa, pluginRoot, deps = {}) {
   if (!['SessionStart', 'UserPromptSubmit'].includes(input?.hook_event_name) ||
       !isPrimaryClaudeScope(input) || typeof input.session_id !== 'string' || !input.session_id) return null
@@ -32,18 +54,29 @@ export async function observarRuntimeCarregado(input, casa, pluginRoot, deps = {
   if (typeof deps.guardiao === 'function') observation.guardiao = await lerGuardiao(deps.guardiao)
   const store = deps.store ?? new NodeLocalJsonStore()
   const path = join(casa, 'runtime', 'loaded-sessions', `${observation.sessionKey}.json`)
-  if (observation.guardiao || typeof store.update !== 'function') {
-    await store.write(path, observation)
-    return observation
+  // Sem o readback anterior (SessionStart ou store sem update) não há marca para comparar: o prompt de
+  // sessão ativada emite e grava a marca; o SessionStart nunca emite.
+  const semAnterior = async () => {
+    const { emitir, carimbo } = decidirCarimbo(null, observation, deps.sessaoAtiva)
+    await store.write(path, carimbo ? { ...observation, carimbo } : observation)
+    return { ...observation, emitirCarimbo: emitir }
   }
+  if (observation.guardiao || typeof store.update !== 'function') return semAnterior()
   try {
-    return await store.update(path, (anterior) => anterior?.guardiao && typeof anterior.guardiao === 'object'
-      ? { ...observation, guardiao: anterior.guardiao }
-      : observation)
+    let emitirCarimbo = false
+    const gravado = await store.update(path, (anterior) => {
+      const { emitir, carimbo } = decidirCarimbo(anterior, observation, deps.sessaoAtiva)
+      emitirCarimbo = emitir
+      return {
+        ...observation,
+        ...(anterior?.guardiao && typeof anterior.guardiao === 'object' ? { guardiao: anterior.guardiao } : {}),
+        ...(carimbo ? { carimbo } : {})
+      }
+    })
+    return { ...gravado, emitirCarimbo }
   } catch {
     // Readback anterior ilegível: a observação nova vale sozinha, como antes do EN4.3.
-    await store.write(path, observation)
-    return observation
+    return semAnterior()
   }
 }
 
