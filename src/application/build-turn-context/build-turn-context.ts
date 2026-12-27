@@ -606,6 +606,13 @@ export function createBuildTurnContext(sources: TurnContextSources) {
       ]
       continuity.fast = [...liveItems.slice(0, liveSession.waiting ? 2 : 1), ...continuity.fast]
       continuity.deep = [...liveItems, ...continuity.deep]
+    } else if (!liveSession?.objective && !missionSource.uncertain && CONTINUITY_PATTERN.test(intent)) {
+      // G6 (S3): o dono pede continuidade e não há objetivo vivo (sem missão própria em foco, ou o objetivo
+      // inferido dela já foi superado): o turno diz que não há, em vez de deixar o modelo presumir um. Com a
+      // fonte fora, quem fala é o aviso do incerto (não dá para afirmar que não há).
+      const none: ProjectedItem = { id: 'live:none', text: 'Sem objetivo vivo nesta sessão (nenhuma missão própria em foco com objetivo atual): não presuma um objetivo.' }
+      continuity.fast = [none, ...continuity.fast]
+      continuity.deep = [none, ...continuity.deep]
     }
     // EN5.5c (K16): a fonte das missões não respondeu: o turno diz o que falta antes de qualquer item da missão.
     if (missionSource.uncertain) {
