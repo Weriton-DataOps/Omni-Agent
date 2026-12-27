@@ -50,10 +50,14 @@ test('sigla de duas letras conta como assunto', async () => {
 })
 
 test('o que o dono mandou gravar pesa pelo menos tanto quanto a captura automática', async () => {
+  // G6 (S2): a captura automática grava o fato no projeto da pasta do turno; com escopo user ele seria escopo
+  // pendente e ficaria fora de qualquer turno (recuperacao.mjs), e a comparação de peso não teria o que comparar.
+  const pasta = 'C:\\casa\\projeto-alfa'
   const result = await ranquearMemorias([
     memory('mem-explicita', 'o plugin precisa de teste', { source: 'explicit-plugin-command', importance: 0.5 }),
-    memory('mem-capturada', 'o plugin precisa de teste', { source: 'user-prompt-pipeline-v2', importance: 0.75 })
-  ], { intent: 'teste do plugin', now: NOW })
+    memory('mem-capturada', 'o plugin precisa de teste', { source: 'user-prompt-pipeline-v2', importance: 0.75, scope: { type: 'project', id: pasta }, projectId: pasta })
+  ], { intent: 'teste do plugin', projectId: pasta, now: NOW })
+  assert.deepEqual(result.ranked.map(entry => entry.memory.id).sort(), ['mem-capturada', 'mem-explicita'], 'as duas memórias precisam estar no turno para comparar o peso')
   const importancia = Object.fromEntries(result.ranked.map(entry => [entry.memory.id, entry.components.importance]))
   assert.ok(importancia['mem-explicita'] >= importancia['mem-capturada'])
 })

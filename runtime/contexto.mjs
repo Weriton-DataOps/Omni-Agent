@@ -287,7 +287,8 @@ export async function montarContexto(casa, options = {}) {
     },
     loadStructuredContext: (home, opcoes) => carregarContextoEstruturadoDoTurno(home, opcoes, registroProjetos, projetosSolicitados),
     loadOperationalCycle: (home, opcoes) => carregarCicloDoTurno(home, opcoes, registroProjetos, projetosSolicitados, agora, missoesCitadas),
-    rankMemories: (confirmed, query) => ranquearMemorias(confirmed, { ...query, taskId: query.taskId ?? sessao ?? undefined, registroProjetos })
+    // G6 (S2): a memória do projeto pedido pelo ID do registro entra como a missão dele (consulta explícita).
+    rankMemories: (confirmed, query) => ranquearMemorias(confirmed, { ...query, taskId: query.taskId ?? sessao ?? undefined, registroProjetos, projetosSolicitados })
   })
   return construirContexto(casa, options)
 }
