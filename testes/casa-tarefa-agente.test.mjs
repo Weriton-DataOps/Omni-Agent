@@ -118,6 +118,32 @@ test('rodar preenche o roteiro, põe porta e token visita no ambiente e roda o c
   assert.equal(existsSync(join(p.pasta, 'banco', 'tarefas', 'oraculo-actions-visita.trava')), false, 'a trava some no fim')
 })
 
+// V25 (r35:529, r35:3313): vazamento de dado bloqueia a pesquisa externa até corrigir. A visita roda com
+// Read e Bash no mesmo processo, então WebSearch e WebFetch saem das liberadas e entram nas barradas até
+// existir o pesquisador em quarentena; nenhuma outra ferramenta muda.
+test('V25 · a invocação montada para a visita barra WebSearch e WebFetch e não muda outra ferramenta', async (t) => {
+  const p = preparar(t)
+  assert.equal(await p.rodar(['rodar', 'oraculo', 'actions-visita', '--motivo', 'agendada']), 0, p.saida.lido())
+  const argv = p.visto().argv
+  assert.deepEqual(p.chamadas.map((c) => c.args), [argv], 'um único claude, com estes argumentos')
+  const liberadas = argv.slice(argv.indexOf('--allowedTools') + 1, argv.indexOf('--disallowedTools'))
+  const barradas = argv.slice(argv.indexOf('--disallowedTools') + 1, argv.indexOf('--add-dir'))
+  for (const ferramenta of ['WebSearch', 'WebFetch']) {
+    assert.equal(liberadas.includes(ferramenta), false, `${ferramenta} fora das liberadas`)
+    assert.equal(barradas.includes(ferramenta), true, `${ferramenta} nas barradas`)
+  }
+  assert.deepEqual(liberadas, ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash', 'PowerShell'], 'as demais liberadas não mudam')
+  assert.deepEqual(barradas.filter((f) => !['WebSearch', 'WebFetch'].includes(f)),
+    ['Bash(git push:*)', 'Bash(gh:*)', 'Bash(ssh:*)', 'Bash(scp:*)', 'Bash(npm publish:*)', 'Bash(vercel:*)', 'Bash(pm2:*)'], 'as demais barradas não mudam')
+  // O roteiro real da visita (runtime/actions/visita.md, tarefa omni/actions-visita) não promete pesquisa.
+  const roteiro = readFileSync(join(RAIZ_OMNI, 'runtime', 'actions', 'visita.md'), 'utf8')
+  const regra = roteiro.split(/\r?\n/).find((linha) => /pesquisa externa/i.test(linha)) ?? ''
+  assert.match(regra, /bloqueada/i, 'o roteiro diz que a pesquisa externa está bloqueada')
+  assert.match(regra, /quarentena/i, 'até o pesquisador em quarentena existir')
+  assert.doesNotMatch(roteiro.slice(roteiro.indexOf('\n4. '), roteiro.indexOf('\n5. ')).split(/\r?\n/).filter((l) => !/pesquisa externa/i.test(l)).join('\n'), /WebSearch|WebFetch/,
+    'o passo 4 não oferece WebSearch/WebFetch como forma de teste')
+})
+
 test('visita que já tem registro no mesmo minuto ganha os segundos no id', async (t) => {
   const p = preparar(t)
   mkdirSync(join(p.actions, 'visitas'), { recursive: true })

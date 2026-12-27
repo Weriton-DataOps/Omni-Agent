@@ -49,12 +49,13 @@ test('variável declarada sem valor é recusa com o nome dela', () => {
   assert.throws(() => preencherRoteiro('{{X}}', ['X'], { X: '' }), (falha) => falha instanceof ErroDeTarefa && falha.codigo === 'variavel-sem-valor')
 })
 
-test('o claude da visita roda com as ferramentas da visita velha e um --add-dir por pasta', () => {
+test('o claude da visita roda com as ferramentas da visita velha menos a pesquisa externa (V25) e um --add-dir por pasta', () => {
   const args = argumentosDoClaude(['C:\\Actions', 'C:\\omni', 'C:\\oraculo'])
   assert.deepEqual(args.slice(0, 3), ['-p', '--output-format', 'json'])
   const liberadas = args.slice(args.indexOf('--allowedTools') + 1, args.indexOf('--disallowedTools'))
-  assert.deepEqual(liberadas, ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash', 'PowerShell', 'WebSearch', 'WebFetch'])
+  // V25 (r35:529): invertido. Afirmava WebSearch e WebFetch liberadas; agora ficam barradas até o pesquisador em quarentena.
+  assert.deepEqual(liberadas, ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash', 'PowerShell'])
   const barradas = args.slice(args.indexOf('--disallowedTools') + 1, args.indexOf('--add-dir'))
-  assert.deepEqual(barradas, ['Bash(git push:*)', 'Bash(gh:*)', 'Bash(ssh:*)', 'Bash(scp:*)', 'Bash(npm publish:*)', 'Bash(vercel:*)', 'Bash(pm2:*)'])
+  assert.deepEqual(barradas, ['Bash(git push:*)', 'Bash(gh:*)', 'Bash(ssh:*)', 'Bash(scp:*)', 'Bash(npm publish:*)', 'Bash(vercel:*)', 'Bash(pm2:*)', 'WebSearch', 'WebFetch'])
   assert.deepEqual(args.slice(args.indexOf('--add-dir')), ['--add-dir', 'C:\\Actions', '--add-dir', 'C:\\omni', '--add-dir', 'C:\\oraculo'])
 })
