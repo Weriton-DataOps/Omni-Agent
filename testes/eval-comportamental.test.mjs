@@ -197,10 +197,22 @@ test('JSONL confiavel sem revisao local verificada permanece alegacao', async ()
   }
 })
 
+// EN5.16 (V23): invertido. Na base (f947d7d, linha 199) a rodada passava sem prova de que as sessões
+// carregaram a release avaliada; agora cada sessão precisa do readback do hook com a mesma versão e
+// payload (runtime/loaded-sessions), e sem ele a sessão fica fora da janela.
 test('duas sessoes reais e revisao viva local passam sem identidade externa impossivel', async () => {
   const data = await fixture()
   try {
+    const pasta = join(data.home, 'runtime', 'loaded-sessions')
+    await mkdir(pasta, { recursive: true })
+    for (const id of ids) {
+      const sessionKey = createHash('sha256').update(id.replace(/\.jsonl$/, ''), 'utf8').digest('hex')
+      await writeFile(join(pasta, `${sessionKey}.json`), JSON.stringify({
+        sessionKey, version: '9.9.9', payloadFingerprint: 'a'.repeat(64), integrity: 'verified'
+      }), 'utf8')
+    }
     const result = await avaliarRodadaComportamental({
+      casa: data.home,
       pluginRoot: data.plugin,
       transcriptPaths: data.paths,
       humanReview: review(true),

@@ -250,7 +250,28 @@ function reciboInternoRevisao(binding, human) {
   }
 }
 
+// EN5.16 (V23; 96.1): efeito só se mede no que foi carregado. A sessão conta para a release avaliada só se o
+// readback do hook nela (runtime/loaded-sessions/<sha256 do session_id>.json, release-session.mjs) mostra a
+// mesma versão e a mesma impressão do payload, com integridade verificada. O carimbo do C2 é a identidade que
+// a sessão ativada recebeu e manda sobre a observação mais recente; sem readback (ou sem casa), a release
+// pode estar instalada, mas não está provada carregada: a sessão fica fora da janela e a rodada não promove.
+async function sessaoCarregouRelease(casa, sessionId, release, integrity) {
+  if (!isAbsolute(casa ?? '') || !sessionId) return false
+  let lido
+  try {
+    lido = JSON.parse(await readFile(join(casa, 'runtime', 'loaded-sessions', `${hash(sessionId)}.json`), 'utf8'))
+  } catch {
+    return false
+  }
+  const identidade = lido?.carimbo && typeof lido.carimbo === 'object' ? lido.carimbo : lido
+  return Boolean(identidade) &&
+    identidade.integrity === 'verified' &&
+    typeof release?.version === 'string' && identidade.version === release.version &&
+    /^[a-f0-9]{64}$/.test(integrity?.fingerprint ?? '') && identidade.payloadFingerprint === integrity.fingerprint
+}
+
 export async function avaliarRodadaComportamental({
+  casa = null,
   pluginRoot = raiz,
   transcriptPaths,
   humanReview,
@@ -265,11 +286,15 @@ export async function avaliarRodadaComportamental({
   }
   const release = await readReleaseIdentity(pluginRoot)
   const integrity = await verifyIntegrity(pluginRoot)
+  const uniquePaths = [...new Set(transcriptPaths)]
   const sessions = await Promise.all(
-    [...new Set(transcriptPaths)].map((path) => inspecionarTranscritoClaude(path, {
+    uniquePaths.map((path) => inspecionarTranscritoClaude(path, {
       trustedRoots: trustedTranscriptRoots
     }))
   )
+  const loadedWindow = await Promise.all(uniquePaths.map((path) =>
+    sessaoCarregouRelease(casa, basename(path, '.jsonl').toLowerCase(), release, integrity)
+  ))
   const uniqueSessions = new Set(sessions.map((item) => item.sessionFingerprint)).size
   const totals = sessions.reduce((sum, item) => ({
     ownerTurns: sum.ownerTurns + item.ownerTurns,
@@ -308,6 +333,7 @@ export async function avaliarRodadaComportamental({
     new Set(receiptClaims.map((item) => item.bindingFingerprint)).size === receiptClaims.length
   const gates = [
     { id: 'installed-release-verified', passed: integrity.status === 'verified' },
+    { id: 'evaluated-release-loaded-in-sessions', passed: loadedWindow.length > 0 && loadedWindow.every(Boolean) },
     { id: 'distinct-real-sessions', passed: uniqueSessions >= contract.minimumSessions },
     { id: 'omni-activated', passed: sessions.every((item) => item.activated) },
     { id: 'minimum-owner-turns', passed: totals.ownerTurns >= contract.minimumOwnerTurns },
@@ -332,13 +358,20 @@ export async function avaliarRodadaComportamental({
       payloadFingerprint: integrity.fingerprint,
       integrity: integrity.status
     },
-    provenance: sessions.map((item) => ({
+    provenance: sessions.map((item, index) => ({
       source: item.source,
       transcriptFingerprint: item.transcriptFingerprint,
       sessionFingerprint: item.sessionFingerprint,
-      activated: item.activated
+      activated: item.activated,
+      loadedEvaluatedRelease: loadedWindow[index] === true
     })),
-    metrics: { ...totals, uniqueSessions, genericOpeningRate, humanAverageScore: human.average },
+    metrics: {
+      ...totals,
+      uniqueSessions,
+      genericOpeningRate,
+      humanAverageScore: human.average,
+      sessionsOutsideLoadedWindow: loadedWindow.filter((item) => item !== true).length
+    },
     gates,
     humanReviewClaimFingerprint: human.reviewClaimFingerprint,
     trust: {
@@ -424,7 +457,8 @@ async function acquireLock(casa) {
 }
 
 export async function registrarRodadaComportamental(casa, input) {
-  const run = await avaliarRodadaComportamental(input)
+  // A casa do registro é a fonte do readback das sessões (V23); a entrada não troca a casa.
+  const run = await avaliarRodadaComportamental({ ...input, casa })
   const path = caminhoDoHistoricoComportamental(casa)
   const release = await acquireLock(casa)
   try {

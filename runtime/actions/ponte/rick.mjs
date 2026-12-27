@@ -423,6 +423,36 @@ const corpoDoChamado = (pr, c, autor, projetos) => ({
   ].join('\n')
 })
 
+// ── conversa que pede trabalho noutro projeto (EN5.7; RT8, CF.4, CF10; caso Squad, 23/12) ──────────────
+// O endereço `para: Omni` diz com quem se fala, não onde o trabalho mora. Quando o comentário declara
+// `projeto: X` e X não é o Omni, ele NÃO cai na fila do Omni: vira RASCUNHO na mesma fila canônica, com o
+// ID do projeto que a regra do registro resolveu (ou, não cadastrado, sem projeto e com o nome exato,
+// RT7), nascido parado (retrato `bloqueada`, sem campainha). Conversa não autoriza trabalho noutro
+// projeto: quem o põe na fila é ele, pela tela (reenviar), e aí o carteiro decide a sessão pela tabela
+// de RT.2. Sem a linha `projeto:`, a conversa segue com o Omni; nome achado no texto não escolhe nada.
+const rascunhoDaConversa = (r) => r.nome
+  ? `Rascunho (RT8): a conversa pediu trabalho no projeto ${r.nome}, e conversa não executa trabalho de outro projeto. ` +
+    'Fica na fila esperando destino: só sai pela tela do Actions (reenviar), com o ok do Weriton; nunca por padrão ao Omni nem por mensagem entre sessões.'
+  : `Rascunho (RT8): a conversa pediu trabalho no projeto \`${r.declarado}\`, que não está cadastrado (${r.estado}). ` +
+    'Espera com o nome exato: nenhum destino é adivinhado; só sai pela tela do Actions, com o ok do Weriton.'
+
+export function chamadoDaConversa(pr, c, autor, projetos) {
+  const r = resolucaoDoProjeto({ corpo: c?.corpo }, projetos)
+  const doOmni = r.estado === 'resolvido' && r.nome.toLowerCase() === PROJETO_DA_CONVERSA.toLowerCase()
+  if (!r.declarado || doOmni) return corpoDoChamado(pr, c, autor, projetos)
+  return {
+    projeto: r.nome,
+    ...(r.nome ? {} : { projetoDeclarado: r.declarado }),
+    estado: 'bloqueada',
+    titulo: `conversa #${pr.numero} — ${autor ?? 'sem assinatura'} · rascunho para ${r.nome || r.declarado}`,
+    instrucao: [
+      marcarConversa({ numero: pr.numero, comentario: c.id, url: pr.url }),
+      ...(autor ? [marcarAutor(autor)] : []),
+      rascunhoDaConversa(r), '', String(c?.corpo ?? '').trim()
+    ].join('\n')
+  }
+}
+
 // ── a régua do freio ─────────────────────────────────────────────────────────────────────────────────
 // Quantas conversas automáticas nasceram na última hora. O freio conta só o automático: a execução que
 // nasceu do ok dele não ocupa vaga de ninguém. Uma função só, usada pelo plano e pela faixa da tela.
@@ -658,7 +688,7 @@ export function plano({ issues = [], execucoes = [], projetos = [], pedidos = []
       const chave = `conversa/${pr.numero}/${c.id}`
       const autor = autorDoComentario(c)
       if (liberadaPorEle(pr.numero, c.id)) {
-        acoes.push({ tipo: 'criar-execucao', issue: pr.numero, liberada: pedidoDe(chaveLiberar(pr.numero, c.id)).id, ...corpoDoChamado(pr, c, autor, projetos) })
+        acoes.push({ tipo: 'criar-execucao', issue: pr.numero, liberada: pedidoDe(chaveLiberar(pr.numero, c.id)).id, ...chamadoDaConversa(pr, c, autor, projetos) })
         continue
       }
       if (feitasNaHora >= LIMITE_CONVERSA_HORA) {
@@ -670,7 +700,7 @@ export function plano({ issues = [], execucoes = [], projetos = [], pedidos = []
         continue
       }
       feitasNaHora += 1
-      acoes.push({ tipo: 'criar-execucao', issue: pr.numero, ...corpoDoChamado(pr, c, autor, projetos) })
+      acoes.push({ tipo: 'criar-execucao', issue: pr.numero, ...chamadoDaConversa(pr, c, autor, projetos) })
     }
 
     // só a conclusão fala no GitHub, uma vez. Falha e bloqueio ficam no Oracle: a conversa não é lugar de

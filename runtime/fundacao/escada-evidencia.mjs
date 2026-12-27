@@ -208,7 +208,8 @@ export const APLICACAO = congelar({
   'classe-no-registro-de-degradacao': { en: 'EN5.15', modulo: 'runtime/casa/banco.mjs', exportacao: 'registrarDegradacao' },
   'classe-no-aviso-do-hook-e-subagente-comum': { en: 'EN5.15', modulo: 'runtime/hook-contexto.mjs', exportacao: 'tratarHook' },
   'ferramenta-nao-vira-licao': { en: 'EN5.15', modulo: 'runtime/observador.mjs', exportacao: 'observarFerramenta' },
-  'achado-com-classe-proporcao-e-causa-unica': { en: 'EN5.15', modulo: 'runtime/auditoria-autocorrecao.mjs', exportacao: 'auditarParada' }
+  'achado-com-classe-proporcao-e-causa-unica': { en: 'EN5.15', modulo: 'runtime/auditoria-autocorrecao.mjs', exportacao: 'auditarParada' },
+  'regressao-com-classe-de-efeito': { en: 'EN5.13', modulo: 'runtime/regressao-confirmada.mjs', exportacao: 'atribuicaoDaRegressao' }
 })
 
 export function documentoDaEscada() {

@@ -28,7 +28,9 @@ export const ORIGENS_DECISAO_DONO = Object.freeze(['owner-veto', 'owner-decision
 /** Itens da fila que esperam decisão e não são melhoria (V28). */
 // EN5.8 (V14): reprovação da avaliação de personalidade que o corretor não trata entra aqui, visível, sem
 // nova tentativa automática nem trabalho de implementação aberto sozinho.
-export const TIPOS_ITEM_FILA = Object.freeze(['permission-denied', 'personality-eval-not-auto-correctable'])
+// EN5.13 (RF.3): regressão atribuída que ficou contida (volta não segura, não testada, fora da concessão ou
+// com dependentes) ou cuja volta divergiu: a decisão é do dono, com a recomendação, sem nova tentativa.
+export const TIPOS_ITEM_FILA = Object.freeze(['permission-denied', 'personality-eval-not-auto-correctable', 'attributed-regression'])
 // pending espera o dono; closed já foi decidido/encerrado e é o único que o teto pode descartar.
 const ESTADOS_ITEM_FILA = Object.freeze(['pending', 'closed'])
 // Teto da fila ativa. No excesso, sai primeiro o encerrado (com trilha); pendência nunca some: vai para o
