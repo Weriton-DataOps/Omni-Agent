@@ -81,6 +81,15 @@ function hash(value) {
   return createHash('sha256').update(String(value ?? ''), 'utf8').digest('hex')
 }
 
+// G6 (S3): o objetivo atual da sessão veio do primeiro pedido (inferido), e não de declaração do dono, de
+// retomada pedida por ele nem da volta a um projeto. Sessão gravada antes desta marca (sem digital de inferido
+// nem de declarado) conta como inferida, salvo o motivo de objetivo declarado.
+function objetivoInferido(session) {
+  if (!session?.objective) return false
+  if (typeof session.inferredObjectiveFingerprint === 'string') return session.inferredObjectiveFingerprint === hash(session.objective)
+  return typeof session.declaredObjectiveFingerprint !== 'string' && session.objectiveReason !== 'objetivo-declarado-pelo-dono'
+}
+
 function textoSeguro(value, maximum = 240) {
   const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
   if (!text || pareceConterSegredo(text)) return null
@@ -1172,7 +1181,9 @@ export async function observarEvento(casa, input, { at } = {}) {
     if (eventType === 'user-prompt') {
       // EN5.5 (rodada 3, c): só o comando estruturado transfere; o ID é conferido de novo aqui.
       const pedida = typeof input?.missionResumeRequest === 'string' ? comandoDeRetomada(`retomar ${input.missionResumeRequest}`) : null
-      if (pedida) adotarMissaoPedida(session, pedida, projectId, recordedAt, banco)
+      // G6 (S3): a missão retomada pelo comando do dono é escolha explícita dele: o objetivo dela conta como
+      // declarado (nem o próprio comando de retomada nem os pedidos seguintes o superam).
+      if (pedida && adotarMissaoPedida(session, pedida, projectId, recordedAt, banco) && session.objective) session.declaredObjectiveFingerprint = hash(session.objective)
     }
     // EN5.5b: a aquisição no banco pode ter gravado um instante posterior ao do evento (relógio do banco à
     // frente); a sessão não grava com instante anterior ao da própria posse, senão a varredura seria
@@ -1189,12 +1200,24 @@ export async function observarEvento(casa, input, { at } = {}) {
       // EN5.5b (K22): objetivo declarado que troca o anterior vai com motivo; a loja guarda a versão anterior.
       const objective = textoSeguro(input?.objective, 240)
       if (objective && session.objective && session.objective !== objective) session.objectiveReason = 'objetivo-declarado-pelo-dono'
-      if (objective) session.objective = objective
-      // EN5.5 (rodada 3, b): com a recuperação pendente, o primeiro pedido não vira objetivo: o objetivo é o
-      // da missão que vai voltar do banco.
-      else if (!session.objective && !session.recoveryPending) {
+      if (objective) {
+        session.objective = objective
+        session.declaredObjectiveFingerprint = hash(objective)
+      } else if (!session.recoveryPending) {
+        // EN5.5 (rodada 3, b): com a recuperação pendente, o primeiro pedido não vira objetivo: o objetivo é o
+        // da missão que vai voltar do banco.
         const fallback = textoSeguro(input?.objectiveFallback, 240)
-        if (fallback) session.objective = fallback
+        if (fallback && !session.objective) {
+          session.objective = fallback
+          session.inferredObjectiveFingerprint = hash(fallback)
+        }
+        // G6 (S3): o objetivo inferido (o primeiro pedido, sem objetivo declarado) continua sendo a identidade da
+        // missão, mas um pedido de trabalho mais novo do dono o SUPERA: o turno deixa de mostrá-lo como
+        // "Objetivo vivo" (contexto.mjs). A marca é a digital do objetivo superado, então some sozinha quando o
+        // objetivo muda (troca de projeto, retomada, objetivo declarado). Só o inferido é superado.
+        else if (fallback && fallback !== session.objective && objetivoInferido(session)) {
+          session.supersededObjectiveFingerprint = hash(session.objective)
+        }
       }
       // Prazo e proxima acao alimentam o eixo de tempo das missoes.
       const dueAt = typeof input?.dueAt === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(input.dueAt) && !Number.isNaN(Date.parse(input.dueAt))
