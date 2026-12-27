@@ -16,7 +16,7 @@
   Padrao e PREVIEW (nao apaga nada). So apaga de verdade com -Apaga.
   -Dias N limita aos fosseis parados ha mais de N dias (padrao 0 = todos).
 
-  Regra do dono (Weriton, 18/10/2026): limpar o fossil ao fim de cada tarefa,
+  Regra do dono: limpar o fossil ao fim de cada tarefa,
   nas tres especies. O trabalho que ainda nao terminou (sujo / so-local) fica.
 
 .EXAMPLE

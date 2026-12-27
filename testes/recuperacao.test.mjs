@@ -41,10 +41,10 @@ test('diretrizes de comunicação distintas coexistem e a voz do canal fica fora
 })
 
 test('sigla de duas letras conta como assunto', async () => {
-  // Só a sigla separa as duas; sem ela, o desempate por id poria a do Station na frente.
+  // Só a sigla separa as duas; sem ela, o desempate por id poria a do Saturno na frente.
   const result = await ranquearMemorias([
     memory('mem-xy', 'O Postgres do XY só aceita conexão da rede interna.'),
-    memory('mem-station', 'O Postgres do Station só aceita conexão da rede interna.')
+    memory('mem-saturno', 'O Postgres do Saturno só aceita conexão da rede interna.')
   ], { intent: 'o postgres do xy aceita conexão de fora?', now: NOW })
   assert.equal(result.ranked[0].memory.id, 'mem-xy')
 })

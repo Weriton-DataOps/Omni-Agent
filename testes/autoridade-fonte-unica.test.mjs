@@ -190,12 +190,12 @@ function solicitacaoDaAutocorrecao(chave) {
 }
 
 // ---- Actions: o carteiro com a consulta ligada como o servir liga (runtime/servir.mjs) ----
-const SESSOES = Object.freeze([{ nome: 'station-2', cwd: 'C:\\U\\Station', status: 'idle', startedAt: 1 }])
-const MESA = Object.freeze({ raiz: 'C:\\U\\Actions', projetos: [{ nome: 'Station', pasta: 'C:\\U\\Station', fase: 'go-live', dor: 'prazo', itens: [] }] })
+const SESSOES = Object.freeze([{ nome: 'saturno-2', cwd: 'C:\\U\\Saturno', status: 'idle', startedAt: 1 }])
+const MESA = Object.freeze({ raiz: 'C:\\U\\Actions', projetos: [{ nome: 'Saturno', pasta: 'C:\\U\\Saturno', fase: 'go-live', dor: 'prazo', itens: [] }] })
 
 async function despacharPeloActions(id) {
   const execucao = {
-    id, slug: '', projeto: 'station', titulo: 'Station', instrucao: 'migra o card', estado: 'na fila', destino: null,
+    id, slug: '', projeto: 'saturno', titulo: 'Saturno', instrucao: 'migra o card', estado: 'na fila', destino: null,
     eventos: [{ em: 1, estado: 'na fila', nota: 'mandada pela tela do Actions' }]
   }
   const fila = new Map([[id, execucao]])

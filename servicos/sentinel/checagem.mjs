@@ -1,7 +1,7 @@
 // Omni — checagem dos recados do Sentinel (05/11/2026). Pega carona na vigia do WhatsApp (tarefa "Omni - vigia
 // do WhatsApp", a cada 5 min): a vigia dispara isto solto e segue; daqui em diante é tudo nosso.
 //
-// O CERCO do Weriton (05/11) manda no desenho:
+// O CERCO definido pelo dono manda no desenho:
 //   · Sentinel só em dia útil, às 9h, 13h e 17h (uma leitura por janela). Toda chamada lá vira linha de log,
 //     e checagem a cada 5 min viraria o gráfico de quando o PC dele está ligado.
 //   · Nada novo: a leitura e só. Recado novo: uma sessão escondida do Claude faz a triagem (triagem.md) e

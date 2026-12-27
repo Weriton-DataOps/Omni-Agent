@@ -1,5 +1,5 @@
 // Omni — envio a terceiros autorizado pela SESSÃO DO PC (Claude Code do Weriton), não pelo chat do bot.
-// Weriton pediu esta via em 30/09/2026: só o número dele (6601) autoriza pelo WhatsApp, mas a mesma ordem
+// O dono pediu esta via: só o número dele autoriza pelo WhatsApp, mas a mesma ordem
 // pode sair de uma sessão do PC. A checagem anti-injeção do bot-chat continua intacta em terceiros.mjs.
 // A mensagem sai do número do bot, abre com "Aqui é o Omni, assistente do Weriton." e é espelhada ao dono.
 //

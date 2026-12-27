@@ -368,7 +368,7 @@ const chaveSessaoPC = (pedido, contato) =>
 //     numa mensagem só; pedido fatiado em turnos diferentes não casa;
 //   · uso único, pela chave de conteúdo acima.
 // lerTurnos é injetável para teste; o padrão varre as sessões reais do PC (qualquer projeto), por isso
-// "quando eu solicitar em QUALQUER sessão do pc".
+// quando o dono pede em qualquer sessão do PC.
 export async function verificarAutorizacaoSessaoPC({ autorizacao, contato, lerTurnos = turnosHumanosRecentes }, { chamar = api } = {}) {
   const pedido = String(autorizacao || '').trim()
   if (!pedido) throw new Recusa('falta a autorização: cole o texto EXATO do pedido que você digitou na sessão do PC')
@@ -386,8 +386,8 @@ export async function verificarAutorizacaoSessaoPC({ autorizacao, contato, lerTu
   return { quando: turno.at, fala: turno.text, sessao: turno.sessao, chave }
 }
 
-// Via 2: autorizada pela sessão do PC (Claude Code do Weriton). Ele pediu esta via em 30/09/2026
-// ("vc também tem que poder mandar mensagem pra outros números quando eu falar por sessões no pc").
+// Via 2: autorizada pela sessão do PC (Claude Code do dono). Ele pediu esta via para
+// mandar mensagem a outros números quando ordena numa sessão do PC.
 // Não há waMessageId: a autorização é a instrução direta dele na sessão, verificada no transcript acima.
 // Salvaguardas: resolve o contato pela agenda/número, abre com a identificação do Omni, registra no ledger
 // com origem/motivo e ESPELHA na hora tudo que saiu para o Weriton — inclusive o pedido que autorizou.

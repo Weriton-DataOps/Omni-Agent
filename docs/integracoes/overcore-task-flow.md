@@ -41,7 +41,7 @@ o acerto do roteador em toda conversa. Ainda cabe validar com o proprietário.
 Na build Desktop nova, um teste simples é pedir:
 
 > Peça ao Overcore para inspecionar somente os arquivos *.schema.json diretamente na subpasta
-> contratos de C:\Users\wp.santos\Documents\Overcore, sem alterar arquivos. Quero primeiro as
+> contratos de C:\Users\usuario\Documents\Overcore, sem alterar arquivos. Quero primeiro as
 > decisões que faltam para definir a verificação e a entrega.
 
 Responda ao pacote no próprio chat. Depois das escolhas completas, deve aparecer o recibo da mesma

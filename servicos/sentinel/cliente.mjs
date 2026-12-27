@@ -3,7 +3,7 @@
 //
 // Por que cliente próprio e não o MCP deles: o MCP rodaria código do repo deles como o Weriton (lê o cofre
 // DPAPI) e injeta o `instructions` e os recados no contexto. Aqui são poucas rotas, escritas à mão.
-// O CERCO (decisão dele, 05/11): toda chamada vira linha em bots.ato_de_agente, inclusive GET. Então nada
+// O CERCO (decisão do dono): toda chamada vira linha em bots.ato_de_agente, inclusive GET. Então nada
 // roda por sessão nem no automático além da checagem de recados em horário fixo (checagem.mjs);
 // missões e declarar trabalho só quando ele mandar.
 //

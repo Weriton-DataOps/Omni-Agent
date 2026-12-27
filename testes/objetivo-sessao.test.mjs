@@ -68,7 +68,7 @@ test('prazo e proxima acao declarados sao capturados na sessao', async () => {
   const casa = await home()
   const sessionId = 'sessao-prazo'
   try {
-    await prompt(casa, sessionId, 'preciso entregar o relatorio de growth ate 30/12/2026. o proximo passo e coletar os numeros')
+    await prompt(casa, sessionId, 'preciso entregar o relatorio de vendas ate 30/12/2026. o proximo passo e coletar os numeros')
     const s = await sessao(casa)
     assert.equal(s.dueAt?.slice(0, 10), '2026-12-30')
     assert.equal(s.nextAction, 'coletar os numeros')

@@ -26,7 +26,7 @@ function casaDoActions(t) {
   t.after(() => rmSync(pasta, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 }))
   const raiz = join(pasta, 'Actions')
   mkdirSync(join(raiz, 'pontos'), { recursive: true })
-  const pastas = { Station: join(pasta, 'Station'), Lens: join(pasta, 'Lens'), Omni: join(pasta, 'Omni') }
+  const pastas = { Saturno: join(pasta, 'Saturno'), Lens: join(pasta, 'Lens'), Omni: join(pasta, 'Omni') }
   const bloco = (nome) => `## ${nome}\n**Pasta:** ${pastas[nome]}\n**Fase:** construção\n**Plano de origem:** —\n**Ideias ligadas:** —\n**Entregas:**\n- [ ] tela — 30/12/2026\n`
   writeFileSync(join(raiz, 'projetos.md'), `# Projetos\n\n${Object.keys(pastas).map(bloco).join('\n')}`)
   const despachos = []
@@ -38,7 +38,7 @@ function casaDoActions(t) {
   const ok = (r) => { assert.equal(r.status, 200, JSON.stringify(r.corpo)); return r.corpo?.dados }
   return {
     actions, pastas, raiz, despachos,
-    criar: (instrucao, projeto = 'Station') => ok(actions.atender('POST', '/v1/actions/execucoes', { instrucao, projeto }, 'tela')),
+    criar: (instrucao, projeto = 'Saturno') => ok(actions.atender('POST', '/v1/actions/execucoes', { instrucao, projeto }, 'tela')),
     ler: (id) => actions.atender('GET', `/v1/actions/execucoes/${id}`, undefined, 'tela').corpo,
     responder: (id, texto) => ok(actions.atender('POST', `/v1/actions/execucoes/${id}/responder`, { texto }, 'tela')),
     visita: (id, rota, corpo) => ok(actions.atender('POST', `/v1/actions/execucoes/${id}/${rota}`, corpo, 'visita'))
@@ -69,10 +69,10 @@ const ultimaNota = (ex) => String(ex.eventos.at(-1)?.nota ?? '')
 
 test('EN5.7 RT2: várias sessões abertas do mesmo projeto e nenhuma referência: pergunta qual, não escolhe a mais recente nem a ociosa', async (t) => {
   const casa = casaDoActions(t)
-  const id = casa.criar('migra o card do Station')
+  const id = casa.criar('migra o card do Saturno')
   const vivas = [
-    sessao('station-velha', casa.pastas.Station, 'idle', 1),
-    sessao('station-nova', casa.pastas.Station, 'busy', 9),
+    sessao('saturno-velha', casa.pastas.Saturno, 'idle', 1),
+    sessao('saturno-nova', casa.pastas.Saturno, 'busy', 9),
     sessao('omni-1', casa.pastas.Omni, 'idle', 5)
   ]
   const c = carteiroSobre(casa, vivas)
@@ -81,29 +81,29 @@ test('EN5.7 RT2: várias sessões abertas do mesmo projeto e nenhuma referência
   const ex = casa.ler(id)
   assert.equal(ex.estado, 'sem sessão', 'não assumiu: a demanda espera a resposta')
   const nota = ultimaNota(ex)
-  for (const trecho of ['station-velha', 'station-nova', 'sessão nova', 'segundo plano']) assert.ok(nota.includes(trecho), `a pergunta cita ${trecho}: ${nota}`)
+  for (const trecho of ['saturno-velha', 'saturno-nova', 'sessão nova', 'segundo plano']) assert.ok(nota.includes(trecho), `a pergunta cita ${trecho}: ${nota}`)
   assert.doesNotMatch(nota, /omni-1/, 'sessão de outro projeto não é opção')
 })
 
 test('EN5.7 RT1 e D2: dois projetos em paralelo, cada pedido na sessão do seu projeto, com ID de sessão e máquina; a ociosa recebe com aviso', async (t) => {
   const casa = casaDoActions(t)
-  const daStation = casa.criar('migra o card do Station', 'Station')
+  const daSaturno = casa.criar('migra o card do Saturno', 'Saturno')
   const daLens = casa.criar('ajusta o filtro do Lens', 'Lens')
   const vivas = [
-    sessao('station-1', casa.pastas.Station, 'idle', 1),
+    sessao('saturno-1', casa.pastas.Saturno, 'idle', 1),
     sessao('lens-1', casa.pastas.Lens, 'busy', 2),
     sessao('omni-1', casa.pastas.Omni, 'idle', 5)
   ]
   const c = carteiroSobre(casa, vivas)
   await c.carteiro.tocar('oraculo')
-  assert.deepEqual([...c.quem()].sort(), ['lens-1', 'station-1'], '0 cruzado e o Omni não recebe nada')
+  assert.deepEqual([...c.quem()].sort(), ['lens-1', 'saturno-1'], '0 cruzado e o Omni não recebe nada')
   const textoDe = (nome) => c.pedidos.get(c.entregas.find((e) => e.nome === nome).arquivo)
-  assert.match(textoDe('station-1'), /migra o card do Station/)
+  assert.match(textoDe('saturno-1'), /migra o card do Saturno/)
   assert.match(textoDe('lens-1'), /ajusta o filtro do Lens/)
 
-  const s = casa.ler(daStation)
+  const s = casa.ler(daSaturno)
   assert.equal(s.estado, 'enviada')
-  assert.equal(s.destino.sessionId, 'sid-station-1', 'ID estável da sessão')
+  assert.equal(s.destino.sessionId, 'sid-saturno-1', 'ID estável da sessão')
   assert.equal(s.destino.maquina, MAQUINA, 'ID da máquina')
   assert.equal(typeof s.destino.aviso, 'string', 'a ociosa recebeu sem ninguém pedir: aviso registrado')
   assert.match(ultimaNota(s), /aviso/, 'o aviso aparece no evento que a tela e a issue mostram')
@@ -116,7 +116,7 @@ test('EN5.7 RT1 e D2: dois projetos em paralelo, cada pedido na sessão do seu p
 
 test('EN5.7 RT6: nenhuma sessão do projeto: pergunta se abre sessão nova ou roda em segundo plano; nada roda noutra pasta', async (t) => {
   const casa = casaDoActions(t)
-  const id = casa.criar('migra o card do Station')
+  const id = casa.criar('migra o card do Saturno')
   const c = carteiroSobre(casa, [sessao('omni-1', casa.pastas.Omni), sessao('lens-1', casa.pastas.Lens)])
   await c.carteiro.tocar('oraculo')
   assert.deepEqual(c.quem(), [])
@@ -124,26 +124,26 @@ test('EN5.7 RT6: nenhuma sessão do projeto: pergunta se abre sessão nova ou ro
   assert.equal(ex.estado, 'sem sessão')
   const nota = ultimaNota(ex)
   assert.ok(nota.includes('sessão nova') && nota.includes('segundo plano'), `a pergunta de RT6: ${nota}`)
-  assert.ok(nota.includes(casa.pastas.Station), 'diz onde a sessão nova abriria')
+  assert.ok(nota.includes(casa.pastas.Saturno), 'diz onde a sessão nova abriria')
 })
 
 test('EN5.7 RT9: referência explícita vai à sessão pedida; fechada ou de outro projeto, espera com o motivo e sem substituta', async (t) => {
   const vivas = (casa) => [
-    sessao('station-1', casa.pastas.Station, 'idle', 1),
-    sessao('station-2', casa.pastas.Station, 'busy', 9),
+    sessao('saturno-1', casa.pastas.Saturno, 'idle', 1),
+    sessao('saturno-2', casa.pastas.Saturno, 'busy', 9),
     sessao('omni-1', casa.pastas.Omni, 'idle', 5)
   ]
   await t.test('viva e do projeto: vai a ela, mesmo ocupada e com outra ociosa ao lado', async (t2) => {
     const casa = casaDoActions(t2)
-    const id = casa.criar('migra o card\nsessão: station-2')
+    const id = casa.criar('migra o card\nsessão: saturno-2')
     const c = carteiroSobre(casa, vivas(casa))
     await c.carteiro.tocar('oraculo')
-    assert.deepEqual(c.quem(), ['station-2'])
+    assert.deepEqual(c.quem(), ['saturno-2'])
     const ex = casa.ler(id)
-    assert.equal(ex.destino.sessionId, 'sid-station-2')
+    assert.equal(ex.destino.sessionId, 'sid-saturno-2')
     assert.match(ex.destino.motivo, /pedida/)
   })
-  for (const [rotulo, nome] of [['fechada', 'station-9'], ['de outro projeto', 'omni-1']]) {
+  for (const [rotulo, nome] of [['fechada', 'saturno-9'], ['de outro projeto', 'omni-1']]) {
     await t.test(`${rotulo}: espera com o motivo, ninguém substitui`, async (t2) => {
       const casa = casaDoActions(t2)
       const id = casa.criar(`migra o card\nsessão: ${nome}`)
@@ -159,42 +159,42 @@ test('EN5.7 RT9: referência explícita vai à sessão pedida; fechada ou de out
 
 test('EN5.7 RT3: a sessão que já recebeu o trabalho fechou: a resposta espera com o motivo, sem substituta; a resposta dele com `sessão:` escolhe', async (t) => {
   const casa = casaDoActions(t)
-  const id = casa.criar('migra o card do Station')
-  casa.visita(id, 'assumir', { sessao: 'station-velha' })
+  const id = casa.criar('migra o card do Saturno')
+  casa.visita(id, 'assumir', { sessao: 'saturno-velha' })
   casa.visita(id, 'estado', {
-    estado: 'enviada', nota: 'entregue a station-velha (sessão aberta na pasta do projeto)',
-    destino: { nome: 'station-velha', sessionId: 'sid-station-velha', cwd: casa.pastas.Station, motivo: 'sessão aberta na pasta do projeto' }
+    estado: 'enviada', nota: 'entregue a saturno-velha (sessão aberta na pasta do projeto)',
+    destino: { nome: 'saturno-velha', sessionId: 'sid-saturno-velha', cwd: casa.pastas.Saturno, motivo: 'sessão aberta na pasta do projeto' }
   })
   casa.visita(id, 'estado', { estado: 'bloqueada', nota: 'qual banco?' })
   casa.responder(id, 'usa a homolog')
-  const vivas = [sessao('station-1', casa.pastas.Station, 'idle', 1), sessao('omni-1', casa.pastas.Omni, 'idle', 5)]
+  const vivas = [sessao('saturno-1', casa.pastas.Saturno, 'idle', 1), sessao('omni-1', casa.pastas.Omni, 'idle', 5)]
   const c = carteiroSobre(casa, vivas)
   await c.carteiro.tocar('oraculo')
   assert.deepEqual(c.quem(), [], 'a resposta não vai para outra sessão sem ele dizer')
   const ex = casa.ler(id)
   assert.equal(ex.estado, 'sem sessão')
-  assert.ok(ultimaNota(ex).includes('station-velha'), `motivo visível: ${ultimaNota(ex)}`)
+  assert.ok(ultimaNota(ex).includes('saturno-velha'), `motivo visível: ${ultimaNota(ex)}`)
 
   // a resposta dele pela tela, com a referência explícita, é o que escolhe outra sessão
-  casa.responder(id, 'sessão: station-1\nusa a homolog')
+  casa.responder(id, 'sessão: saturno-1\nusa a homolog')
   await c.carteiro.tocar('oraculo')
-  assert.deepEqual(c.quem(), ['station-1'])
+  assert.deepEqual(c.quem(), ['saturno-1'])
   assert.match(c.pedidos.get(c.entregas[0].arquivo), /^Resposta do Weriton/)
-  assert.equal(casa.ler(id).destino.sessionId, 'sid-station-1')
+  assert.equal(casa.ler(id).destino.sessionId, 'sid-saturno-1')
 })
 
 // ── RT8 (CF.4, CF10; caso Squad, conversa do PR #11): a ponte ───────────────────────────────────────────
 const URL_PR = 'https://github.com/exemplo/Actions/pull/11'
 const PR = (comentarios) => ({ numero: 11, url: URL_PR, titulo: 'conversa dos agentes', corpo: 'canal fixo', etiquetas: [ETIQUETA_CONVERSA], comentarios })
 const DA_TRAMA = (id, texto) => ({ id, corpo: `Trama · para: Omni\n${texto}`, em: AGORA - 60_000 })
-const PROJETOS = ['Omni', 'Station', 'Lens']
+const PROJETOS = ['Omni', 'Saturno', 'Lens']
 
 test('EN5.7 RT8: conversa que pede trabalho noutro projeto vira rascunho na fila canônica com o projeto dela, nunca no Omni; RT5 sem duplicata', async (t) => {
-  const [noStation] = plano({ issues: [PR([DA_TRAMA(601, 'projeto: Station\nmigra o card do Station')])], projetos: PROJETOS, agora: AGORA })
-  assert.equal(noStation?.tipo, 'criar-execucao')
-  assert.equal(noStation.projeto, 'Station', 'o ID do projeto que a conversa declarou, não o Omni')
-  assert.equal(noStation.estado, 'bloqueada', 'rascunho: a conversa não autoriza trabalho noutro projeto; espera destino na fila')
-  assert.deepEqual(marcaDeConversa(noStation.instrucao), { numero: 11, comentario: '601', url: URL_PR, autor: 'Trama' }, 'mesmo ID: o comentário')
+  const [noSaturno] = plano({ issues: [PR([DA_TRAMA(601, 'projeto: Saturno\nmigra o card do Saturno')])], projetos: PROJETOS, agora: AGORA })
+  assert.equal(noSaturno?.tipo, 'criar-execucao')
+  assert.equal(noSaturno.projeto, 'Saturno', 'o ID do projeto que a conversa declarou, não o Omni')
+  assert.equal(noSaturno.estado, 'bloqueada', 'rascunho: a conversa não autoriza trabalho noutro projeto; espera destino na fila')
+  assert.deepEqual(marcaDeConversa(noSaturno.instrucao), { numero: 11, comentario: '601', url: URL_PR, autor: 'Trama' }, 'mesmo ID: o comentário')
 
   const [squad] = plano({ issues: [PR([DA_TRAMA(602, 'projeto: Squad de Dados\nroda a carga do squad')])], projetos: PROJETOS, agora: AGORA })
   assert.equal(squad.projeto, '', 'não cadastrado: nada de destino adivinhado')
@@ -207,25 +207,25 @@ test('EN5.7 RT8: conversa que pede trabalho noutro projeto vira rascunho na fila
   assert.equal(comOmni.estado, undefined)
 
   // RT5: a ponte relida (reinício) com a execução já criada não cria outra
-  const ja = [{ id: '20261226-100000-aaaa', estado: 'bloqueada', criadoEm: new Date(AGORA).toISOString(), instrucao: noStation.instrucao }]
-  const segunda = plano({ issues: [PR([DA_TRAMA(601, 'projeto: Station\nmigra o card do Station')])], execucoes: ja, projetos: PROJETOS, agora: AGORA })
+  const ja = [{ id: '20261226-100000-aaaa', estado: 'bloqueada', criadoEm: new Date(AGORA).toISOString(), instrucao: noSaturno.instrucao }]
+  const segunda = plano({ issues: [PR([DA_TRAMA(601, 'projeto: Saturno\nmigra o card do Saturno')])], execucoes: ja, projetos: PROJETOS, agora: AGORA })
   assert.deepEqual(segunda.filter((a) => a.tipo === 'criar-execucao'), [], '0 duplicata pelo ID do comentário')
 
   // na fila canônica: nasce sem despacho; só a tela a põe na fila, e aí vai à sessão do projeto dela
   const casa = casaDoActions(t)
   const r = casa.actions.atender('POST', '/v1/actions/execucoes',
-    { instrucao: noStation.instrucao, titulo: noStation.titulo, projeto: noStation.projeto, estado: noStation.estado }, 'ponte')
+    { instrucao: noSaturno.instrucao, titulo: noSaturno.titulo, projeto: noSaturno.projeto, estado: noSaturno.estado }, 'ponte')
   assert.equal(r.status, 200, JSON.stringify(r.corpo))
   const id = r.corpo.dados
   assert.deepEqual(casa.despachos, [], 'rascunho não toca a campainha')
-  assert.equal(casa.ler(id).projeto, 'Station')
-  const vivas = [sessao('station-1', casa.pastas.Station, 'idle', 1), sessao('omni-1', casa.pastas.Omni, 'idle', 5)]
+  assert.equal(casa.ler(id).projeto, 'Saturno')
+  const vivas = [sessao('saturno-1', casa.pastas.Saturno, 'idle', 1), sessao('omni-1', casa.pastas.Omni, 'idle', 5)]
   const c = carteiroSobre(casa, vivas)
   await c.carteiro.tocar('oraculo')
   assert.deepEqual(c.quem(), [], 'rascunho não sai sozinho')
   assert.equal(casa.actions.atender('POST', `/v1/actions/execucoes/${id}/reenviar`, {}, 'tela').status, 200)
   await c.carteiro.tocar('oraculo')
-  assert.deepEqual(c.quem(), ['station-1'], 'com o ok dele pela tela, vai à sessão do projeto, nunca ao Omni')
+  assert.deepEqual(c.quem(), ['saturno-1'], 'com o ok dele pela tela, vai à sessão do projeto, nunca ao Omni')
 })
 
 // ── F11: leitor de produção da fila de decisões (recusas de permissão) ───────────────────────────────────

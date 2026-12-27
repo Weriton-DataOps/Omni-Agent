@@ -17,8 +17,8 @@ continuação e hierarquia, citações e código. Reabrir o documento reutiliza 
 - Links internos para outros documentos usam a pasta do arquivo como base, mantendo a raiz autorizada.
 - Arquivo ausente gera erro explícito, sem pesquisar outras pastas por semelhança de nome.
 - Conferido no estado local: a sessão `53060f5c-0037-43d7-8187-dbd7e2da8745` aponta para
-  `C:\Users\wp.santos\Documents\Reengenharia_station_growth`; o documento
-  `planejamentos/fase1-station.md` existe e tem 15.011 bytes. Seu início foi lido para
+  `C:\Users\usuario\Documents\projeto_saturno`; o documento
+  `planejamentos/fase1-saturno.md` existe e tem 15.011 bytes. Seu início foi lido para
   conferir tabelas e listas reais. Nenhum arquivo desse projeto foi alterado.
 
 ## Segurança

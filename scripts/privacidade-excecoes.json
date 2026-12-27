@@ -1,0 +1,185 @@
+{
+  "nota": "Exceções da varredura de privacidade só para as classes genéricas (perfil, perfil-codificado, ip-privado). Exceção de termo da lista local fica no arquivo local, nunca aqui. max é o número de linhas com achado no arquivo: linha nova passa da contagem e falha.",
+  "excecoes": [
+    {
+      "arquivo": "apps/omni-ilha/motor/provas/comum.js",
+      "classe": "perfil",
+      "max": 1,
+      "motivo": "script de prova da ilha: caminho fixo do ffmpeg; trocar muda o executável. Pendente de decisão do dono."
+    },
+    {
+      "arquivo": "servicos/whatsapp/.env.example",
+      "classe": "ip-privado",
+      "max": 2,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/dashboard/src/pages/Logs.test.ts",
+      "classe": "ip-privado",
+      "max": 1,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/dashboard/src/utils/urlSecurity.test.ts",
+      "classe": "ip-privado",
+      "max": 1,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/omni/ponte.mjs",
+      "classe": "perfil",
+      "max": 1,
+      "motivo": "runtime da ponte: pasta liberada fixa no perfil; trocar muda o que a ponte lê. Pendente de decisão do dono."
+    },
+    {
+      "arquivo": "servicos/whatsapp/omni/vigia-sessoes.mjs",
+      "classe": "perfil-codificado",
+      "max": 2,
+      "motivo": "runtime da vigia: pastas de sessão vigiadas; trocar muda o que é vigiado. Pendente de decisão do dono."
+    },
+    {
+      "arquivo": "servicos/whatsapp/openapi.json",
+      "classe": "ip-privado",
+      "max": 3,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/media/load-remote-media.spec.ts",
+      "classe": "ip-privado",
+      "max": 3,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/proxy-aware-throttler.guard.spec.ts",
+      "classe": "ip-privado",
+      "max": 16,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/ssrf-guard.spec.ts",
+      "classe": "ip-privado",
+      "max": 13,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/ssrf-guard.ts",
+      "classe": "ip-privado",
+      "max": 6,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/utils/ip.spec.ts",
+      "classe": "ip-privado",
+      "max": 19,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/utils/ip.ts",
+      "classe": "ip-privado",
+      "max": 1,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/config/configuration.ts",
+      "classe": "ip-privado",
+      "max": 1,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/config/env.validation.spec.ts",
+      "classe": "ip-privado",
+      "max": 4,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/api-key-usage-write-scope.spec.ts",
+      "classe": "ip-privado",
+      "max": 2,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/auth-validate.controller.spec.ts",
+      "classe": "ip-privado",
+      "max": 1,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/auth.service.spec.ts",
+      "classe": "ip-privado",
+      "max": 15,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/dto/api-key.dto.ts",
+      "classe": "ip-privado",
+      "max": 1,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/dto/is-ip-or-cidr.validator.spec.ts",
+      "classe": "ip-privado",
+      "max": 12,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/dto/is-ip-or-cidr.validator.ts",
+      "classe": "ip-privado",
+      "max": 1,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/guards/api-key.guard.spec.ts",
+      "classe": "ip-privado",
+      "max": 9,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/events/events.gateway.spec.ts",
+      "classe": "ip-privado",
+      "max": 2,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/infra/infra-data.controller.spec.ts",
+      "classe": "ip-privado",
+      "max": 5,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/session/dto/create-session.dto.spec.ts",
+      "classe": "ip-privado",
+      "max": 1,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/session/dto/session-proxy.dto.spec.ts",
+      "classe": "ip-privado",
+      "max": 1,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/session/session-proxy.interceptor.spec.ts",
+      "classe": "ip-privado",
+      "max": 7,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/webhook/dto/webhook.dto.ts",
+      "classe": "ip-privado",
+      "max": 1,
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "testes/sentinel-checagem.test.mjs",
+      "classe": "ip-privado",
+      "max": 1,
+      "motivo": "fixture que prova a regra da triagem que barra endereço de rede interna na resposta automática."
+    },
+    {
+      "arquivo": "testes/whatsapp-dns-rapido.test.mjs",
+      "classe": "ip-privado",
+      "max": 2,
+      "motivo": "fixture: resposta genérica do DNS do sistema."
+    }
+  ]
+}

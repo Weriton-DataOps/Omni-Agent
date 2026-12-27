@@ -49,7 +49,7 @@ function montarOrigem(pasta) {
     db.prepare("INSERT INTO _conversas (id, issue, autor, para, texto, em) VALUES ('c1', 11, 'rick', 'omni', 'oi', ?)").run(AGORA)
     // o que é do Oracle e fica com ele
     db.exec('CREATE TABLE projetos (id TEXT PRIMARY KEY, nome TEXT NOT NULL)')
-    db.prepare("INSERT INTO projetos (id, nome) VALUES ('p1', 'Station')").run()
+    db.prepare("INSERT INTO projetos (id, nome) VALUES ('p1', 'Saturno')").run()
     const modelo = db.prepare("SELECT * FROM documentos WHERE id LIKE 'actions/%' LIMIT 1").get()
     for (const id of ['registry/projects.json', 'state/vigia.json']) {
       const linha = { ...modelo, id }

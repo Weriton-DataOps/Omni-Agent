@@ -64,7 +64,7 @@ test('premature-refusal ignora recusa de terceiro e exige recusa dirigida ao age
   const casa = await home()
   try {
     const terceiros = [
-      'a Cloudflare recusou o domínio lp.barretoscountry',
+      'a Cloudflare recusou o domínio lp.site-gama',
       'ele recusou as 4 credenciais novas do Postgres',
       'o servidor recusou a conexão'
     ]
@@ -490,11 +490,11 @@ test('assinatura v2: trecho que só guarda um literal não classifica a falha', 
   // 10/12: três falhas diferentes desta máquina caíram na MESMA assinatura porque o primeiro trecho do
   // comando era `$s = '<caminho>'` — contrato desatualizado, mutante TAP e atalho fora da versão viraram
   // a família `$s = <quoted>`, e o que falhou de verdade vinha depois.
-  const base = { tool_name: 'PowerShell', cwd: 'C:\\Users\\wp.santos\\Documents\\Omni-casa-f1', error: 'Exit code 1' }
+  const base = { tool_name: 'PowerShell', cwd: 'C:\\Users\\usuario\\Documents\\Omni-casa-f1', error: 'Exit code 1' }
   const sig = (command) => assinaturaDiagnosticaFalha({ ...base, tool_input: { command } })
-  const contrato = sig("$s = 'C:\\Temp\\claude\\abc\\scratchpad'\nSet-Location 'C:\\Users\\wp.santos\\Documents\\Omni-casa-f1'\nnpm run check *>&1 | Tee-Object $s\\check.log")
-  const mutante = sig("$s = 'C:\\Temp\\claude\\abc\\mutantes-t3.ps1'; $t = [IO.File]::ReadAllText($s); & $s -Raiz 'C:\\Users\\wp.santos\\Documents\\Omni-casa-f1'")
-  const atalho = sig('$S = "D:\\temp\\claude\\x\\scratchpad"; $V = "C:\\Users\\wp.santos\\AppData\\Local\\omni\\versoes\\06999b5"; powershell -File scripts\\omni-instalar.ps1 verificar')
+  const contrato = sig("$s = 'C:\\Temp\\claude\\abc\\scratchpad'\nSet-Location 'C:\\Users\\usuario\\Documents\\Omni-casa-f1'\nnpm run check *>&1 | Tee-Object $s\\check.log")
+  const mutante = sig("$s = 'C:\\Temp\\claude\\abc\\mutantes-t3.ps1'; $t = [IO.File]::ReadAllText($s); & $s -Raiz 'C:\\Users\\usuario\\Documents\\Omni-casa-f1'")
+  const atalho = sig('$S = "D:\\temp\\claude\\x\\scratchpad"; $V = "C:\\Users\\usuario\\AppData\\Local\\omni\\versoes\\06999b5"; powershell -File scripts\\omni-instalar.ps1 verificar')
   assert.equal(new Set([contrato, mutante, atalho]).size, 3, 'três falhas diferentes, três assinaturas')
   assert.match(contrato, /family=npm:run:check/, 'a família é o que falhou, não a variável')
   assert.match(atalho, /family=powershell:file:omni-instalar/)

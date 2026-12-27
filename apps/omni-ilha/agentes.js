@@ -12,7 +12,7 @@ const { fileURLToPath } = require('url');
 const { NOME } = require('./agente-api.js');
 
 // O rótulo visível do agente conhecido é da ilha, não do manifesto dele: o "painel" do agente.json do
-// Oracle ainda vem com a grafia antiga (a acentuada), e o nome é Oracle (correção do Weriton, 09/12).
+// Oracle ainda vem com a grafia antiga (a acentuada), e o nome é Oracle (correção do dono).
 // O id técnico, `oraculo`, fica em tudo — pasta, rota, banco e token.
 const CONHECIDOS = [{ agente: 'oraculo', nome: 'Oracle' }];
 const nomeConhecido = (agente) => CONHECIDOS.find((c) => c.agente === agente)?.nome ?? null;

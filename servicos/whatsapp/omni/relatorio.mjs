@@ -34,8 +34,8 @@ export function renderizar(html, formato, { largura = 540, altura = 960, nome } 
   return saida
 }
 
-// Relatório comprido numa imagem só vira uma tira fina e ilegível no celular (Weriton, 29/09/2026:
-// "assim fica ruim, não consigo enxergar"). Então a imagem sai em páginas do tamanho da tela, cortadas
+// Relatório comprido numa imagem só vira uma tira fina e ilegível no celular (observação do dono:
+// ficava ilegível na tela do celular). Então a imagem sai em páginas do tamanho da tela, cortadas
 // entre os blocos de primeiro nível do <body> (seções), nunca no meio de uma linha.
 export const ALTURA_PAGINA = 1100
 const MEDIR = `<script>addEventListener('load',()=>{const b=document.body,y=scrollY,blocos=[...b.children].map((el,i)=>{if(el.tagName==='SCRIPT')return null;const r=el.getBoundingClientRect(),s=getComputedStyle(el);return{i:i+1,topo:r.top+y-parseFloat(s.marginTop),base:r.bottom+y+parseFloat(s.marginBottom)}}).filter(Boolean);const m=document.createElement('script');m.type='omni/medidas';m.textContent=JSON.stringify({altura:document.documentElement.scrollHeight,blocos});b.appendChild(m)})</script>`
@@ -61,7 +61,7 @@ function medir(html, largura) {
   } finally { rmSync(copia, { force: true }) }
 }
 
-// Escala de fonte padrão (Weriton, 09/10/2026: "diminua os tamanhos dos textos do whatsapp"). Os
+// Escala de fonte padrão (preferência do dono: textos menores no WhatsApp). Os
 // relatórios vinham com tamanho inventado por cada sessão — um com corpo em 13px, outro em 17px com
 // h1 de 40px — grande demais pra um render de 540 px CSS de largura. Cole no <head> do HTML antes do
 // CSS próprio do relatório; o próprio CSS por cima só sobrescreve o que precisar de diferente.

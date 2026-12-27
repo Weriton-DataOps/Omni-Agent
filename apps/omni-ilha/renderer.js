@@ -31,7 +31,7 @@
   const TEMPO = {
     intencao: 200,        // parado em cima do ícone por isto = quer abrir
     reintencao: 80,       // ainda se movendo rápido: olha de novo daqui a pouco
-    // Saídas curtas (Weriton, 19/10: "ao sair deve recolher mais rápido"). Escorregar para fora sem querer
+    // Saídas curtas (preferência do dono: recolher mais rápido ao sair). Escorregar para fora sem querer
     // continua barato: voltar sobre a forma que ainda encolhe reabre de onde ela está (entrou()).
     saidaEspiando: 100,   // saiu do ícone espiado
     carenciaHover: 120,   // saiu do painel aberto por hover
@@ -540,7 +540,7 @@
   // desenha o que ele decide — inclusive o estado da execução da caixa do Rick, que o rótulo do tipo não sabe.
   const { vistaDeDecisao } = window.actionsCard;
   // a olhada de novidade: com a ilha aberta, a cara vira para o card e volta. Fechada, nada sinaliza
-  // (pedido dele, 21/10). Não compete com o cursor dentro da forma (lá quem manda é o ponteiro).
+  // (pedido do dono). Não compete com o cursor dentro da forma (lá quem manda é o ponteiro).
   function novidadeActions() {
     if (!relogio || dentro || typeof olharPara !== 'function') return;
     const b = cardActions.getBoundingClientRect();

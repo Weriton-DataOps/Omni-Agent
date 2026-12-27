@@ -77,12 +77,12 @@ Entregas:
 Ideias ligadas: <slug> (▲▲), …
 ```
 
-Lista inicial: Reengenharia/Station, bot vendedora, Omni, Gaia, Michael, Overcore, agent-skills-hub e o site do Barretos Country.
+Lista inicial: Projeto Delta/Saturno, bot vendedora, Omni, Gaia, Michael, Overcore, agent-skills-hub e o site Gama.
 
 Regras:
 
 - **Fonte da verdade.**
-  - Projeto com plano próprio, como a Reengenharia/Station, é **espelhado**. O card lê o plano de origem e mostra a origem, e marcar um item grava no plano de origem. Nunca existem duas listas do mesmo projeto.
+  - Projeto com plano próprio, como a Projeto Delta/Saturno, é **espelhado**. O card lê o plano de origem e mostra a origem, e marcar um item grava no plano de origem. Nunca existem duas listas do mesmo projeto.
   - Projeto sem plano próprio mora só no `projetos.md`.
 - **Itens e datas novos** são propostos pelo Omni a partir dos repositórios e da memória. Só entram com o ✓ do Weriton. Editar o arquivo à mão também vale.
 - **Alertas.**
@@ -115,7 +115,7 @@ Regras:
 |---|---|
 | Sozinho | código próprio na bancada, pesquisa, cruzamento de ideias, branch local em repositório do Weriton (sem push) |
 | Pergunta antes, pelo WhatsApp | código de terceiro (install, clone e rodar, pip/npm) e qualquer coisa paga |
-| Nunca, nem com aprovação | push ou publicação, produção HostDime, ler ou usar credencial |
+| Nunca, nem com aprovação | push ou publicação, produção na nuvem da empresa, ler ou usar credencial |
 
 **Quantidade:** no máximo um pedido de risco por visita.
 
@@ -150,7 +150,7 @@ A mensagem termina com "👍 roda / 👎 não / ❓ explica / responda pra outra
 | resposta em texto citando a mensagem | "outra resposta": o Omni lê e segue |
 
 Validade:
-- só vale vindo do 6601;
+- só vale vindo do número do dono;
 - só vale naquele id de mensagem;
 - vale uma vez;
 - expira em poucas horas;

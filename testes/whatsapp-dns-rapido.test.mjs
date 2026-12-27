@@ -33,7 +33,7 @@ const resolver = (lookup, host, opcoes) => new Promise(ok => {
 
 test('nome fora do WhatsApp segue o lookup do sistema com as opções intactas', async () => {
   const { lookup, chamadas } = carregar({ sistema: (h, o, cb) => cb(null, '10.0.0.1', 4), publico: () => assert.fail('não devia') })
-  const r = await resolver(lookup, 'srv.gr.corp', { all: false })
+  const r = await resolver(lookup, 'srv.empresa.corp', { all: false })
   assert.equal(r.resto[0], '10.0.0.1')
   assert.deepEqual(chamadas.sistema[0].opcoes, { all: false })
   assert.equal(chamadas.publico.length, 0)
