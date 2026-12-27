@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-import { arquivoDoBanco, comBancoDaCasa, registrarDegradacao } from './casa/banco.mjs'
+import { BancoMaisNovoError, arquivoDoBanco, comBancoDaCasa, registrarDegradacao } from './casa/banco.mjs'
 import {
   BANCOS_DO_PACOTE, PacoteCasaError, compararRetratos, conferirPacote, exportarCasa, importarCasa, resumirRetrato, retratoDoBanco
 } from './casa/pacote-casa.mjs'
@@ -109,7 +109,9 @@ export async function rodarExecutor(argv, { saida = process.stdout, erro = proce
       escrever({ ok: false, codigo: falha.code, erro: falha.message, ...(falha.divergencias ? { divergencias: falha.divergencias } : {}) })
       return 3
     }
-    if (falha instanceof InstalarError || falha instanceof NucleoError) {
+    // PV-12 · Banco à frente do código é recusa sem efeito, com o motivo no JSON (o passo casa do
+    // instalador o mostra), não falha inesperada.
+    if (falha instanceof InstalarError || falha instanceof NucleoError || falha instanceof BancoMaisNovoError) {
       escrever({ ok: false, codigo: falha.code, erro: falha.message, ...(falha.erros ? { erros: falha.erros } : {}) })
       return 3
     }
