@@ -54,9 +54,13 @@ const licoesAtivas = (memoria) => memoria.confirmed.filter(ehLicao)
 const licoesCandidatas = (memoria) => memoria.candidates.filter(ehLicao)
 const recibosDaMemoria = (store, memoryId) => (store.receipts ?? []).filter((item) => item.subjectId === memoryId)
 
+// EN5.11 r2: o produtor real da correção do dono (observarPrompt) manda o projeto que a porta de percepção
+// resolveu pelo registro; a fixture manda o mesmo formato. A heurística própria (observarParada) não manda.
+const PROJETO_DO_PRODUTOR = 'projeto-ficticio-en511'
 async function sinal(casa, entrada, vezes = 1) {
+  const comOrigem = entrada.category === 'owner-correction' ? { ...entrada, provenance: { projectId: PROJETO_DO_PRODUTOR } } : entrada
   let resultado
-  for (let i = 0; i < vezes; i += 1) resultado = await proporMelhoriaOperacional(casa, entrada)
+  for (let i = 0; i < vezes; i += 1) resultado = await proporMelhoriaOperacional(casa, comOrigem)
   return resultado.candidate
 }
 
@@ -96,9 +100,9 @@ test('A2: licao ativada nasce com escopo, validade, origem e recibo vetavel; o r
   assert.equal(ativacao.memoryIds.length, 1)
   const [licao] = licoesAtivas(await lerMemoria(casa))
   assert.equal(licao.id, ativacao.memoryIds[0])
-  // Escopo: a candidata do ciclo não traz projeto nem missão; o escopo do dono é declarado, não implícito.
-  assert.deepEqual(licao.scope, { type: 'user' })
-  assert.ok(licao.validation.reasons.includes('lesson-scope:user-no-project-in-candidate'), 'o motivo do escopo fica escrito')
+  // Escopo (EN5.11 r2, invertido): o projeto que o produtor demonstrou; antes, user por falta de projeto.
+  assert.deepEqual(licao.scope, { type: 'project', id: PROJETO_DO_PRODUTOR })
+  assert.ok(licao.validation.reasons.includes('lesson-scope:project-of-producer'), 'o motivo do escopo fica escrito')
   // Validade: obrigatória e finita (antes: expiresAt null).
   assert.notEqual(licao.expiresAt, null, 'a lição nasce com validade')
   const validade = Date.parse(licao.expiresAt) - Date.parse(licao.createdAt)
@@ -185,7 +189,8 @@ test('A27: so a decisao expressa do dono reativa a licao vetada; o historico do 
   await sinal(casa, CORRECAO, 1)
   await ativarAprendizadosOperacionais(casa)
   // Até aqui o veto segura (A3). O dono decide, de propósito, guardar de novo o mesmo procedimento.
-  const doDono = await lembrarExplicitamente(casa, licao.text, 'procedural')
+  // EN5.11 r2: o dono guarda no escopo da lição (o do projeto que o produtor demonstrou).
+  const doDono = await lembrarExplicitamente(casa, licao.text, 'procedural', licao.scope)
   assert.equal(doDono.result, 'confirmed')
   assert.equal(doDono.memory.source, 'explicit-plugin-command', 'quem reativou foi o comando expresso do dono')
   const ativacao = await ativarAprendizadosOperacionais(casa)
@@ -226,8 +231,11 @@ test('A4 (L3 parte 2): diretiva explicita permanente e elogios depois: sem par m
     rule: 'explicit-owner-directive-prevails'
   }], 'a resolução fica sinalizada, com a regra de autoridade')
   const texto = renderPersistentPersonalityDirection(resumo) ?? ''
-  assert.match(texto, /mude claramente a entrega/)
-  assert.doesNotMatch(texto, /preserve a voz que acabou de funcionar/, 'o bloco persistente não manda mudar e preservar ao mesmo tempo')
+  // EN5.2 (L3 parte 3): a ordem sai na redação permanente do dicionário único, sem o texto de turno
+  // ("mude claramente a entrega anterior", que a base afirmava aqui). Registro: testes/fixadores-de-defeito.json.
+  assert.match(texto, /Mude a voz geral de forma perceptivel/)
+  assert.doesNotMatch(texto, /entrega anterior/, 'texto de turno fora da regra permanente')
+  assert.doesNotMatch(texto, /preserve a voz que acabou de funcionar|Preserve a entrega geral aprovada/, 'o bloco persistente não manda mudar e preservar ao mesmo tempo')
   // O elogio vale no escopo dele: o turno seguinte ao elogio.
   const turno = renderTurnPersonalityAdjustment({ adjustment: ultimo.adjustment, persistentAdjustment: resumo.persistentAdjustment }) ?? ''
   assert.match(turno, /preserve a voz que acabou de funcionar/, 'a aprovação segue valendo para a resposta seguinte')

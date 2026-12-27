@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { lerCicloOperacionalSemGravar } from './ciclo-operacional.mjs'
-import { pareceConterSegredo, registrarAprendizado } from './memoria.mjs'
+import { AGUARDA_RECIBO, pareceConterSegredo, registrarAprendizado } from './memoria.mjs'
 import { leitorDecisoesDoDono } from './registro-entidades.mjs'
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -60,31 +60,85 @@ const ORIGEM_POR_CATEGORIA = Object.freeze({
   'failure-pattern': 'tool-evidence',
   'verified-daily-procedure': 'verified-procedure'
 })
+/**
+ * EN5.11 (09·A2) · Validade padrão da lição: 90 dias. Não é prazo universal da memória; é o padrão desta
+ * política, escolhido por dois motivos: (1) é a mesma janela que o runtime já dava ao episódio avaliado
+ * (aprenderResultado, abaixo, antes da EN5.11), então a lição atribuída não vale mais que a evidência de que
+ * nasceu; (2) a renovação é por uso comprovado (09·A17, correção 3), e até ela existir a validade finita
+ * obriga a lição a voltar a ser provada pela candidata em vez de valer para sempre. Quem precisar de outra
+ * janela passa validadeMs (aprenderMelhoria) ou validadeLicaoMs (ativarAprendizadosOperacionais); valor não
+ * finito ou não positivo é recusado. Ativar de novo não renova (a memória existente guarda a data dela).
+ */
 export const VALIDADE_DA_LICAO_MS = 90 * 24 * 60 * 60 * 1000
 export const origemDaCandidata = candidate => ORIGEM_POR_CATEGORIA[candidate?.category] ?? 'runtime-observation'
 
-export async function aprenderMelhoria(casa, candidate) {
+function validadeDaPolitica(validadeMs) {
+  if (typeof validadeMs !== 'number' || !Number.isFinite(validadeMs) || validadeMs <= 0) {
+    throw new Error(`Validade da lição inválida: ${validadeMs} (esperado número de milissegundos, finito e positivo).`)
+  }
+  return validadeMs
+}
+
+/**
+ * EN5.11 r2 (09·A2, escopo) · O escopo da lição sai do que o produtor demonstrou, nunca da falta de identidade:
+ * - projeto: todas as ocorrências da candidata vieram com o mesmo projeto, resolvido pelo registro na porta de
+ *   percepção do produtor (scopeProvenance, ciclo-operacional);
+ * - dono (global): o voto do dono sobre a persona (owner-personality-feedback, só com referências
+ *   personality-feedback que trazem a persona). A continuidade da personalidade é uma só, sem projeto
+ *   (feedback-personalidade), e a identidade que o produtor tem é a da persona, não a de um projeto;
+ * - qualquer outro caso é ambíguo (null): sem projeto resolvido, com mais de um projeto ou com ocorrência
+ *   sem identidade. A candidata fica no ciclo e a lição fica fora da recuperação até ser identificada.
+ */
+export function escopoDaLicao(candidate) {
+  const refs = Array.isArray(candidate?.sourceRefs) ? candidate.sourceRefs : []
+  if (candidate?.category === 'owner-personality-feedback' && candidate.destination === 'personality' && refs.length > 0 &&
+    refs.every((ref) => ref?.kind === 'personality-feedback' && typeof ref.personaId === 'string' && ref.personaId)) {
+    return { scope: { type: 'user' }, reason: 'lesson-scope:owner-persona-vote' }
+  }
+  const origem = candidate?.scopeProvenance
+  if (origem && Array.isArray(origem.projectIds) && origem.projectIds.length === 1 && origem.unidentified === 0 &&
+    typeof origem.projectIds[0] === 'string' && origem.projectIds[0]) {
+    return { scope: { type: 'project', id: origem.projectIds[0] }, reason: 'lesson-scope:project-of-producer' }
+  }
+  return null
+}
+
+/**
+ * Grava a lição da candidata. Devolve null quando ela não vira lição utilizável (hipótese, escopo ambíguo, veto
+ * do dono no arquivo). Recibo antes do efeito (EN5.11 r2): a lição nova nasce pendente ('awaiting-veto-receipt'),
+ * fora da recuperação; quem ativa grava o recibo vetável e só então a confirma (pending: true no retorno).
+ */
+export async function aprenderMelhoria(casa, candidate, { validadeMs = VALIDADE_DA_LICAO_MS } = {}) {
+  const validade = validadeDaPolitica(validadeMs)
   const statement = enunciadoDaLicao(candidate)
   if (!statement) return null
   const origin = origemDaCandidata(candidate)
   const hypothesis = origin === 'self-heuristic'
+  const escopo = escopoDaLicao(candidate) ??
+    // A hipótese fica registrada pendente (nunca confirma); sem escopo demonstrado, o motivo diz isso.
+    (hypothesis ? { scope: { type: 'user' }, reason: 'lesson-scope:unidentified-hypothesis' } : null)
+  if (!escopo) return null
   const result = await registrarAprendizado(casa, {
     text: `Lição operacional observada: ${statement} Aplicar conforme a tarefa e as preferências atuais do proprietário; não amplia autorização.`,
-    type: 'procedural', scope: { type: 'user' }, reference: referenciaDaLicao(candidate),
-    // A candidata do ciclo não traz projeto nem missão: o escopo do dono fica declarado, não implícito.
+    type: 'procedural', scope: escopo.scope, reference: referenciaDaLicao(candidate),
     reasons: ['repeated-operational-observation', `candidate:${candidate.id}`, `occurrences:${candidate.occurrences}`,
-      `category:${candidate.category}`, 'lesson-scope:user-no-project-in-candidate'],
-    expiresAt: new Date(Date.now() + VALIDADE_DA_LICAO_MS).toISOString(),
+      `category:${candidate.category}`, escopo.reason],
+    expiresAt: new Date(Date.now() + validade).toISOString(),
     origin,
-    hypothesis
+    hypothesis,
+    aguardaRecibo: !hypothesis
   })
   // A hipótese fica registrada, mas não é lição aprendida: não vai ao turno, ao job nem à entidade.
-  if (hypothesis || result.memory?.status !== 'confirmed') return null
+  const memory = result.memory
+  if (hypothesis || !memory) return null
+  const pending = memory.status === 'candidate' && (memory.validation?.reasons ?? []).includes(AGUARDA_RECIBO)
+  if (memory.status !== 'confirmed' && !pending) return null
   return {
-    memoryId: result.memory.id,
+    memoryId: memory.id,
     candidateFingerprint: candidate.fingerprint,
-    origin: result.memory.origin ?? null,
-    expiresAt: result.memory.expiresAt ?? null
+    origin: memory.origin ?? null,
+    expiresAt: memory.expiresAt ?? null,
+    pending
   }
 }
 

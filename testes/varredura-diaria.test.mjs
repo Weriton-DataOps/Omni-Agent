@@ -159,7 +159,11 @@ test('varredura recupera lacunas do Omni, aprende rotina repetida e nao duplica 
     assert.equal(daVarredura.length, 1)
     assert.equal(daVarredura[0].validation.status, 'pending')
     assert.ok(daVarredura[0].validation.reasons.includes('external-source-unverified'))
-    assert.equal(memory.confirmed.filter(item => item.source === 'runtime-attributed-learning-v1').length, 1, 'procedimento repetido fica utilizável sem aguardar release')
+    // EN5.11 r2 (09·A2), invertido: o procedimento verificado da varredura não traz projeto (o atalho declara
+    // escopo user sem identidade). Ausência de identidade não prova lição global: a candidata segue pronta no
+    // ciclo e a lição fica fora da recuperação até ser identificada (antes: 1 lição confirmada, global).
+    assert.equal(memory.confirmed.filter(item => item.source === 'runtime-attributed-learning-v1').length, 0, 'procedimento sem escopo demonstrado não vira lição recuperável')
+    assert.ok(cycle.improvementCandidates.some((item) => item.category === 'verified-daily-procedure' && item.status === 'ready'), 'a candidata do procedimento segue pronta, à espera de identidade')
     // EN5.10 (V28): a falha "permission denied" da transcrição não vira padrão de falha a repetir;
     // vira um item da fila, com o motivo (antes esperava-se >= 2 padrões, contando a recusa).
     assert.ok(failures.patterns.length >= 1)

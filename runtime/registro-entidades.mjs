@@ -12,6 +12,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 
 import { fingerprintSemanticoMelhoria, lerCicloOperacionalSemGravar } from './ciclo-operacional.mjs'
 import { pareceConterSegredo } from './memoria.mjs'
@@ -528,7 +529,9 @@ async function adquirirTrava(casa) {
   throw new Error('Registro de entidades ocupado por outra escrita.')
 }
 
-async function alterar(casa, mutar) {
+// `depoisDeGravar` (opcional) roda ainda sob a trava, só quando houve escrita: quem precisa ler de volta o
+// que gravou faz isso aqui, sem janela para outro escritor entre a escrita e o readback.
+async function alterar(casa, mutar, { depoisDeGravar = null } = {}) {
   const soltar = await adquirirTrava(casa)
   try {
     const { bruto, versaoEmDisco, registro } = await lerComBruto(casa)
@@ -544,6 +547,7 @@ async function alterar(casa, mutar) {
     const temporario = `${caminho}.${process.pid}.${randomUUID()}.novo`
     await writeFile(temporario, `${JSON.stringify(disco, null, 2)}\n`, 'utf8')
     await rename(temporario, caminho)
+    if (typeof depoisDeGravar === 'function') return await depoisDeGravar(resultado)
     return resultado
   } finally {
     await soltar()
@@ -1144,60 +1148,104 @@ async function guardarAoLado(caminho, rotulo, bruto) {
   throw new Error(`Cópia ${rotulo} do registro de entidades não foi gravada.`)
 }
 
+async function lerBrutoAtual(caminho) {
+  try {
+    return await readFile(caminho, 'utf8')
+  } catch (erro) {
+    if (erro?.code === 'ENOENT') return null
+    throw erro
+  }
+}
+
+// Readback do saneamento: os destinos são os gravados e entidades, decisão do dono e fila são as de antes.
+function divergenciasDoReadback(lido, gravado) {
+  const divergencias = []
+  if (!isDeepStrictEqual(lido.sanitation, gravado.saneamento)) divergencias.push('destinos')
+  for (const campo of ['entities', 'queue', 'queueArchive']) {
+    if (!isDeepStrictEqual(lido[campo], gravado.antes[campo])) divergencias.push(campo)
+  }
+  return divergencias
+}
+
+// Restaura a foto (ou tira o registro, se antes não existia). Só roda com a trava já tomada por quem chama. O que
+// estava gravado na hora fica guardado ao lado (V19). Devolve o hash lido depois e se ele é o do antes.
+async function restaurarSobATrava(casa, bruto) {
+  const caminho = caminhoDoRegistroEntidades(casa)
+  const atual = await lerBrutoAtual(caminho)
+  const depois = atual !== null && atual !== bruto ? await guardarAoLado(caminho, 'depois-saneamento', atual) : null
+  if (bruto === null) {
+    if (atual !== null) await unlink(caminho)
+  } else if (atual !== bruto) {
+    const temporario = `${caminho}.${process.pid}.${randomUUID()}.novo`
+    await writeFile(temporario, bruto, 'utf8')
+    await rename(temporario, caminho)
+  }
+  const lido = await lerBrutoAtual(caminho)
+  return { depois, sha: lido === null ? null : sha256(lido), igualAoAntes: lido === bruto }
+}
+
 /**
  * Grava os destinos do saneamento sob a trava do registro. Antes do efeito, e dentro da mesma trava, a foto do
  * registro de antes vai para o lado com o hash conferido: é dela que a volta restaura (o molde da porta do
  * G4). Sem mudança (a mesma proposta de novo), nada é fotografado nem regravado. Entidades, decisão do dono e
- * fila nunca são tocadas. Devolve a mescla, o registro de antes (para o readback) e a foto.
+ * fila nunca são tocadas. O readback também sai de dentro da mesma trava: divergência aqui é falha real de
+ * escrita (nenhum escritor que respeita a trava gravou entre a foto, a escrita e a leitura), então a volta
+ * automática restaura a foto ainda sob a trava, sem apagar trabalho de ninguém (o lido fica guardado ao lado).
+ * Sem divergência, a foto sai com `depois`, o hash do registro lido de volta sob a trava: é a conferência (CAS)
+ * da volta explícita. `aposEscreverNaTrava` só existe para o ensaio de falha de escrita.
  */
-export async function gravarDestinosDoSaneamento(casa, itens = [], { at, proposalFingerprint } = {}) {
+export async function gravarDestinosDoSaneamento(casa, itens = [], { at, proposalFingerprint, aposEscreverNaTrava = null } = {}) {
   if (!HASH.test(proposalFingerprint ?? '')) throw new Error('Destinos do saneamento sem a impressão da proposta recontada.')
   const instante = agora(at)
+  const caminho = caminhoDoRegistroEntidades(casa)
+  let brutoAntes = null
   return alterar(casa, async (registro, { bruto }) => {
     const antes = structuredClone(registro)
     const mescla = mesclarDestinosDoSaneamento(registro.sanitation, itens, { instante, proposalFingerprint })
     if (!mescla.mudou) return { ...mescla, antes, foto: null }
     let foto = { ausente: true, sha: null, copia: null }
     if (bruto !== null) {
-      const copia = await guardarAoLado(caminhoDoRegistroEntidades(casa), 'antes-saneamento', bruto)
+      const copia = await guardarAoLado(caminho, 'antes-saneamento', bruto)
       const hash = sha256(bruto)
       if (sha256(await readFile(copia, 'utf8')) !== hash) throw new Error('A foto do registro antes do saneamento não confere: nada foi gravado.')
       foto = { ausente: false, sha: hash, copia }
     }
+    brutoAntes = bruto
     registro.sanitation = mescla.saneamento
     return { ...mescla, antes, foto }
+  }, {
+    depoisDeGravar: async (resultado) => {
+      if (typeof aposEscreverNaTrava === 'function') await aposEscreverNaTrava()
+      let lido = null
+      let divergencias
+      try {
+        lido = await lerBrutoAtual(caminho)
+        divergencias = divergenciasDoReadback(emMemoriaV2(validar(JSON.parse(lido), caminho)), resultado)
+      } catch {
+        divergencias = ['registro-ilegivel']
+      }
+      if (divergencias.length === 0) return { ...resultado, foto: { ...resultado.foto, depois: sha256(lido) } }
+      return { ...resultado, divergencias, volta: await restaurarSobATrava(casa, brutoAntes) }
+    }
   })
 }
 
 /**
- * Volta do saneamento: restaura o registro da foto (ou o tira, se antes não existia), sob a trava. O que estava
- * gravado na hora da volta fica guardado ao lado (V19: nada posterior se perde). Foto que não confere com o
- * hash recusa antes de mexer. Devolve o hash lido depois e se ele é o do antes.
+ * Volta explícita do saneamento: restaura o registro da foto (ou o tira, se antes não existia), sob a trava, só
+ * se o registro atual, lido sob a mesma trava, ainda for exatamente o que a aplicação gravou (`depois`, o hash
+ * do readback). Se mudou (veto, decisão, fila ou outro destino gravado depois), nada é tocado: devolve
+ * `alvoMudou` e a decisão ativa fica como está. Foto que não confere com o hash recusa antes de mexer.
  */
-export async function restaurarRegistroEntidades(casa, { bruto, sha } = {}) {
+export async function restaurarRegistroEntidades(casa, { bruto, sha, depois } = {}) {
   if (bruto !== null && sha256(bruto) !== sha) throw new Error('A foto da volta não confere com o hash guardado: nada foi restaurado.')
+  if (!HASH.test(depois ?? '')) throw new Error('A volta não traz o hash do registro gravado pela aplicação: nada foi restaurado.')
   const caminho = caminhoDoRegistroEntidades(casa)
-  const lerAtual = async () => {
-    try {
-      return await readFile(caminho, 'utf8')
-    } catch (erro) {
-      if (erro?.code === 'ENOENT') return null
-      throw erro
-    }
-  }
   const soltar = await adquirirTrava(casa)
   try {
-    const atual = await lerAtual()
-    const depois = atual !== null && atual !== bruto ? await guardarAoLado(caminho, 'depois-saneamento', atual) : null
-    if (bruto === null) {
-      if (atual !== null) await unlink(caminho)
-    } else if (atual !== bruto) {
-      const temporario = `${caminho}.${process.pid}.${randomUUID()}.novo`
-      await writeFile(temporario, bruto, 'utf8')
-      await rename(temporario, caminho)
-    }
-    const lido = await lerAtual()
-    return { depois, sha: lido === null ? null : sha256(lido), igualAoAntes: lido === bruto }
+    const atual = await lerBrutoAtual(caminho)
+    const shaAtual = atual === null ? null : sha256(atual)
+    if (shaAtual !== depois) return { alvoMudou: true, depois: null, sha: shaAtual, igualAoAntes: false }
+    return { alvoMudou: false, ...(await restaurarSobATrava(casa, bruto)) }
   } finally {
     await soltar()
   }

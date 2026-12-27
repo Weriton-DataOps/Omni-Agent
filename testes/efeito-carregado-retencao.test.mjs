@@ -25,9 +25,12 @@ const ids = [
 ]
 const PAYLOAD = 'a'.repeat(64)
 const sha256 = (texto) => createHash('sha256').update(texto, 'utf8').digest('hex')
-const row = (type, content, sessionId) => JSON.stringify({ type, sessionId, message: { content } })
+// Cada registro com a hora (o JSONL real do Claude Code tem timestamp): o V23 só conta a sessão cujos registros
+// caem todos dentro da sequência da identidade avaliada (identidadeDesde no readback).
+const row = (type, content, sessionId, timestamp = '2026-12-26T10:00:00.000Z') =>
+  JSON.stringify({ type, sessionId, ...(timestamp ? { timestamp } : {}), message: { content } })
 
-async function fixture(t) {
+async function fixture(t, { horaDaSessao = () => '2026-12-26T10:00:00.000Z' } = {}) {
   const home = await mkdtemp(join(tmpdir(), 'omni-en516-'))
   t.after(() => rm(home, { recursive: true, force: true }))
   const plugin = join(home, 'plugin')
@@ -40,14 +43,14 @@ async function fixture(t) {
   const paths = []
   for (let index = 0; index < ids.length; index += 1) {
     const sessionId = ids[index]
-    const lines = [row('user', '<command-name>/omni:omni</command-name>', sessionId)]
+    const lines = [row('user', '<command-name>/omni:omni</command-name>', sessionId, horaDaSessao(index, -1))]
     for (let turn = 0; turn < 4; turn += 1) {
       const correction = index === 0 && turn === 1 ? 'Eu não pedi isso; corrija e seja fiel ao que eu disse.' : `Pedido real ${index}-${turn}`
-      lines.push(row('user', correction, sessionId))
+      lines.push(row('user', correction, sessionId, horaDaSessao(index, turn)))
       const content = [{ type: 'text', text: `Resposta viva ${index}-${turn}: evidência-ultravioleta.` }]
       if (index === 0 && turn === 2) content.push({ type: 'tool_use', name: 'Agent', input: {} })
       if (index === 1 && turn === 2) content.push({ type: 'tool_use', name: 'Bash', input: {} })
-      lines.push(row('assistant', content, sessionId))
+      lines.push(row('assistant', content, sessionId, horaDaSessao(index, turn)))
     }
     const path = join(home, `${sessionId}.jsonl`)
     await writeFile(path, `${lines.join('\n')}\n`, 'utf8')
@@ -58,11 +61,12 @@ async function fixture(t) {
 
 // O readback que o hook grava por sessão (release-session.mjs): chave = sha256 do session_id; o carimbo do
 // C2 é a identidade que a sessão ativada recebeu.
-async function sessaoCarregada(casa, sessionId, { version = '9.9.9', payloadFingerprint = PAYLOAD, integrity = 'verified', carimbo = true } = {}) {
+async function sessaoCarregada(casa, sessionId, { version = '9.9.9', payloadFingerprint = PAYLOAD, integrity = 'verified', carimbo = true, identidadeDesde = '2026-12-26T09:00:00.000Z' } = {}) {
   const sessionKey = sha256(sessionId)
   const observacao = {
     schemaVersion: 1, source: 'executed-hook', hookEvent: 'UserPromptSubmit', sessionKey,
-    rootFingerprint: 'r'.repeat(64), version, payloadFingerprint, integrity, observedAt: '2026-12-26T10:00:00.000Z'
+    rootFingerprint: 'r'.repeat(64), version, payloadFingerprint, integrity, observedAt: '2026-12-26T10:00:00.000Z',
+    ...(identidadeDesde ? { identidadeDesde } : {})
   }
   const pasta = join(casa, 'runtime', 'loaded-sessions')
   await mkdir(pasta, { recursive: true })
@@ -147,6 +151,35 @@ test('V23: o carimbo da sessão manda sobre a observação mais recente do hook'
   }), 'utf8')
   const run = await avaliar(data, { casa: data.home })
   assert.deepEqual(run.provenance.map((item) => item.loadedEvaluatedRelease), [false, true])
+})
+
+// Sessão mista: a sessão 0 começou na 9.9.8 e foi retomada depois da troca para a 9.9.9. O readback é o do
+// último turno (9.9.9, carimbo certo), mas a sequência da 9.9.9 nela só começa às 09:30 (identidadeDesde); a
+// ativação e os dois primeiros turnos são de antes. A revisão do dono e o fingerprint cobrem o transcrito inteiro,
+// então a sessão mista sai da janela e a rodada não promove. A versão instalada agora não prova o histórico.
+test('V23: sessão mista (turnos em duas versões antes e depois do resume) fica fora da janela e a rodada não promove', async (t) => {
+  const data = await fixture(t, { horaDaSessao: (index, turn) => (index === 0 && turn < 2 ? '2026-12-26T08:00:00.000Z' : '2026-12-26T10:00:00.000Z') })
+  await sessaoCarregada(data.home, ids[0], { identidadeDesde: '2026-12-26T09:30:00.000Z' })
+  await sessaoCarregada(data.home, ids[1])
+  const run = await avaliar(data, { casa: data.home })
+  assert.deepEqual(run.provenance.map((item) => item.loadedEvaluatedRelease), [false, true])
+  assert.equal(gate(run)?.passed, false)
+  assert.notEqual(run.status, 'passed')
+  assert.equal(run.trust.promotable, false)
+  assert.equal(run.metrics.sessionsOutsideLoadedWindow, 1)
+})
+
+test('V23: sem prova da sequência (readback sem identidadeDesde ou registro sem hora) a sessão não entra na janela', async (t) => {
+  const data = await fixture(t)
+  await sessaoCarregada(data.home, ids[0], { identidadeDesde: null })
+  await sessaoCarregada(data.home, ids[1])
+  assert.deepEqual((await avaliar(data, { casa: data.home })).provenance.map((item) => item.loadedEvaluatedRelease), [false, true])
+
+  const semHora = await fixture(t, { horaDaSessao: (index, turn) => (index === 1 && turn === 3 ? null : '2026-12-26T10:00:00.000Z') })
+  for (const id of ids) await sessaoCarregada(semHora.home, id)
+  const run = await avaliar(semHora, { casa: semHora.home })
+  assert.deepEqual(run.provenance.map((item) => item.loadedEvaluatedRelease), [true, false])
+  assert.notEqual(run.status, 'passed')
 })
 
 test('V23: o registro pela casa usa a própria casa como fonte do readback das sessões', async (t) => {

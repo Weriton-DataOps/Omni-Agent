@@ -10,18 +10,20 @@
 //
 // Gravar: aplicar reconta a proposta das fontes (nunca usa um plano velho), grava pelo registro de entidades
 // (campo aditivo do v2, sem coluna nem migração: a porta de migração do EN4.4 não entra) e segue o molde da volta
-// do G4: foto com hash dentro da trava antes do efeito, readback depois, volta que restaura a foto e confere o
-// hash do antes, o "depois" guardado ao lado (V19). Divergência no readback volta e deixa o destino pendente,
-// sem nova tentativa. Fontes nunca são regravadas: arquivar não apaga, veto e histórico ficam intactos.
+// do G4: foto com hash dentro da trava antes do efeito, readback na mesma trava, volta que restaura a foto e
+// confere o hash do antes, o "depois" guardado ao lado (V19). Divergência no readback (falha real de escrita,
+// não corrida) volta sob a mesma trava e deixa o destino pendente, sem nova tentativa. A volta explícita é
+// condicional (CAS): só restaura se o registro, lido sob a trava, ainda for o que a aplicação gravou; se outro
+// escritor mexeu depois (veto, decisão, fila), recusa com alvo-mudou e não perde nada. Fontes nunca são
+// regravadas: arquivar não apaga, veto e histórico ficam intactos.
 //
-// Casa real: desligada por padrão. Só com a confirmação explícita (CONFIRMACAO_CASA_REAL) e a concessão vigente
-// no avaliador único, consultado imediatamente antes do efeito; sem as duas, recusa sem gravar. O plano (só
-// leitura) segue disponível em qualquer casa.
+// Casa real: desligada por padrão, para aplicar e para voltar. Só com a confirmação explícita
+// (CONFIRMACAO_CASA_REAL) e a concessão vigente no avaliador único, consultado imediatamente antes do efeito;
+// sem as duas, recusa sem gravar. O plano (só leitura) segue disponível em qualquer casa.
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { isDeepStrictEqual } from 'node:util'
 
 import { consultarAvaliador, maquinaAtual } from './autoridade-efeito.mjs'
 import { projetarDelegacao } from './leitura-delegacoes.mjs'
@@ -295,15 +297,6 @@ async function recusaDaCasaReal(casa, { env, confirmacao, autoridade }) {
   return resposta.decisao.resultado === 'permitir' ? null : { result: 'recusado', motivo: resposta.decisao.motivo ?? 'sem-concessao' }
 }
 
-function divergenciasDoReadback(lido, gravado) {
-  const divergencias = []
-  if (!isDeepStrictEqual(lido.sanitation, gravado.saneamento)) divergencias.push('destinos')
-  for (const campo of ['entities', 'queue', 'queueArchive']) {
-    if (!isDeepStrictEqual(lido[campo], gravado.antes[campo])) divergencias.push(campo)
-  }
-  return divergencias
-}
-
 // Cobertura medida no que ficou gravado: a vetada mantida conta como vetada (V8), a lacuna como pendente.
 function itensEfetivos(itens, saneamento) {
   const gravados = new Map((saneamento?.destinations ?? []).map((d) => [d.ref, d]))
@@ -314,41 +307,34 @@ function itensEfetivos(itens, saneamento) {
 }
 
 /**
- * Aplica os destinos: reconta a proposta agora, grava (com a foto do antes, sob a trava), lê de volta e, se o
- * readback divergir, volta pela foto e deixa os destinos pendentes, sem nova tentativa. `aposGravar` só existe
- * para o ensaio da divergência. Devolve o resultado, a volta (para voltarDestinosDoSaneamento), os hashes e a
- * cobertura por destino e motivo.
+ * Aplica os destinos: reconta a proposta agora e grava (com a foto do antes, sob a trava). O readback sai de
+ * dentro da mesma trava da gravação: se divergir (falha real de escrita, não corrida), a volta pela foto também
+ * acontece sob ela e os destinos ficam pendentes, sem nova tentativa. Escritor que chega depois (veto, decisão,
+ * fila) grava por cima do que ficou gravado e nunca é desfeito aqui. `aposEscreverNaTrava` só existe para o
+ * ensaio da falha de escrita; `aposGravar`, para o ensaio do escritor concorrente (roda com a trava já solta).
+ * Devolve o resultado, a volta (para voltarDestinosDoSaneamento, com o hash do depois para a conferência), os
+ * hashes e a cobertura por destino e motivo.
  */
 export async function aplicarDestinosDoSaneamento(casa, {
-  raiz = null, at, env = process.env, confirmacao = null, autoridade = null, aposGravar = null
+  raiz = null, at, env = process.env, confirmacao = null, autoridade = null, aposGravar = null, aposEscreverNaTrava = null
 } = {}) {
   exigirAbsoluto(casa, 'casa')
   const recusa = await recusaDaCasaReal(casa, { env, confirmacao, autoridade })
   if (recusa) return recusa
   const itens = proporDestinos(await lerFontesDoSaneamento(casa), { raiz })
   const proposalFingerprint = impressaoDaProposta(itens)
-  const gravado = await gravarDestinosDoSaneamento(casa, itens, { at, proposalFingerprint })
+  const gravado = await gravarDestinosDoSaneamento(casa, itens, { at, proposalFingerprint, aposEscreverNaTrava })
   const relatorio = { proposalFingerprint, vetadasMantidas: gravado.vetadasMantidas, lacunas: gravado.lacunas }
   if (!gravado.mudou) {
     return { result: 'sem-mudanca', ...relatorio, cobertura: coberturaDosDestinos(itensEfetivos(itens, gravado.saneamento)) }
   }
   if (typeof aposGravar === 'function') await aposGravar()
-  const caminho = caminhoDoRegistroEntidades(casa)
-  let divergencias
-  try {
-    divergencias = divergenciasDoReadback(await lerRegistroEntidades(casa), gravado)
-  } catch {
-    divergencias = ['registro-ilegivel']
-  }
-  const shaDepois = existsSync(caminho) ? sha(await readFile(caminho, 'utf8')) : null
-  if (divergencias.length) {
-    const bruto = gravado.foto.ausente ? null : await readFile(gravado.foto.copia, 'utf8')
-    const volta = await restaurarRegistroEntidades(casa, { bruto, sha: gravado.foto.sha })
+  if (gravado.divergencias?.length) {
     return {
       result: 'readback-divergente',
       ...relatorio,
-      divergencias,
-      volta,
+      divergencias: gravado.divergencias,
+      volta: gravado.volta,
       pendentes: itens.filter((i) => i.destino).map((i) => i.ref),
       cobertura: coberturaDosDestinos(itensEfetivos(itens, gravado.antes.sanitation))
     }
@@ -358,18 +344,22 @@ export async function aplicarDestinosDoSaneamento(casa, {
     ...relatorio,
     gravados: gravado.gravados,
     volta: gravado.foto,
-    hashes: { antes: gravado.foto.sha, depois: shaDepois },
+    hashes: { antes: gravado.foto.sha, depois: gravado.foto.depois },
     cobertura: coberturaDosDestinos(itensEfetivos(itens, gravado.saneamento))
   }
 }
 
 const FOTO_DO_SANEAMENTO = /^improvement-entities\.antes-saneamento-[0-9TZ-]+(?:-\d)?\.json$/
+const HASH_DO_DEPOIS = /^[a-f0-9]{64}$/
 
 /**
  * Volta explícita de uma aplicação: restaura a foto do antes (ou tira o registro, se antes não existia) e lê de
- * novo. A foto precisa estar ao lado do registro e conferir com o hash guardado; senão, recusa sem mexer.
+ * novo. A foto precisa estar ao lado do registro e conferir com o hash guardado; senão, recusa sem mexer. Só
+ * volta se o registro, lido sob a trava, ainda for o que a aplicação gravou (hash `depois`): se mudou depois,
+ * recusa com alvo-mudou e nada é tocado (a decisão ativa e os destinos gravados ficam). Na casa real passa pela
+ * mesma confirmação e pelo avaliador único, consultado imediatamente antes do efeito, como o aplicar.
  */
-export async function voltarDestinosDoSaneamento(casa, volta) {
+export async function voltarDestinosDoSaneamento(casa, volta, { env = process.env, confirmacao = null, autoridade = null } = {}) {
   exigirAbsoluto(casa, 'casa')
   let bruto = null
   if (!volta?.ausente) {
@@ -381,6 +371,10 @@ export async function voltarDestinosDoSaneamento(casa, volta) {
     bruto = await readFile(copia, 'utf8')
     if (sha(bruto) !== volta.sha) return { result: 'volta-recusada', motivo: 'foto-nao-confere' }
   }
-  const restaurado = await restaurarRegistroEntidades(casa, { bruto, sha: volta?.sha ?? null })
+  if (!HASH_DO_DEPOIS.test(volta?.depois ?? '')) return { result: 'volta-recusada', motivo: 'sem-hash-do-depois' }
+  const recusa = await recusaDaCasaReal(casa, { env, confirmacao, autoridade })
+  if (recusa) return { result: 'volta-recusada', motivo: recusa.motivo }
+  const restaurado = await restaurarRegistroEntidades(casa, { bruto, sha: volta?.sha ?? null, depois: volta.depois })
+  if (restaurado.alvoMudou) return { result: 'volta-recusada', motivo: 'alvo-mudou', sha: restaurado.sha }
   return { result: restaurado.igualAoAntes ? 'voltou' : 'volta-divergente', ...restaurado }
 }
