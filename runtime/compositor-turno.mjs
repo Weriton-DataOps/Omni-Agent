@@ -82,11 +82,11 @@ export function promptDoHost(input) {
   return typeof id === 'string' && SEM_ESPACO.test(id) ? id : null
 }
 
-/** A ativação já foi entregue neste prompt (por qualquer um dos três eventos)? Nunca lança. */
-export function ativacaoJaEmitidaNoPrompt(casa, promptId, env = process.env) {
+/** A ativação já foi entregue neste prompt desta sessão (por qualquer um dos três eventos)? Nunca lança. */
+export function ativacaoJaEmitidaNoPrompt(casa, promptId, sessao, env = process.env) {
   if (!promptId) return false
   try {
-    return existeRegistroTurno(casa, Object.values(EVENTOS_DA_ATIVACAO).map((evento) => `claude-code:${evento}:${promptId}`.slice(0, 300)), env)
+    return existeRegistroTurno(casa, Object.values(EVENTOS_DA_ATIVACAO).map((evento) => `claude-code:${evento}:${promptId}`.slice(0, 300)), sessao, env)
   } catch {
     return false
   }

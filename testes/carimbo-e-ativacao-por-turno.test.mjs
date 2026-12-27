@@ -254,3 +254,22 @@ test('C30 · host sem prompt_id: a ativação continua saindo em cada evento (se
     assert.equal(comAtivacao(textos), 3, 'sem identificador do prompt não há como saber o turno: nada é suprimido')
   })
 })
+
+test('C30 · escopo da sessão: outra sessão com o mesmo prompt_id não suprime a ativação desta', async () => {
+  await comCasa(async (ctx) => {
+    const promptId = 'prompt-repetido-entre-sessoes'
+    const textosA = await emissoes(ctx, [ups(ctx, 'sessao-c30-escopo-a', '/omni:omni', promptId)])
+    assert.equal(comAtivacao(textosA), 1, 'a primeira sessão recebe a ativação')
+    const textosB = await emissoes(ctx, [skill(ctx, 'sessao-c30-escopo-b', promptId)])
+    assert.equal(comAtivacao(textosB), 1, 'o registro de outra sessão não prova que esta já recebeu a ativação')
+  })
+})
+
+test('C30 · escopo da sessão: dentro da mesma sessão o prompt_id repetido continua deduplicando', async () => {
+  await comCasa(async (ctx) => {
+    const sid = 'sessao-c30-escopo-mesma'
+    const promptId = 'prompt-da-mesma-sessao'
+    const textos = await emissoes(ctx, [ups(ctx, sid, '/omni:omni', promptId), skill(ctx, sid, promptId)])
+    assert.equal(comAtivacao(textos), 1, 'o escopo por sessão não desliga a deduplicação do próprio prompt')
+  })
+})

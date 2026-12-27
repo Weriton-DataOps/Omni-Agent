@@ -339,7 +339,7 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
     // C30: uma ativação por prompt. O marcador da sessão é gravado acima em todo evento (nada muda no
     // estado); só o texto não se repete quando outro evento do mesmo prompt já o entregou.
     const promptDoTurno = promptDoHost(input)
-    if (ativacaoJaEmitidaNoPrompt(casa, promptDoTurno, env)) return saidaVazia()
+    if (ativacaoJaEmitidaNoPrompt(casa, promptDoTurno, input.session_id, env)) return saidaVazia()
     const falhas = [...ativacao.falhas]
     const [persona, feedback] = await Promise.all([
       tentarComponente(
