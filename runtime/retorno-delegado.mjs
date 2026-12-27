@@ -67,9 +67,10 @@ export function decidirRetornoDelegado({ delegacao, delegacaoCorrente = null, ge
 // gravado continua `running`. Só o fim do executor vindo do host grava `cancelled`, com a marca
 // `host-confirmed-termination`, que é "cancelamento incerto": término confirmado não prova
 // ausência de efeito externo nem de processo filho. A leitura derivada (EN3.2) mostra os dois.
-// TODO EN5.6 (aplicacao['cancelamento-pelo-host']): parar o subagente real pela porta e ler de
-// volta o efeito e os processos filhos; só essa leitura leva "cancelamento incerto" a "cancelada"
-// (sem efeito) ou a "aguardando" (efeito achado). Até lá o X11 não está completo.
+// A leitura de volta (aplicacao['cancelamento-pelo-host'], `decidirLeituraDeVoltaCancelamento`)
+// leva "cancelamento incerto" a "cancelada" (sem efeito) ou a "aguardando" (efeito achado). O ciclo
+// legado continua `cancelled`; a leitura fica no campo livre `cancellationReadback`. Parar o
+// subagente real pela porta segue fora: o pedido espera o fim do executor vindo do host.
 export const TERMINACAO_PELO_HOST = 'host-confirmed-termination'
 
 function pedidoDeCancelamento(delegacao) {
@@ -77,13 +78,22 @@ function pedidoDeCancelamento(delegacao) {
   return Boolean(pedido) && typeof pedido === 'object' && typeof pedido.requestedAt === 'string'
 }
 
-/** Estado canônico de uma delegação gravada, lido com o pedido e a marca do término do host. */
+// Resultado gravado da leitura de volta → estado canônico.
+const LEITURA_DE_VOLTA = Object.freeze({ 'no-effect': 'cancelada', 'effect-found': 'aguardando' })
+
+function leituraDeVolta(delegacao) {
+  const leitura = delegacao?.cancellationReadback
+  if (!leitura || typeof leitura !== 'object' || typeof leitura.readAt !== 'string') return null
+  return LEITURA_DE_VOLTA[leitura.outcome] ?? null
+}
+
+/** Estado canônico de uma delegação gravada, lido com o pedido, o término do host e a leitura de volta. */
 export function estadoNoCancelamento(delegacao) {
   const gravado = delegacao?.state
   if (gravado === 'running' && pedidoDeCancelamento(delegacao)) return 'cancelamento-pedido'
   if (gravado === 'cancelled') {
     const historico = Array.isArray(delegacao.transitionHistory) ? delegacao.transitionHistory : []
-    if (historico.at(-1)?.kind === TERMINACAO_PELO_HOST) return 'cancelamento-incerto'
+    if (historico.at(-1)?.kind === TERMINACAO_PELO_HOST) return leituraDeVolta(delegacao) ?? 'cancelamento-incerto'
   }
   return estadoCanonico('delegacao', gravado)
 }
@@ -122,5 +132,48 @@ export function decidirCancelamentoDelegado({ delegacao, evento } = {}) {
     de,
     para: aplicar ? destino : null,
     gravar: aplicar ? GRAVACAO_DO_CANCELAMENTO[destino] : null
+  })
+}
+
+// Aplicador da regra `cancelamento-pelo-host` na parte da leitura de volta (EN5.6; r35 X11).
+// Depois do término confirmado pelo host, o Omni lê de volta o efeito externo e os processos
+// filhos: sem efeito, com evidência, fecha em "cancelada"; efeito achado, com motivo, vai a
+// "aguardando". Gatilho → destino → o que o consumidor grava em `cancellationReadback.outcome`.
+const DESTINO_DA_LEITURA = Object.freeze({ 'readback-sem-efeito': 'cancelada', bloqueio: 'aguardando' })
+const GRAVACAO_DA_LEITURA = Object.freeze({ cancelada: 'no-effect', aguardando: 'effect-found' })
+
+/**
+ * delegacao: registro do ciclo operacional; evento: { gatilho: readback-sem-efeito | bloqueio,
+ * origem, evidencia?, motivo? }. Devolve { decisao, motivo, de, para, gravar } com `gravar` em
+ * `no-effect` ou `effect-found`. Nunca lança e nunca grava.
+ */
+export function decidirLeituraDeVoltaCancelamento({ delegacao, evento } = {}) {
+  const de = estadoNoCancelamento(delegacao)
+  const destino = DESTINO_DA_LEITURA[evento?.gatilho]
+  if (!de || !destino) {
+    return Object.freeze({ decisao: 'recusar', motivo: 'fora-do-contrato', de: de ?? null, para: null, gravar: null })
+  }
+  // Só o incerto é lido de volta: em "aguardando" de outra origem o bloqueio não é leitura de volta.
+  if (de !== 'cancelamento-incerto') {
+    const fechada = ['cancelada', 'aguardando'].includes(de) && leituraDeVolta(delegacao) !== null
+    return Object.freeze({
+      decisao: fechada ? 'anotar' : 'recusar',
+      motivo: fechada ? 'leitura-de-volta-ja-gravada' : 'transicao-nao-permitida',
+      de,
+      para: null,
+      gravar: null
+    })
+  }
+  const veredito = decidirTransicao(
+    { perfil: 'delegacao', estado: de, geracao: 1 },
+    { para: destino, gatilho: evento.gatilho, origem: evento.origem, geracao: 1, evidencia: evento.evidencia, motivo: evento.motivo }
+  )
+  const aplicar = veredito.decisao === 'aplicar'
+  return Object.freeze({
+    decisao: veredito.decisao,
+    motivo: veredito.motivo,
+    de,
+    para: aplicar ? destino : null,
+    gravar: aplicar ? GRAVACAO_DA_LEITURA[destino] : null
   })
 }
