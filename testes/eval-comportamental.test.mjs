@@ -18,8 +18,9 @@ const ids = [
   '13aa4215-7f60-4101-ae3a-d2a14791c6a4.jsonl'
 ]
 
+// Com a hora, como no JSONL real do Claude Code: o V23 confere a sequência da identidade carregada.
 function row(type, content, sessionId) {
-  return JSON.stringify({ type, sessionId, message: { content } })
+  return JSON.stringify({ type, sessionId, timestamp: '2026-12-26T10:00:00.000Z', message: { content } })
 }
 
 async function fixture() {
@@ -208,7 +209,8 @@ test('duas sessoes reais e revisao viva local passam sem identidade externa impo
     for (const id of ids) {
       const sessionKey = createHash('sha256').update(id.replace(/\.jsonl$/, ''), 'utf8').digest('hex')
       await writeFile(join(pasta, `${sessionKey}.json`), JSON.stringify({
-        sessionKey, version: '9.9.9', payloadFingerprint: 'a'.repeat(64), integrity: 'verified'
+        sessionKey, version: '9.9.9', payloadFingerprint: 'a'.repeat(64), integrity: 'verified',
+        identidadeDesde: '2026-12-26T09:00:00.000Z'
       }), 'utf8')
     }
     const result = await avaliarRodadaComportamental({

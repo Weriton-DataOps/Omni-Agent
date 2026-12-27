@@ -123,3 +123,31 @@ test('o PreToolUse vivo continua o mesmo até o dono trocar: o SessionStart grav
     assert.equal(await readFile(global, 'utf8'), conteudoGlobal)
   } finally { await rm(raiz, { recursive: true, force: true }) }
 })
+// V23 (sessão mista): identidadeDesde marca o início da sequência contínua da mesma identidade (versão,
+// integridade, raiz e payload) na sessão. O SessionStart da retomada (com o guardião) não a reinicia se a
+// identidade for a mesma; troca de versão ou de raiz reinicia. Relógio injetado, sem sleep.
+test('V23 · identidadeDesde: a mesma identidade mantém o início; troca de versão ou de raiz reinicia, inclusive no SessionStart', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'omni-loaded-session-desde-'))
+  const raiz = join(home, 'plugin')
+  const sessao = { session_id: 'owner-session-desde' }
+  const versao = (v, fp) => async () => ({ releaseVersion: v, fingerprint: fp.repeat(64), status: 'verified' })
+  const hora = (minuto) => () => new Date(Date.UTC(2026, 11, 26, 10, minuto))
+  const iso = (minuto) => hora(minuto)().toISOString()
+  try {
+    const um = await observarRuntimeCarregado({ ...sessao, hook_event_name: 'SessionStart' }, home, raiz, { verify: versao('1.0.0', 'a'), agora: hora(1) })
+    const arquivo = join(home, 'runtime', 'loaded-sessions', `${um.sessionKey}.json`)
+    const desde = async () => JSON.parse(await readFile(arquivo, 'utf8')).identidadeDesde
+    assert.equal(await desde(), iso(1), 'a primeira observação abre a sequência')
+    await observarRuntimeCarregado({ ...sessao, hook_event_name: 'UserPromptSubmit' }, home, raiz, { verify: versao('1.0.0', 'a'), agora: hora(2) })
+    assert.equal(await desde(), iso(1), 'mesma identidade: o início fica')
+    const guardiao = async () => ({ estado: 'igual' })
+    await observarRuntimeCarregado({ ...sessao, hook_event_name: 'SessionStart' }, home, raiz, { verify: versao('1.0.0', 'a'), agora: hora(3), guardiao })
+    assert.equal(await desde(), iso(1), 'o SessionStart da retomada, na mesma identidade, não reinicia')
+    await observarRuntimeCarregado({ ...sessao, hook_event_name: 'SessionStart' }, home, raiz, { verify: versao('1.1.0', 'b'), agora: hora(4), guardiao })
+    assert.equal(await desde(), iso(4), 'retomada já na versão nova: a sequência recomeça')
+    await observarRuntimeCarregado({ ...sessao, hook_event_name: 'UserPromptSubmit' }, home, raiz, { verify: versao('1.1.0', 'b'), agora: hora(5) })
+    assert.equal(await desde(), iso(4))
+    await observarRuntimeCarregado({ ...sessao, hook_event_name: 'UserPromptSubmit' }, home, join(home, 'outra-raiz'), { verify: versao('1.1.0', 'b'), agora: hora(6) })
+    assert.equal(await desde(), iso(6), 'mesma versão em outra raiz é outra identidade')
+  } finally { await rm(home, { recursive: true, force: true }) }
+})

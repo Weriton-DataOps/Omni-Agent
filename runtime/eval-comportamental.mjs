@@ -125,6 +125,9 @@ export async function inspecionarTranscritoClaude(path, {
   let invalidLines = 0
   let boundSessionRecords = 0
   let mismatchedSessionRecords = 0
+  // V23 (sessão mista): a hora do registro mais antigo da conversa e quantos registros de conversa vêm sem hora.
+  let primeiroRegistroMs = null
+  let registrosSemHora = 0
 
   for await (const line of lines) {
     digest.update(line, 'utf8')
@@ -141,6 +144,11 @@ export async function inspecionarTranscritoClaude(path, {
     if (typeof recordSessionId === 'string' && recordSessionId) {
       boundSessionRecords += 1
       if (recordSessionId.toLowerCase() !== expectedSessionId) mismatchedSessionRecords += 1
+    }
+    if (record?.type === 'user' || record?.type === 'assistant') {
+      const ms = typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : Number.NaN
+      if (Number.isFinite(ms)) primeiroRegistroMs = primeiroRegistroMs === null ? ms : Math.min(primeiroRegistroMs, ms)
+      else registrosSemHora += 1
     }
     const text = textFrom(record?.message?.content)
     if (!activated && isOwnerTurn(record) && ACTIVATION.test(text)) {
@@ -181,6 +189,8 @@ export async function inspecionarTranscritoClaude(path, {
     toolUses,
     delegations,
     invalidLines,
+    primeiroRegistroEm: primeiroRegistroMs === null ? null : new Date(primeiroRegistroMs).toISOString(),
+    registrosSemHora,
     sessionBound: true,
     trustedRoot: true
   }
@@ -255,7 +265,19 @@ function reciboInternoRevisao(binding, human) {
 // mesma versão e a mesma impressão do payload, com integridade verificada. O carimbo do C2 é a identidade que
 // a sessão ativada recebeu e manda sobre a observação mais recente; sem readback (ou sem casa), a release
 // pode estar instalada, mas não está provada carregada: a sessão fica fora da janela e a rodada não promove.
-async function sessaoCarregouRelease(casa, sessionId, release, integrity) {
+//
+// Sessão mista (V23): o readback é o do último turno, mas o transcrito soma todos os turnos, inclusive os de
+// outra versão antes de uma retomada. A revisão do dono e o fingerprint do transcrito cobrem a conversa inteira,
+// então contar só uma janela deixaria a revisão sobre turnos não provados: a sessão mista sai da promoção. Ela
+// só conta se a observação e o carimbo são a release avaliada e se todo registro de conversa tem hora igual ou
+// posterior a identidadeDesde (início da sequência contínua dessa identidade na sessão, release-session.mjs).
+// Sem identidadeDesde, ou com registro sem hora, a sessão não está provada.
+const mesmaRelease = (identidade, release, integrity) => Boolean(identidade) && typeof identidade === 'object' &&
+  identidade.integrity === 'verified' &&
+  typeof release?.version === 'string' && identidade.version === release.version &&
+  /^[a-f0-9]{64}$/.test(integrity?.fingerprint ?? '') && identidade.payloadFingerprint === integrity.fingerprint
+
+async function sessaoCarregouRelease(casa, sessionId, release, integrity, sessao) {
   if (!isAbsolute(casa ?? '') || !sessionId) return false
   let lido
   try {
@@ -263,11 +285,11 @@ async function sessaoCarregouRelease(casa, sessionId, release, integrity) {
   } catch {
     return false
   }
-  const identidade = lido?.carimbo && typeof lido.carimbo === 'object' ? lido.carimbo : lido
-  return Boolean(identidade) &&
-    identidade.integrity === 'verified' &&
-    typeof release?.version === 'string' && identidade.version === release.version &&
-    /^[a-f0-9]{64}$/.test(integrity?.fingerprint ?? '') && identidade.payloadFingerprint === integrity.fingerprint
+  if (lido?.carimbo && typeof lido.carimbo === 'object' && !mesmaRelease(lido.carimbo, release, integrity)) return false
+  if (!mesmaRelease(lido, release, integrity)) return false
+  const desde = typeof lido.identidadeDesde === 'string' ? Date.parse(lido.identidadeDesde) : Number.NaN
+  const primeiro = typeof sessao?.primeiroRegistroEm === 'string' ? Date.parse(sessao.primeiroRegistroEm) : Number.NaN
+  return Number.isFinite(desde) && Number.isFinite(primeiro) && sessao.registrosSemHora === 0 && primeiro >= desde
 }
 
 export async function avaliarRodadaComportamental({
@@ -292,8 +314,8 @@ export async function avaliarRodadaComportamental({
       trustedRoots: trustedTranscriptRoots
     }))
   )
-  const loadedWindow = await Promise.all(uniquePaths.map((path) =>
-    sessaoCarregouRelease(casa, basename(path, '.jsonl').toLowerCase(), release, integrity)
+  const loadedWindow = await Promise.all(uniquePaths.map((path, index) =>
+    sessaoCarregouRelease(casa, basename(path, '.jsonl').toLowerCase(), release, integrity, sessions[index])
   ))
   const uniqueSessions = new Set(sessions.map((item) => item.sessionFingerprint)).size
   const totals = sessions.reduce((sum, item) => ({
