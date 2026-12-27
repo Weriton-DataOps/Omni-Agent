@@ -1776,6 +1776,28 @@ export async function verificarEFecharDelegacaoFalha(casa, id, {
   })
 }
 
+// EN5.11 r2 (09·A2, escopo) · De onde vieram as ocorrências da candidata. Só conta o ID do registro de
+// projetos (formato do contrato omni-percepcao-projetos-v1) que o próprio produtor resolveu pela porta de
+// percepção; ocorrência sem ele, ou anterior a este campo, é não identificada. A candidata segue agregando
+// pelo enunciado: quem decide o escopo da lição é aprenderMelhoria, que só dá projeto a um projeto único sem
+// ocorrência não identificada. Campo aditivo e opcional, como patternId: a raiz antiga o preserva.
+const ID_PROJETO_DO_REGISTRO = /^projeto-[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$/
+function projetoDaProveniencia(provenance) {
+  if (provenance === undefined || provenance === null || provenance.projectId === undefined || provenance.projectId === null) return null
+  if (!ID_PROJETO_DO_REGISTRO.test(String(provenance.projectId))) {
+    throw new Error('Projeto de origem da melhoria fora do contrato do registro.')
+  }
+  return provenance.projectId
+}
+function somarProveniencia(atual, projectId, ocorrenciasAnteriores) {
+  const base = atual && Array.isArray(atual.projectIds) && Number.isInteger(atual.unidentified)
+    ? atual
+    : { projectIds: [], unidentified: ocorrenciasAnteriores }
+  if (!projectId) return { projectIds: [...base.projectIds], unidentified: base.unidentified + 1 }
+  // Limite de 20: com mais de um projeto o escopo já é ambíguo, e o corte mantém isso.
+  return { projectIds: [...new Set([...base.projectIds, projectId])].slice(-20), unidentified: base.unidentified }
+}
+
 export async function proporMelhoriaOperacional(casa, input, { at } = {}) {
   const category = textoSeguro(input?.category, 80)
   const destination = textoSeguro(input?.destination, 80)
@@ -1793,6 +1815,7 @@ export async function proporMelhoriaOperacional(casa, input, { at } = {}) {
   if (patternId !== null && !/^failure-pattern-[A-Za-z0-9-]{1,80}$/.test(String(patternId))) {
     throw new Error('Padrao de falha de origem da melhoria fora do contrato.')
   }
+  const projetoDoProdutor = projetoDaProveniencia(input?.provenance)
   // EN5.10 (V8): decisão do dono (veto ou rejeição) segura a melhoria pela entidade: ocorrência nova não
   // reforça e a candidata despejada pelo slice da retenção não renasce. Sem conferir, nada é proposto.
   let decisaoDoDono
@@ -1813,6 +1836,7 @@ export async function proporMelhoriaOperacional(casa, input, { at } = {}) {
         return { result: 'duplicate-evidence', candidate: existing }
       }
       if (sourceRef) existing.sourceRefs = [...existing.sourceRefs, sourceRef].slice(-MAX_IMPROVEMENT_SOURCE_REFS)
+      existing.scopeProvenance = somarProveniencia(existing.scopeProvenance, projetoDoProdutor, existing.occurrences)
       existing.occurrences += 1
       if (existing.status === 'observing' && existing.occurrences >= policy.improvement.minimumOccurrencesReady) {
         existing.transitionHistory.push({
@@ -1835,6 +1859,7 @@ export async function proporMelhoriaOperacional(casa, input, { at } = {}) {
       statement,
       ...(patternId !== null ? { patternId } : {}),
       sourceRefs: sourceRef ? [sourceRef] : [],
+      scopeProvenance: somarProveniencia(null, projetoDoProdutor, 0),
       status: 'observing',
       occurrences: 1,
       artifact: null,

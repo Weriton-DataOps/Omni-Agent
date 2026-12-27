@@ -12,6 +12,8 @@ import {
 import { lerCicloOperacional } from '../runtime/ciclo-operacional.mjs'
 import { lerFalhas, registrarFalha } from '../runtime/falhas.mjs'
 import { tratarHook } from '../runtime/hook-contexto.mjs'
+import { maquinaDoContrato } from '../runtime/percepcao/normalizar.mjs'
+import { registrarProjeto } from '../runtime/percepcao/projetos.mjs'
 
 // Códigos estáveis no caminho do árbitro e do observador de prompt (anexo do EN3.4; uso real de
 // 25/12: "arbitro-automacoes: Error" num UserPromptSubmit de 7,1 s e, às 03:02Z,
@@ -164,6 +166,9 @@ test('observador de prompt: a trava do store de melhorias ocupada chega ao campo
   const ambiente = await sessaoAtiva('omni-codigo-observador-melhorias-')
   const trava = join(ambiente.casa, 'runs', 'operational-improvement-automation.lock')
   try {
+    // EN5.11 r2: a pasta do turno está no registro, então o produtor manda o projeto e a lição tem escopo
+    // (sem ele, a lição ficaria fora e o store de melhorias nem seria tocado).
+    await registrarProjeto(ambiente.casa, { nome: 'Codigos Estaveis', caminhos: [{ maquina: maquinaDoContrato(), caminho: ambiente.raiz }] })
     // Primeira correção task-not-started (destino procedure): a candidata fica observando.
     const primeira = await tratarHook(pedido(ambiente, 'Voce nao rodou o teste sintetico de ontem.'), ambiente.env)
     assert.doesNotMatch(texto(primeira), /observador-prompt-operacional:|aprendizado-operacional:/u)

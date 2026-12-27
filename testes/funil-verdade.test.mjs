@@ -81,7 +81,8 @@ async function limpar(...pastas) {
 }
 
 async function candidataPronta(casa, destination, statement, minuto = 0) {
-  const entrada = { category: 'funil-verdade', destination, statement }
+  // EN5.11 r2: com o projeto do produtor nas duas ocorrências a lição tem escopo; sem ele ficaria fora.
+  const entrada = { category: 'funil-verdade', destination, statement, provenance: { projectId: 'projeto-ficticio-funil' } }
   await proporMelhoriaOperacional(casa, entrada, { at: AT(minuto) })
   const pronta = await proporMelhoriaOperacional(casa, entrada, { at: AT(minuto) })
   assert.equal(pronta.candidate.status, 'ready')

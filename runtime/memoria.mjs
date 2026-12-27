@@ -1269,22 +1269,69 @@ export const ORIGENS_DE_APRENDIZADO = Object.freeze(['self-heuristic', 'owner-si
  * escopo não volta por aqui, nem com ocorrência nova nem por reprocessamento: a evidência nova fica na
  * proposta (a candidata do ciclo) e só uma decisão expressa do dono (comando explícito) a reativa.
  */
-export function registrarAprendizado(casa, { text, type = 'procedural', scope, reference, reasons, expiresAt = null, origin = null, hypothesis = false }) {
+export function registrarAprendizado(casa, { text, type = 'procedural', scope, reference, reasons, expiresAt = null, origin = null, hypothesis = false, aguardaRecibo = false }) {
   if (!/^[a-f0-9]{64}$/.test(reference || '') || !Array.isArray(reasons) || !reasons.length) throw new Error('Aprendizado sem proveniencia.')
   if (!['procedural', 'episodic', 'semantic'].includes(type) || !scope || !SCOPE_TYPES.has(scope.type)) throw new Error('Escopo de aprendizado invalido.')
   if (origin !== null && !ORIGENS_DE_APRENDIZADO.includes(origin)) throw new Error('Origem de aprendizado invalida.')
   if (origin === 'self-heuristic' && hypothesis !== true) throw new Error('Heuristica propria nao confirma aprendizado.')
+  // EN5.11 r2 (09·A2): recibo antes do efeito. A lição que espera o recibo vetável nasce pendente (fora da
+  // recuperação, que só lê confirmada) e só confirmarAprendizadoComRecibo a confirma, com o recibo na mão.
+  const pendente = hypothesis || aguardaRecibo === true
   return registrar(casa, {
     text, type, scope, source: 'runtime-attributed-learning-v1',
-    status: hypothesis ? 'candidate' : 'confirmed',
+    status: pendente ? 'candidate' : 'confirmed',
     confidence: hypothesis ? 0.5 : 0.85, importance: 0.82, expiresAt,
     ...(origin ? { origin } : {}),
     validation: hypothesis
       ? { status: 'pending', reasons: ['self-heuristic-hypothesis', 'requires-external-evidence', 'not-an-authority-grant', ...reasons] }
-      : { status: 'confirmed', reasons: ['automatic-useful-learning', 'not-an-authority-grant', ...reasons] },
+      : pendente
+        ? { status: 'pending', reasons: [AGUARDA_RECIBO, 'automatic-useful-learning', 'not-an-authority-grant', ...reasons] }
+        : { status: 'confirmed', reasons: ['automatic-useful-learning', 'not-an-authority-grant', ...reasons] },
     evidenceKind: 'attributed-learning', evidenceRef: reference,
     vetoSegura: true
   })
+}
+
+/** Motivo da lição atribuída que espera o recibo vetável para valer (EN5.11 r2). */
+export const AGUARDA_RECIBO = 'awaiting-veto-receipt'
+const RECIBO_DA_MEMORIA = /^receipt-[A-Za-z0-9-]{1,80}$/
+
+/**
+ * EN5.11 r2 (09·A2) · Confirma a lição atribuída pendente só com o recibo vetável já gravado (o id dele fica no
+ * motivo da validação). Não confirma memória de outra fonte, a que não espera recibo, nem a que o dono já
+ * descartou ou marcou obsoleta no mesmo escopo e texto (o veto segura). Idempotente: a já confirmada volta
+ * como 'already-confirmed'. Falha de trava ou gravação lança: quem chama mantém a lição pendente.
+ */
+export async function confirmarAprendizadoComRecibo(casa, memoryId, receiptId) {
+  if (typeof memoryId !== 'string' || !memoryId || !RECIBO_DA_MEMORIA.test(receiptId ?? '')) {
+    throw new Error('Confirmacao de aprendizado sem memoria ou recibo verificavel.')
+  }
+  const liberar = await adquirirTrava(casa)
+  try {
+    const carregada = await carregarSemTrava(casa)
+    const memoria = carregada.memory
+    const confirmada = memoria.confirmed.find((item) => item.id === memoryId)
+    if (confirmada) return { result: 'already-confirmed', memory: confirmada }
+    const item = memoria.candidates.find((memory) => memory.id === memoryId)
+    if (!item || item.source !== 'runtime-attributed-learning-v1' || !(item.validation?.reasons ?? []).includes(AGUARDA_RECIBO)) {
+      return { result: item ? 'not-awaiting-receipt' : 'not-found', memory: null }
+    }
+    if (temContraevidencia(memoria, item)) return { result: 'owner-veto-holds', memory: null }
+    const agora = new Date().toISOString()
+    memoria.candidates = memoria.candidates.filter((memory) => memory.id !== memoryId)
+    item.status = 'confirmed'
+    item.updatedAt = agora
+    item.lastValidatedAt = agora
+    item.validation = {
+      status: 'confirmed',
+      reasons: [...item.validation.reasons.filter((motivo) => motivo !== AGUARDA_RECIBO), `veto-receipt:${receiptId}`]
+    }
+    memoria.confirmed = [...memoria.confirmed, item]
+    await gravar(casa, memoria)
+    return { result: 'confirmed', memory: item }
+  } finally {
+    await liberar()
+  }
 }
 
 export async function decidirCandidata(casa, id, decision) {

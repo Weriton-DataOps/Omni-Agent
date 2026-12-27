@@ -50,7 +50,8 @@ test('trecho inventado não entra; falha real gera lição sem fingir sucesso', 
 test('cinco lições ativadas não exigem Git limpo, release ou nova autorização; código não é promovido', () => fixture(async casa => {
   const candidates = []
   for (let n = 0; n < 5; n++) {
-    const lesson = { category: 'owner-correction', destination: n % 2 ? 'eval' : 'procedure', statement: `Conferir evidência da etapa ${n} e preservar efeitos existentes antes de repetir a execução.` }
+    // EN5.11 r2: o projeto que o produtor real da correção do dono (observarPrompt) manda; sem ele, escopo ambíguo.
+    const lesson = { category: 'owner-correction', destination: n % 2 ? 'eval' : 'procedure', statement: `Conferir evidência da etapa ${n} e preservar efeitos existentes antes de repetir a execução.`, provenance: { projectId: 'projeto-ficticio-resultados' } }
     await proporMelhoriaOperacional(casa, lesson)
     candidates.push((await proporMelhoriaOperacional(casa, lesson)).candidate.id)
   }

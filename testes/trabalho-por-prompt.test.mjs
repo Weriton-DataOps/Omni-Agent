@@ -65,7 +65,8 @@ async function repositorioComRegras() {
 }
 
 async function propor(casa, statement, destination = 'procedure') {
-  const input = { category: 'owner-correction', destination, statement }
+  // EN5.11 r2: o projeto que o produtor real da correção do dono manda; sem ele, escopo ambíguo e nenhuma lição.
+  const input = { category: 'owner-correction', destination, statement, provenance: { projectId: 'projeto-ficticio-por-prompt' } }
   await proporMelhoriaOperacional(casa, input)
   return (await proporMelhoriaOperacional(casa, input)).candidate
 }

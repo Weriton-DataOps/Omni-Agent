@@ -415,6 +415,11 @@ export async function observarPrompt(casa, input) {
     registrarDegradacao(casa, 'percepcao.porta', erro)
     return null
   })
+  // EN5.11 r2 (09·A2): o contexto do produtor viaja na candidata. Só o projeto que a porta resolveu pelo
+  // registro (estado 'resolvido'); desconhecido, ambíguo ou porta em falha seguem sem identidade.
+  const proveniencia = percepcao?.envelope?.projetoEstado === 'resolvido' && percepcao.envelope.projeto
+    ? { projectId: percepcao.envelope.projeto }
+    : null
   // A aplicação no turno atual não depende de os stores de aprendizado
   // estarem graváveis. Persistência e promoção continuam best-effort e gated.
   const immediateCorrectionIds = detectedCorrections.map((item) => item.id)
@@ -457,6 +462,7 @@ export async function observarPrompt(casa, input) {
         category: 'owner-personality-feedback',
         destination: 'personality',
         statement: route.statement,
+        provenance: proveniencia,
         sourceRef: {
           kind: 'personality-feedback',
           candidateId: signal.candidateId,
@@ -498,7 +504,8 @@ export async function observarPrompt(casa, input) {
         category: 'owner-correction',
         destination: correction.destination,
         statement: correction.statement,
-        patternId: failure.pattern?.id ?? null
+        patternId: failure.pattern?.id ?? null,
+        provenance: proveniencia
       })
       let materialization = null
       if (improvement.candidate?.status === 'ready') {

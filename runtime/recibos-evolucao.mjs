@@ -158,7 +158,12 @@ export async function lerRecibos(casa) {
   }
 }
 
-export async function registrarRecibo(casa, entrada, { at } = {}) {
+/**
+ * Grava um recibo. EN5.11 r2: com `unico`, o recibo é um por alvo de reversão (mesmo tipo, estratégia e ref),
+ * conferido sob a trava do ledger: dois fluxos concorrentes que pedem o mesmo recibo recebem o mesmo, e o
+ * existente volta como está (inclusive vetado ou revertido; quem chama confere o status).
+ */
+export async function registrarRecibo(casa, entrada, { at, unico = false } = {}) {
   const recibo = {
     id: `receipt-${randomUUID()}`,
     kind: TIPOS_RECIBO.includes(entrada?.kind) ? entrada.kind : (() => {
@@ -178,6 +183,11 @@ export async function registrarRecibo(casa, entrada, { at } = {}) {
   const release = await adquirirTrava(casa)
   try {
     const store = carregarSobTrava(casa)
+    if (unico) {
+      const existente = store.receipts.find((item) => item.kind === recibo.kind &&
+        item.revert?.strategy === recibo.revert.strategy && item.revert?.ref === recibo.revert.ref)
+      if (existente) return existente
+    }
     store.receipts.push(recibo)
     gravar(casa, store, at)
   } finally {
