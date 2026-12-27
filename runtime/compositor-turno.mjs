@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 
 import { buildHookTurnContext } from '../dist/application/build-turn-context/build-hook-context.js'
 import { maquinaAtual, registrarDegradacao } from './casa/banco.mjs'
-import { gravarRegistroTurno } from './casa/loja-registro-turno.mjs'
+import { existeRegistroTurno, gravarRegistroTurno } from './casa/loja-registro-turno.mjs'
 import { lerIdentidadeDaRaiz } from './identidade-raiz.mjs'
 import { lerPersonalidadeAtiva } from './personalidade.mjs'
 
@@ -63,6 +63,32 @@ export function gravarRegistroDoTurno(casa, registro, env = process.env) {
   } catch (erro) {
     registrarDegradacao(casa, 'registro-turno.gravar', erro, env)
     return { gravado: false, motivo: 'falha-na-gravacao' }
+  }
+}
+
+// C30: a ativação chega por até três eventos do mesmo prompt (UserPromptSubmit, UserPromptExpansion e
+// PreToolUse da Skill), em qualquer ordem. O registro por turno de quem entregou primeiro, com o
+// `prompt_id` do host no id do evento, é a prova de "já emitida neste prompt". Sem prompt_id não há turno
+// para comparar e nada é suprimido; a consulta que falha também não suprime (a ativação sai).
+export const EVENTOS_DA_ATIVACAO = Object.freeze({
+  UserPromptSubmit: 'user-prompt-activation',
+  UserPromptExpansion: 'prompt-expansion-activation',
+  PreToolUse: 'skill-activation'
+})
+
+/** O `prompt_id` que o host manda em todo evento do mesmo prompt, ou null. */
+export function promptDoHost(input) {
+  const id = input?.prompt_id
+  return typeof id === 'string' && SEM_ESPACO.test(id) ? id : null
+}
+
+/** A ativação já foi entregue neste prompt (por qualquer um dos três eventos)? Nunca lança. */
+export function ativacaoJaEmitidaNoPrompt(casa, promptId, env = process.env) {
+  if (!promptId) return false
+  try {
+    return existeRegistroTurno(casa, Object.values(EVENTOS_DA_ATIVACAO).map((evento) => `claude-code:${evento}:${promptId}`.slice(0, 300)), env)
+  } catch {
+    return false
   }
 }
 

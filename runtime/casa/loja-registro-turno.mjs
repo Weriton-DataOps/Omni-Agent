@@ -48,6 +48,14 @@ export function listarRegistrosTurno(casa, env = process.env, { sessao } = {}) {
   }, env)
 }
 
+/** C30: algum destes eventos já tem registro? (a ativação já entregue neste prompt). Só leitura. */
+export function existeRegistroTurno(casa, eventoIds, env = process.env) {
+  if (!Array.isArray(eventoIds) || eventoIds.length === 0) return false
+  return comBancoDaCasa(casa, 'omni', (db) => db.prepare(
+    `SELECT 1 FROM registro_turnos WHERE evento_id IN (${eventoIds.map(() => '?').join(', ')}) LIMIT 1`
+  ).get(...eventoIds) !== undefined, env)
+}
+
 /** Quantos turnos têm registro (uso real: turnos com registro na janela, contagem no omni.db). */
 export function contarRegistrosTurno(casa, env = process.env, { desde = null } = {}) {
   return comBancoDaCasa(casa, 'omni', (db) => (desde === null
