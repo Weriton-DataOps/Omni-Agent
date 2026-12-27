@@ -40,6 +40,18 @@ definida por `OMNI_HOME`.
 - candidata só é promovida após validação;
 - conversa comum não é persistida automaticamente.
 
+## Régua das lições (EN5.11)
+
+A lição que o runtime ativa sozinho (`runtime-attributed-learning-v1`) nasce com escopo declarado,
+validade (`expiresAt`, 90 dias), origem (`origin`) e evidência que a liga à candidata, e ganha um recibo
+vetável (`memory-confirm`, reversão `memory-unconfirm`) uma vez, na transição.
+
+- origem `self-heuristic` (o Omni julgando a própria resposta) nunca confirma: fica candidata pendente,
+  à espera de evidência externa ao assistente;
+- o veto do dono segura: a frase descartada ou marcada obsoleta no mesmo escopo não volta por ocorrência
+  nova nem por reprocessamento; a evidência nova fica na proposta, e só uma decisão expressa do dono a
+  reativa, com o histórico do veto preservado.
+
 ## Importação
 
 Arquivos antigos nunca entram em lote. Cada item deve passar por classificação, escopo, evidência,

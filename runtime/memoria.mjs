@@ -1104,6 +1104,11 @@ async function registrar(casa, entrada) {
       return { result: 'reinforced', memory: existente }
     }
 
+    // EN5.11 (09·A3, A28): para o aprendizado atribuído, o veto do dono no arquivo (descartada ou obsoleta,
+    // mesmo escopo e texto) segura o registro novo; nada é gravado e nenhuma ocorrência é somada.
+    if (entrada.vetoSegura === true && temContraevidencia(memoria, { scope: entrada.scope, text })) {
+      return { result: 'owner-veto-holds', memory: null }
+    }
     const agora = new Date().toISOString()
     const vigente = versaoVigenteQueSubstitui(memoria, key)
     const item = {
@@ -1114,6 +1119,7 @@ async function registrar(casa, entrada) {
       scope: entrada.scope,
       text,
       source: entrada.source,
+      ...(entrada.origin ? { origin: entrada.origin } : {}),
       status: vigente ? 'candidate' : entrada.status,
       confidence: entrada.confidence,
       importance: entrada.importance ?? importanciaPadrao(entrada.type),
@@ -1253,15 +1259,31 @@ export function registrarMemoriaAnalisada(casa, analise) {
   })
 }
 
-/** Validated, attributed learning is usable immediately; it never grants authority. */
-export function registrarAprendizado(casa, { text, type = 'procedural', scope, reference, reasons, expiresAt = null }) {
+// EN5.11 (09·A1, A2) · Origem do aprendizado atribuído. self-heuristic = o Omni julgando a própria resposta:
+// nunca confirma sem evidência externa ao assistente, só fica como hipótese (candidata pendente).
+export const ORIGENS_DE_APRENDIZADO = Object.freeze(['self-heuristic', 'owner-signal', 'tool-evidence', 'verified-procedure', 'runtime-observation'])
+
+/**
+ * Validated, attributed learning is usable immediately; it never grants authority.
+ * EN5.11 (09·A3, A28): o veto do dono segura. A frase que o dono já descartou ou marcou obsoleta no mesmo
+ * escopo não volta por aqui, nem com ocorrência nova nem por reprocessamento: a evidência nova fica na
+ * proposta (a candidata do ciclo) e só uma decisão expressa do dono (comando explícito) a reativa.
+ */
+export function registrarAprendizado(casa, { text, type = 'procedural', scope, reference, reasons, expiresAt = null, origin = null, hypothesis = false }) {
   if (!/^[a-f0-9]{64}$/.test(reference || '') || !Array.isArray(reasons) || !reasons.length) throw new Error('Aprendizado sem proveniencia.')
   if (!['procedural', 'episodic', 'semantic'].includes(type) || !scope || !SCOPE_TYPES.has(scope.type)) throw new Error('Escopo de aprendizado invalido.')
+  if (origin !== null && !ORIGENS_DE_APRENDIZADO.includes(origin)) throw new Error('Origem de aprendizado invalida.')
+  if (origin === 'self-heuristic' && hypothesis !== true) throw new Error('Heuristica propria nao confirma aprendizado.')
   return registrar(casa, {
-    text, type, scope, source: 'runtime-attributed-learning-v1', status: 'confirmed',
-    confidence: 0.85, importance: 0.82, expiresAt,
-    validation: { status: 'confirmed', reasons: ['automatic-useful-learning', 'not-an-authority-grant', ...reasons] },
-    evidenceKind: 'attributed-learning', evidenceRef: reference
+    text, type, scope, source: 'runtime-attributed-learning-v1',
+    status: hypothesis ? 'candidate' : 'confirmed',
+    confidence: hypothesis ? 0.5 : 0.85, importance: 0.82, expiresAt,
+    ...(origin ? { origin } : {}),
+    validation: hypothesis
+      ? { status: 'pending', reasons: ['self-heuristic-hypothesis', 'requires-external-evidence', 'not-an-authority-grant', ...reasons] }
+      : { status: 'confirmed', reasons: ['automatic-useful-learning', 'not-an-authority-grant', ...reasons] },
+    evidenceKind: 'attributed-learning', evidenceRef: reference,
+    vetoSegura: true
   })
 }
 

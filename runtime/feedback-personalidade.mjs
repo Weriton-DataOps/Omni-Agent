@@ -603,16 +603,52 @@ function persistentAdjustment(store) {
   }
 }
 
+// EN5.11 (09·A4, A29; L3 parte 2) · Dimensão e polaridade de cada diretiva, do mesmo dicionário de motivos.
+const DIRECTIVE_AXIS = Object.freeze(Object.fromEntries(Object.entries(DIRECTIVE_BY_REASON).map(([reason, directive]) => [
+  directive,
+  { dimension: REASON_DIMENSIONS[reason], polarity: candidateKey({ personaId: '' }, reason).polarity }
+])))
+
+/**
+ * A diretiva explícita e permanente do dono não é revogada por aprovação posterior (que vale para o turno
+ * dela) nem por contexto: na mesma dimensão, a direção aprendida de polaridade oposta sai do bloco
+ * persistente, e a resolução fica sinalizada com a regra de autoridade. Nunca saem ordens opostas juntas.
+ */
+function resolveAgainstExplicit(learned, explicit) {
+  const explicitByDimension = new Map()
+  for (const directive of explicit) {
+    const axis = DIRECTIVE_AXIS[directive]
+    if (axis && !explicitByDimension.has(axis.dimension)) explicitByDimension.set(axis.dimension, { directive, ...axis })
+  }
+  const kept = []
+  const resolvedConflicts = []
+  for (const directive of learned) {
+    const axis = DIRECTIVE_AXIS[directive]
+    const owner = axis ? explicitByDimension.get(axis.dimension) : null
+    if (owner && owner.polarity !== axis.polarity) {
+      resolvedConflicts.push({ dimension: axis.dimension, kept: owner.directive, dropped: directive, rule: 'explicit-owner-directive-prevails' })
+      continue
+    }
+    kept.push(directive)
+  }
+  return { kept, resolvedConflicts }
+}
+
 async function snapshot(store, casa) {
   const continuity = await readPersonalityContinuity(casa)
   const adjustment = persistentAdjustment(store)
+  if (!continuity.length) {
+    return { counts: summarize(store), candidates: store.candidates, persistentAdjustment: adjustment }
+  }
+  const { kept, resolvedConflicts } = resolveAgainstExplicit(adjustment?.directives ?? [], continuity)
   return {
     counts: summarize(store),
     candidates: store.candidates,
-    persistentAdjustment: continuity.length ? {
+    persistentAdjustment: {
       ...(adjustment ?? { scope: 'owner-continuity-correction', reversible: true, candidateIds: [] }),
-      directives: [...new Set([...(adjustment?.directives ?? []), ...continuity])]
-    } : adjustment
+      directives: [...new Set([...kept, ...continuity])],
+      ...(resolvedConflicts.length ? { resolvedConflicts } : {})
+    }
   }
 }
 

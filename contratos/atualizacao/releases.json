@@ -709,6 +709,12 @@
         "C2 e C30: o carimbo do runtime carregado sai só em sessão ativada, no primeiro prompt dela ou quando muda a versão, a integridade ou a raiz executada; a marca do que já saiu fica no readback da sessão, e o SessionStart nunca emite, para o primeiro prompt depois da compactação trazer o carimbo de volta. A ativação sai uma vez por prompt: o primeiro evento que a entrega grava o registro do turno pelo prompt_id do host e os outros eventos do mesmo prompt ficam em silêncio. Sem prompt_id nada é suprimido, e o caminho em que só chega a chamada da skill continua entregando a ativação.",
         "C30, escopo da sessão: a consulta que evita repetir a ativação no mesmo prompt procura só os registros da própria sessão, e a chave da ativação no registro passa a levar a sessão junto com o id do prompt, na consulta e na gravação; outra sessão com o mesmo id de prompt não suprime nem colide, e sem sessão nada é suprimido."
       ]
+    },
+    {
+      "version": "0.47.0",
+      "changes": [
+        "Régua das lições (EN5.11): a heurística do Omni sobre a própria resposta fica hipótese, com origem declarada, e nunca confirma lição nem infla a contagem; a lição ativada nasce com escopo declarado, validade de 90 dias, origem, evidência ligada à candidata e recibo vetável emitido uma vez; o veto do dono segura, então a lição descartada ou obsoleta não volta com sinal novo nem por reprocessamento, e só o comando expresso do dono a reativa sem apagar o histórico; a diretiva explícita permanente vence o par oposto de turno, com o conflito resolvido sinalizado; e as formas de \"só nesta sessão\" ditas pelo dono não viram memória persistente (M6 pelo caminho real do hook)."
+      ]
     }
   ]
 }

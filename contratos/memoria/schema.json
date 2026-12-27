@@ -84,6 +84,7 @@
         "projectId": { "type": ["string", "null"], "minLength": 1 },
         "text": { "type": "string", "minLength": 1 },
         "source": { "type": "string", "minLength": 1 },
+        "origin": { "enum": ["self-heuristic", "owner-signal", "tool-evidence", "verified-procedure", "runtime-observation"] },
         "status": { "enum": ["confirmed", "candidate"] },
         "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
         "importance": { "type": "number", "minimum": 0, "maximum": 1 },

@@ -32,6 +32,7 @@ import { criarSolicitacaoDelegacao } from './porta-delegacao.mjs'
 import { cancelamentosSemLeituraDeVolta } from './leitura-delegacoes.mjs'
 import { aprenderMelhoria, enunciadoDaLicao, referenciaDaLicao } from './aprendizado-resultados.mjs'
 import { retirarAprendizadoAtribuido } from './memoria.mjs'
+import { lerRecibos, registrarRecibo } from './recibos-evolucao.mjs'
 import { registrarDegradacao } from './casa/banco.mjs'
 import {
   capturarBaselineReleaseOperacional,
@@ -660,6 +661,36 @@ function novoJob(candidate, state, timestamp) {
   }
 }
 
+/**
+ * EN5.11 (09·A2) · Recibo vetável da lição (recibo-com-veto): uma vez por memória, com a reversão
+ * memory-unconfirm, que marca a lição obsoleta, e o veto passa a segurar (registrarAprendizado). Só a lição
+ * da régua (com origem declarada) ganha recibo; a memória do dono e a lição legada não. O ledger só é lido
+ * se houver lição assim; a que ficou sem recibo (ledger ocupado) recebe o dela na próxima ativação, e a
+ * falha vai às degradações da casa, nunca some.
+ */
+async function garantirRecibosDasLicoes(casa, itens) {
+  const daRegua = itens.filter(({ receipt }) => receipt?.origin)
+  if (!daRegua.length) return
+  try {
+    const { receipts } = await lerRecibos(casa)
+    const comRecibo = new Set(receipts.filter((item) => item.kind === 'memory-confirm').map((item) => item.revert?.ref))
+    for (const { candidate, receipt } of daRegua) {
+      if (comRecibo.has(receipt.memoryId)) continue
+      await registrarRecibo(casa, {
+        kind: 'memory-confirm',
+        summary: `Aprendi sozinho uma lição operacional: "${String(candidate.statement ?? '').slice(0, 180)}"`,
+        reason: `Candidata ${candidate.id} com ${candidate.occurrences} ocorrências, origem ${receipt.origin}; ` +
+          `vale até ${receipt.expiresAt ?? 'sem data'}. O veto tira a lição de uso e ela não volta sozinha.`,
+        subjectId: receipt.memoryId,
+        revert: { strategy: 'memory-unconfirm', ref: receipt.memoryId }
+      })
+      comRecibo.add(receipt.memoryId)
+    }
+  } catch (erro) {
+    registrarDegradacao(casa, 'aprendizado.recibo-licao', erro)
+  }
+}
+
 /** Persist useful knowledge now, without a Git release or another owner approval.
  * Never call a learned procedure a loaded code fix. Existing artifacts/audits stay intact.
  * V3 (EN3.8): virar lição (09) não tira o artefato da fila do 10. O recibo da lição é anexado ao
@@ -793,6 +824,7 @@ export async function ativarAprendizadosOperacionais(casa, {
       })
     }
   }
+  await garantirRecibosDasLicoes(casa, receipts.filter((item) => !vetadasNoFim.includes(item)))
   if (falhasDeRetirada.length) {
     const erro = new Error(`A retirada da lição vetada falhou (${[...new Set(falhasDeRetirada)].join(', ')}): ` +
       'a lição não é tratada como aprendida e a próxima ativação tenta de novo.')
