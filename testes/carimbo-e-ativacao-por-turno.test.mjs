@@ -273,3 +273,17 @@ test('C30 · escopo da sessão: dentro da mesma sessão o prompt_id repetido con
     assert.equal(comAtivacao(textos), 1, 'o escopo por sessão não desliga a deduplicação do próprio prompt')
   })
 })
+
+test('C30 · mesmo tipo e mesmo prompt_id em duas sessões: cada sessão grava o próprio registro e recebe a ativação uma vez', async () => {
+  await comCasa(async (ctx) => {
+    const promptId = 'prompt-igual-mesmo-tipo'
+    const [sidA, sidB] = ['sessao-c30-chave-a', 'sessao-c30-chave-b']
+    const textosA = await emissoes(ctx, [ups(ctx, sidA, '/omni:omni', promptId)])
+    const textosB = await emissoes(ctx, [ups(ctx, sidB, '/omni:omni', promptId), skill(ctx, sidB, promptId)])
+    assert.equal(comAtivacao(textosA), 1, 'a sessão A recebe a ativação uma vez')
+    assert.equal(comAtivacao(textosB), 1, 'a sessão B recebe a ativação uma vez: o registro dela não pode colidir com o da A')
+    const ativacaoDe = (sid) => listarRegistrosTurno(ctx.casa, ctx.env, { sessao: sid }).filter((r) => /activation/u.test(r.eventoId))
+    assert.equal(ativacaoDe(sidA).length, 1, 'um registro de ativação na sessão A')
+    assert.equal(ativacaoDe(sidB).length, 1, 'um registro de ativação na sessão B, sem recusa do UNIQUE')
+  })
+})

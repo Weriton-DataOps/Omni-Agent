@@ -28,6 +28,7 @@ import {
   ativacaoJaEmitidaNoPrompt,
   EVENTOS_DA_ATIVACAO,
   gravarRegistroDoTurno,
+  idDaAtivacao,
   identidadeDoTurnoOuNada,
   memoriasAplicadas,
   promptDoHost
@@ -365,7 +366,7 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
       degradation: avisoDegradacao(falhas),
       persistentDirection: renderPersistentPersonalityDirection(feedback),
       record: gravaRegistro
-        ? await identidadeDoTurnoOuNada(casa, { evento: EVENTOS_DA_ATIVACAO[input.hook_event_name], sessao: input.session_id, idDoEvento: promptDoTurno }, env)
+        ? await identidadeDoTurnoOuNada(casa, { evento: EVENTOS_DA_ATIVACAO[input.hook_event_name], sessao: input.session_id, idDoEvento: idDaAtivacao(input.session_id, promptDoTurno) }, env)
         : null
     })
     if (gravaRegistro) gravarRegistroDoTurno(casa, montagem.registroDoTurno, env)
