@@ -172,6 +172,11 @@
       "en": "EN5.15",
       "modulo": "runtime/auditoria-autocorrecao.mjs",
       "exportacao": "auditarParada"
+    },
+    "regressao-com-classe-de-efeito": {
+      "en": "EN5.13",
+      "modulo": "runtime/regressao-confirmada.mjs",
+      "exportacao": "atribuicaoDaRegressao"
     }
   }
 }
