@@ -254,3 +254,36 @@ test('C30 · host sem prompt_id: a ativação continua saindo em cada evento (se
     assert.equal(comAtivacao(textos), 3, 'sem identificador do prompt não há como saber o turno: nada é suprimido')
   })
 })
+
+test('C30 · escopo da sessão: outra sessão com o mesmo prompt_id não suprime a ativação desta', async () => {
+  await comCasa(async (ctx) => {
+    const promptId = 'prompt-repetido-entre-sessoes'
+    const textosA = await emissoes(ctx, [ups(ctx, 'sessao-c30-escopo-a', '/omni:omni', promptId)])
+    assert.equal(comAtivacao(textosA), 1, 'a primeira sessão recebe a ativação')
+    const textosB = await emissoes(ctx, [skill(ctx, 'sessao-c30-escopo-b', promptId)])
+    assert.equal(comAtivacao(textosB), 1, 'o registro de outra sessão não prova que esta já recebeu a ativação')
+  })
+})
+
+test('C30 · escopo da sessão: dentro da mesma sessão o prompt_id repetido continua deduplicando', async () => {
+  await comCasa(async (ctx) => {
+    const sid = 'sessao-c30-escopo-mesma'
+    const promptId = 'prompt-da-mesma-sessao'
+    const textos = await emissoes(ctx, [ups(ctx, sid, '/omni:omni', promptId), skill(ctx, sid, promptId)])
+    assert.equal(comAtivacao(textos), 1, 'o escopo por sessão não desliga a deduplicação do próprio prompt')
+  })
+})
+
+test('C30 · mesmo tipo e mesmo prompt_id em duas sessões: cada sessão grava o próprio registro e recebe a ativação uma vez', async () => {
+  await comCasa(async (ctx) => {
+    const promptId = 'prompt-igual-mesmo-tipo'
+    const [sidA, sidB] = ['sessao-c30-chave-a', 'sessao-c30-chave-b']
+    const textosA = await emissoes(ctx, [ups(ctx, sidA, '/omni:omni', promptId)])
+    const textosB = await emissoes(ctx, [ups(ctx, sidB, '/omni:omni', promptId), skill(ctx, sidB, promptId)])
+    assert.equal(comAtivacao(textosA), 1, 'a sessão A recebe a ativação uma vez')
+    assert.equal(comAtivacao(textosB), 1, 'a sessão B recebe a ativação uma vez: o registro dela não pode colidir com o da A')
+    const ativacaoDe = (sid) => listarRegistrosTurno(ctx.casa, ctx.env, { sessao: sid }).filter((r) => /activation/u.test(r.eventoId))
+    assert.equal(ativacaoDe(sidA).length, 1, 'um registro de ativação na sessão A')
+    assert.equal(ativacaoDe(sidB).length, 1, 'um registro de ativação na sessão B, sem recusa do UNIQUE')
+  })
+})

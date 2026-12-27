@@ -82,11 +82,22 @@ export function promptDoHost(input) {
   return typeof id === 'string' && SEM_ESPACO.test(id) ? id : null
 }
 
-/** A ativação já foi entregue neste prompt (por qualquer um dos três eventos)? Nunca lança. */
-export function ativacaoJaEmitidaNoPrompt(casa, promptId, env = process.env) {
-  if (!promptId) return false
+/**
+ * Chave da ativação no registro por turno: sessão e prompt do host. O evento_id é UNIQUE na casa inteira;
+ * com o prompt sozinho, o mesmo tipo de evento e o mesmo prompt_id em outra sessão seria recusado e a
+ * sessão ficaria sem registro (e repetiria a ativação). A consulta e a gravação usam esta mesma chave.
+ */
+export function idDaAtivacao(sessao, promptId) {
+  if (typeof sessao !== 'string' || !SEM_ESPACO.test(sessao) || !promptId) return null
+  return `${sessao}:${promptId}`
+}
+
+/** A ativação já foi entregue neste prompt desta sessão (por qualquer um dos três eventos)? Nunca lança. */
+export function ativacaoJaEmitidaNoPrompt(casa, promptId, sessao, env = process.env) {
+  const chave = idDaAtivacao(sessao, promptId)
+  if (!chave) return false
   try {
-    return existeRegistroTurno(casa, Object.values(EVENTOS_DA_ATIVACAO).map((evento) => `claude-code:${evento}:${promptId}`.slice(0, 300)), env)
+    return existeRegistroTurno(casa, Object.values(EVENTOS_DA_ATIVACAO).map((evento) => `claude-code:${evento}:${chave}`.slice(0, 300)), sessao, env)
   } catch {
     return false
   }
