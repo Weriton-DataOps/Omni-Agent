@@ -723,6 +723,26 @@ export async function voltarVersao({ base, casa, env = process.env, plugin = nul
   })
 }
 
+/**
+ * EN5.13 (RF.3) · Contenção sem volta: a regressão atribuída cuja volta não é segura, não foi testada ou
+ * está fora da autoridade para os novos efeitos daquela mudança. Grava a mesma contenção da porta (toda
+ * ativação e toda volta recusadas até o dono decidir pela fila), com o estado verdadeiro do item, que não
+ * muda: nada é voltado aqui. Já contida, devolve a contenção que existe e não grava por cima.
+ */
+export async function conterAtivacao({ base, motivo, agora = () => new Date() } = {}) {
+  exigirAbsoluto(base, 'base')
+  if (!textoCurto(motivo)) throw new Error('A contenção da porta exige motivo.')
+  return comTrava(base, async () => {
+    if (existsSync(caminhoDaContencao(base))) {
+      return { result: 'ja-contida', contencao: JSON.parse(readFileSync(caminhoDaContencao(base), 'utf8')) }
+    }
+    const doc = await lerEstado(base)
+    if (!doc.item) return { result: 'sem-item', contencao: null }
+    const contencao = await conter(base, { item: doc.item.id, estado: doc.item.estado, motivo, em: agora() })
+    return { result: 'contida', contencao }
+  })
+}
+
 // ---------------------------------------------------------------------------------------------------
 // Ativação (com a trava na mão).
 
