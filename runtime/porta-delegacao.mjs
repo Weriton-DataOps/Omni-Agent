@@ -11,16 +11,22 @@ import {
   resolverAutoridadePermanenteAutocorrecao
 } from './ciclo-operacional.mjs'
 import {
+  bloqueiaNoEfeito,
   consultarAvaliador,
   efeitoDaDelegacao,
   maquinaAtual,
   origemDaFonteDeDelegacao,
-  resumoDaConsulta
+  POLITICA_NO_EFEITO_PADRAO,
+  resumoDaConsulta,
+  validarPoliticaNoEfeito
 } from './autoridade-efeito.mjs'
 
 export const CONTRATO_PORTA_DELEGACAO = 'omni-neutral-delegation-v1'
 // N1b: code estável da recusa sem turno auditado. Quem despacha adia por ele, nunca pelo texto.
 export const ERRO_DELEGACAO_SEM_TURNO_AUDITADO = 'OMNI_DELEGACAO_SEM_TURNO_AUDITADO'
+// AU-03: code estável da negação imediatamente antes do efeito, com a política ligada. A delegação fica
+// preparada (sem efeito) e a próxima tentativa consulta de novo.
+export const ERRO_DELEGACAO_NEGADA_NO_EFEITO = 'OMNI_DELEGACAO_NEGADA_NO_EFEITO'
 
 const HASH_SHA256 = /^[a-f0-9]{64}$/
 const EFFECT_CLASSES = new Set([
@@ -306,7 +312,8 @@ function materialDaReferencia(event, kinds) {
   return reference ? `${reference.kind}:${hash(JSON.stringify(reference))}` : null
 }
 
-export async function criarSolicitacaoDelegacao(casa, value, { at } = {}) {
+export async function criarSolicitacaoDelegacao(casa, value, { at, politicaNoEfeito = POLITICA_NO_EFEITO_PADRAO } = {}) {
+  validarPoliticaNoEfeito(politicaNoEfeito)
   const input = validarEntradaSolicitacao(value)
   let authority
   if (input.authorityMode === 'standing-self-correction') {
@@ -358,9 +365,10 @@ export async function criarSolicitacaoDelegacao(casa, value, { at } = {}) {
   // fonte do envelope vira origem; a autocorreção permanente antiga e o legado são reconhecidos e
   // nunca concedem. A porta ainda não carrega a missão: o comando do dono não casa aqui (costura).
   const { origem, reconhecida } = origemDaFonteDeDelegacao(delegation.authorityEnvelope?.source)
-  const consultaNoDespacho = await consultarAvaliador(casa, {
-    momento: 'despacho',
-    efeito: efeitoDaDelegacao(input.effectClasses),
+  const efeito = efeitoDaDelegacao(input.effectClasses)
+  const pedidoDeAutoridade = (marca) => ({
+    ...marca,
+    efeito,
     alvo: {
       recurso: `capacidade:${input.destinationCapability.replace(/\s+/g, '-').slice(0, 280)}`,
       ambiente: 'casa',
@@ -368,14 +376,36 @@ export async function criarSolicitacaoDelegacao(casa, value, { at } = {}) {
     },
     origem,
     geracao: { tipo: 'despacho', id: delegation.id, geracao: 1 }
-  }, { at, fonte: reconhecida?.situacao ?? null })
+  })
+  const consultaNoDespacho = await consultarAvaliador(casa, pedidoDeAutoridade({ momento: 'despacho' }), { at, fonte: reconhecida?.situacao ?? null })
+  // AU-03: com a política do efeito ligada (padrão `registro`: desligada), consulta de novo
+  // imediatamente antes de devolver o briefing para sair, o último ponto em que o Omni segura o
+  // efeito (depois dele o executor age só com as permissões do host). Negada, a delegação fica
+  // preparada e o despacho não sai.
+  let consultaAntesDoEfeito = null
+  if (politicaNoEfeito !== POLITICA_NO_EFEITO_PADRAO && delegation.state === 'prepared') {
+    consultaAntesDoEfeito = await consultarAvaliador(casa, pedidoDeAutoridade({ momento: 'antes-do-efeito' }), { at, fonte: reconhecida?.situacao ?? null })
+    if (bloqueiaNoEfeito(politicaNoEfeito, { efeito, resultado: consultaAntesDoEfeito })) {
+      throw Object.assign(new Error('Delegacao negada pelo avaliador imediatamente antes do efeito; segue preparada, sem efeito.'), {
+        code: ERRO_DELEGACAO_NEGADA_NO_EFEITO,
+        delegationId: delegation.id,
+        autoridade: {
+          despacho: resumoDaConsulta(consultaNoDespacho),
+          antesDoEfeito: resumoDaConsulta(consultaAntesDoEfeito),
+          politica: politicaNoEfeito
+        }
+      })
+    }
+  }
   return {
     result: prepared.result,
     dispatchRequired: delegation.state === 'prepared',
     authority: {
       dispatchConsultation: resumoDaConsulta(consultaNoDespacho),
+      ...(consultaAntesDoEfeito ? { effectConsultation: resumoDaConsulta(consultaAntesDoEfeito) } : {}),
       recognizedSource: reconhecida?.situacao ?? null,
-      enforcement: 'record-at-dispatch-fail-closed-at-effect'
+      enforcement: 'record-at-dispatch-fail-closed-at-effect',
+      ...(politicaNoEfeito === POLITICA_NO_EFEITO_PADRAO ? {} : { enforcement: `fail-closed-at-effect:${politicaNoEfeito}` })
     },
     delegation,
     request: {

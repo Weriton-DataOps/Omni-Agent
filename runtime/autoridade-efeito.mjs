@@ -1289,3 +1289,36 @@ export function origemDaExecucaoActions(de) {
   if (de === 'rick' || de === 'conversa') return { modo: 'delegado', canal: 'actions', verificada: false }
   return { ...ORIGEM_INDETERMINADA }
 }
+
+/**
+ * AU-03 · Política do efeito nos dois caminhos que hoje só registram a consulta: a porta de delegação
+ * e o carteiro do Actions. `registro` é o comportamento de hoje e o padrão: consulta no despacho,
+ * gravada, sem bloquear. `sempre` consulta também imediatamente antes do efeito e não deixa sair
+ * nenhuma mutação negada. `risco` faz a mesma consulta e só barra a negada de classe acima de B1 ou
+ * com fronteira. Nenhum chamador de produção passa outra política: ligar é decisão do dono, porque
+ * hoje nenhuma consulta desses dois caminhos pode dar `permitir` (o comando do dono exige geração de
+ * missão e a concessão só vale para a rotina), e `sempre` pararia a ponte e a autocorreção inteiras.
+ */
+export const POLITICAS_NO_EFEITO = Object.freeze(['registro', 'risco', 'sempre'])
+export const POLITICA_NO_EFEITO_PADRAO = 'registro'
+const CLASSES_SEM_RISCO_NO_EFEITO = Object.freeze(['leitura', 'A', 'B1'])
+
+export function validarPoliticaNoEfeito(politica) {
+  if (!POLITICAS_NO_EFEITO.includes(politica)) {
+    throw new Error(`Politica do efeito fora do contrato: ${String(politica)} (${POLITICAS_NO_EFEITO.join(', ')}).`)
+  }
+  return politica
+}
+
+/**
+ * Decide se a consulta imediatamente antes do efeito barra o efeito, pela política. Falha fechada:
+ * consulta ausente conta como negada; o risco sai do efeito pedido, não da resposta.
+ */
+export function bloqueiaNoEfeito(politica, { efeito, resultado } = {}) {
+  validarPoliticaNoEfeito(politica)
+  if (politica === 'registro') return false
+  if (resultado?.decisao?.resultado === 'permitir') return false
+  if (politica === 'sempre') return true
+  const fronteiras = efeito?.fronteiras
+  return !CLASSES_SEM_RISCO_NO_EFEITO.includes(efeito?.classe) || !Array.isArray(fronteiras) || fronteiras.length > 0
+}
