@@ -22,6 +22,7 @@
 // O relatório mora ao lado do estado da porta (<base>\versoes\regressoes.json), fora do banco que a volta
 // restaura (V19: nada posterior se perde). Retenção por contagem só nos registros; os totais agregados
 // ficam para a comparação depois (Q25), sem texto bruto: o impacto e o motivo passam pela sanitização.
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
@@ -140,6 +141,8 @@ function recomendacao(motivo) {
   if (motivo.startsWith('efeito-externo')) return 'decidir a correcao do efeito externo; a volta local nao o desfaz'
   if (motivo.startsWith('dependentes-nao-tratados')) return 'tratar os dependentes listados e so entao voltar pela porta'
   if (motivo.includes(':concessao')) return 'voltar pela porta com decisao do dono ou conceder a volta desta versao'
+  if (motivo.startsWith('sem-evidencia-verificada')) return 'gravar a medicao pelo protocolo de 96.1 no registro da casa e medir de novo; sinal declarado nao volta nada'
+  if (motivo.includes('alvo-mudou')) return 'a porta trocou de versao entre a medicao e a volta; medir de novo a versao aplicada antes de qualquer volta'
   if (motivo.startsWith('volta-nao-segura')) return 'refazer a volta testada da versao anterior antes de voltar'
   if (motivo.startsWith('readback-inconclusivo')) return 'conferir o banco com o escritor solto; estado real desconhecido, nenhuma nova tentativa automatica da mesma volta'
   return 'recuperar pelo estado preservado da porta e decidir; nenhuma nova tentativa automatica da mesma volta'
@@ -153,12 +156,12 @@ function resumoDosPassos(passos) {
   }))
 }
 
-async function porNaFila(casa, regressao, versao, decisao, motivo, agora) {
+async function porNaFila(casa, regressao, versao, decisao, motivo, agora, semEvidencia = false) {
   try {
     const enfileirado = await enfileirarItemDaFila(casa, {
       kind: TIPO_ITEM_FILA_REGRESSAO,
       signature: `regressao:${regressao.mudanca}`,
-      reason: texto(`Regressao atribuida a ${versao ?? regressao.mudanca.slice(0, 12)} ${decisao}: ${motivo}. Recomendacao: ${recomendacao(motivo)}.`),
+      reason: texto(`Regressao ${semEvidencia ? 'declarada sem evidencia verificada' : 'atribuida'} a ${versao ?? regressao.mudanca.slice(0, 12)} ${decisao}: ${motivo}. Recomendacao: ${recomendacao(motivo)}.`),
       evidenceId: regressao.id
     }, { at: agora().toISOString() })
     return { filaItemId: enfileirado.item.id, fila: enfileirado.result }
@@ -168,13 +171,50 @@ async function porNaFila(casa, regressao, versao, decisao, motivo, agora) {
   }
 }
 
+// Registro de medição: a medição pelo protocolo de 96.1, os dependentes e o efeito externo só valem lidos daqui,
+// conferidos pelo sha256 dos bytes que a regressão referencia em `evidencia` ('sha256:<hex>'). O que o chamador
+// declara no próprio objeto nunca atribui nem libera a volta.
+export const CONTRATO_MEDICAO_REGRESSAO = 'omni-medicao-regressao-v1'
+const EVIDENCIA_SHA = /^sha256:([0-9a-f]{64})$/
+const sha256 = (valor) => createHash('sha256').update(valor).digest('hex')
+
+export const caminhoDaMedicaoDeRegressao = (casa, id) => join(casa, 'learning', 'medicoes-regressao', `${sha256(String(id))}.json`)
+
+async function medicaoConferida(casa, regressao) {
+  const referencia = EVIDENCIA_SHA.exec(typeof regressao?.evidencia === 'string' ? regressao.evidencia : '')
+  if (!referencia) return { ok: false, motivo: 'sem-referencia' }
+  let bytes
+  try {
+    bytes = await readFile(caminhoDaMedicaoDeRegressao(casa, regressao.id))
+  } catch (error) {
+    return { ok: false, motivo: error?.code === 'ENOENT' ? 'sem-registro' : 'registro-ilegivel' }
+  }
+  if (sha256(bytes) !== referencia[1]) return { ok: false, motivo: 'sha256-nao-confere' }
+  let lido
+  try {
+    lido = JSON.parse(bytes.toString('utf8'))
+  } catch {
+    return { ok: false, motivo: 'registro-ilegivel' }
+  }
+  if (lido?.schemaVersion !== 1 || lido.contract !== CONTRATO_MEDICAO_REGRESSAO || lido.regressao !== regressao.id ||
+    lido.mudanca !== regressao.mudanca || !lido.medicao || typeof lido.medicao !== 'object' ||
+    !Array.isArray(lido.dependentes) || typeof lido.efeitoExterno !== 'boolean') {
+    return { ok: false, motivo: 'registro-fora-do-contrato' }
+  }
+  return { ok: true, medicao: lido.medicao, dependentes: lido.dependentes, efeitoExterno: lido.efeitoExterno }
+}
+
 /**
- * RF.3: trata uma regressão medida em uso. `regressao`: { id, mudanca (sha da versão), impacto, evidencia,
- * medicao: { carregada, criterioPrevio, oportunidades, resultado, mesmoTipoDeTarefa, controle },
- * dependentes: [{ id, tratada }], efeitoExterno }. Devolve { resultado, registro }, com resultado
- * observada, voltou, contida, degradado ou ja-tratada. Casa e base são obrigatórias: nunca adivinha a real.
+ * RF.3: trata uma regressão medida em uso. `regressao`: { id, mudanca (sha da versão), impacto, evidencia
+ * ('sha256:<hex>' do registro de medição em caminhoDaMedicaoDeRegressao) }. Medição, dependentes e efeito externo
+ * vêm só do registro conferido; sem ele, a atribuição declarada contém e enfileira, sem voltar. Devolve
+ * { resultado, registro }, com resultado observada, voltou, contida, degradado ou ja-tratada. Casa e base são
+ * obrigatórias: nunca adivinha a real. `ganchos.antesDaVolta` existe para o teste da corrida (a porta mudar entre
+ * a leitura e a volta); a revalidação de verdade é da porta, sob a trava dela.
+ *
+ * Produtor: hoje nenhum código de produção chama esta função (a medição em uso é do G6). A rotina NÃO está ligada.
  */
-export async function tratarRegressaoConfirmada({ base, casa, env = process.env, plugin = null, regressao, agora = () => new Date() } = {}) {
+export async function tratarRegressaoConfirmada({ base, casa, env = process.env, plugin = null, regressao, ganchos = {}, agora = () => new Date() } = {}) {
   exigirAbsoluto(base, 'base')
   exigirAbsoluto(casa, 'casa')
   if (!ID_REGRESSAO.test(regressao?.id ?? '')) throw new Error('A regressão confirmada exige um id estável (1 a 121 caracteres seguros).')
@@ -184,7 +224,15 @@ export async function tratarRegressaoConfirmada({ base, casa, env = process.env,
     const existente = doc.registros.find((item) => item.id === regressao.id)
     if (existente) return { resultado: 'ja-tratada', registro: structuredClone(existente) }
 
-    const atribuicao = atribuicaoDaRegressao(regressao)
+    const conferida = await medicaoConferida(casa, regressao)
+    const sinais = conferida.ok
+      ? { ...regressao, medicao: conferida.medicao, dependentes: conferida.dependentes, efeitoExterno: conferida.efeitoExterno }
+      : null
+    const atribuicao = sinais ? atribuicaoDaRegressao(sinais) : atribuicaoDaRegressao(regressao)
+    // Sem registro conferido, o declarado nunca atribui. Contém e enfileira quando o declarado bastaria para
+    // atribuir ou quando a regressão referencia um registro que não confere (ausente, alterado, fora do contrato).
+    const semEvidencia = !conferida.ok && (atribuicao.atribuida || conferida.motivo !== 'sem-referencia')
+    if (!conferida.ok) atribuicao.atribuida = false
     const antes = lerAtual(base)
     const registro = {
       id: regressao.id,
@@ -204,14 +252,16 @@ export async function tratarRegressaoConfirmada({ base, casa, env = process.env,
       em: agora().toISOString()
     }
 
-    if (atribuicao.atribuida) {
+    if (atribuicao.atribuida || semEvidencia) {
       let motivoDaContencao = null
       const estado = await lerEstadoDaAtivacao(base)
       const item = estado.item
-      const pendentes = (Array.isArray(regressao.dependentes) ? regressao.dependentes : [])
+      const pendentes = (Array.isArray(sinais?.dependentes) ? sinais.dependentes : [])
         .filter((dep) => dep?.tratada !== true)
         .map((dep) => texto(dep?.id, 60) || 'sem-id')
-      if (existsSync(caminhoDaContencao(base))) {
+      if (semEvidencia) {
+        motivoDaContencao = `sem-evidencia-verificada: ${conferida.motivo}`
+      } else if (existsSync(caminhoDaContencao(base))) {
         let anterior = ''
         try {
           anterior = JSON.parse(readFileSync(caminhoDaContencao(base), 'utf8'))?.motivo ?? ''
@@ -223,13 +273,18 @@ export async function tratarRegressaoConfirmada({ base, casa, env = process.env,
         registro.contencao = true
       } else if (item?.estado !== 'aplicado' || item.para !== regressao.mudanca) {
         motivoDaContencao = `mudanca-nao-aplicada: item ${item?.estado ?? 'ausente'}`
-      } else if (regressao.efeitoExterno === true) {
+      } else if (sinais.efeitoExterno === true) {
         motivoDaContencao = 'efeito-externo-irreversivel'
       } else if (pendentes.length > 0) {
         motivoDaContencao = `dependentes-nao-tratados: ${pendentes.join(', ')}`
       } else {
-        // A autoridade da volta autônoma é sempre a da rotina: só concessão vigente a cobre (V37).
-        const volta = await voltarVersao({ base, casa, env, plugin, autoridade: { origem: { ...ORIGEM_ROTINA } }, agora })
+        if (typeof ganchos?.antesDaVolta === 'function') await ganchos.antesDaVolta()
+        // A autoridade da volta autônoma é sempre a da rotina: só concessão vigente a cobre (V37). O item lido
+        // acima vai como esperado: a porta o revalida sob a trava dela, antes de qualquer efeito.
+        const volta = await voltarVersao({
+          base, casa, env, plugin, autoridade: { origem: { ...ORIGEM_ROTINA } },
+          esperado: { item: item.id, geracao: item.geracao, para: regressao.mudanca }, agora
+        })
         if (volta.recusado) {
           const conferida = volta.conferencia?.[volta.motivo]?.motivo
           motivoDaContencao = volta.motivo === 'contencao'
@@ -264,11 +319,12 @@ export async function tratarRegressaoConfirmada({ base, casa, env = process.env,
       if (motivoDaContencao) {
         registro.decisao = 'contida'
         registro.motivo = texto(motivoDaContencao)
-        const contida = await conterAtivacao({ base, motivo: `regressao-atribuida-contida: ${registro.motivo}`, agora })
+        const prefixo = semEvidencia ? 'regressao-declarada-sem-evidencia-contida' : 'regressao-atribuida-contida'
+        const contida = await conterAtivacao({ base, motivo: `${prefixo}: ${registro.motivo}`, agora })
         registro.contencao = Boolean(contida.contencao)
       }
       if (registro.decisao !== 'voltou') {
-        Object.assign(registro, await porNaFila(casa, regressao, antes.versao, registro.decisao, registro.motivo, agora))
+        Object.assign(registro, await porNaFila(casa, regressao, antes.versao, registro.decisao, registro.motivo, agora, semEvidencia))
       }
     }
 

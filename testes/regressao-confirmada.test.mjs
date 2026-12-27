@@ -9,6 +9,7 @@
 // Tudo em casa temporária, com duas versões falsas (N e N+1) seladas pela impressão digital real e um
 // plugin falso: nada toca a casa real, o versoes\ real nem o plugin instalado. Nada é revertido de verdade.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -32,7 +33,8 @@ import {
   ativarVersao,
   caminhoDaContencao,
   lerEstadoDaAtivacao,
-  recursoDaVersao
+  recursoDaVersao,
+  voltarVersao
 } from '../runtime/porta-ativacao.mjs'
 import { enfileirarItemDaFila, lerFilaDeDecisoes } from '../runtime/registro-entidades.mjs'
 import { concessaoDeTeste, gravarConcessoes } from './autoridade-fixture.mjs'
@@ -190,7 +192,30 @@ function regressao(id, { medicao = {}, ...extra } = {}) {
   }
 }
 
-const tratar = (ctx, r) => rf3.tratarRegressaoConfirmada({ base: ctx.base, casa: ctx.casa, env: ENV, plugin: ctx.plugin, regressao: r })
+// Registro de medição (pelo protocolo de 96.1) gravado na casa: a medição, os dependentes e o efeito externo
+// valem só dali, com o sha256 dos bytes referenciado em `evidencia`. O chamador não declara esses sinais.
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
+const caminhoDaMedicao = (casa, id) => join(casa, 'learning', 'medicoes-regressao', `${sha256(id)}.json`)
+
+async function medida(ctx, r) {
+  const caminho = caminhoDaMedicao(ctx.casa, r.id)
+  await mkdir(dirname(caminho), { recursive: true })
+  const bytes = `${JSON.stringify({
+    schemaVersion: 1,
+    contract: 'omni-medicao-regressao-v1',
+    regressao: r.id,
+    mudanca: r.mudanca,
+    medicao: r.medicao,
+    dependentes: r.dependentes ?? [],
+    efeitoExterno: r.efeitoExterno === true
+  }, null, 2)}\n`
+  await writeFile(caminho, bytes, 'utf8')
+  return { id: r.id, mudanca: r.mudanca, impacto: r.impacto, evidencia: `sha256:${sha256(bytes)}` }
+}
+
+const tratar = async (ctx, r, { semRegistro = false } = {}) => rf3.tratarRegressaoConfirmada({
+  base: ctx.base, casa: ctx.casa, env: ENV, plugin: ctx.plugin, regressao: semRegistro ? r : await medida(ctx, r)
+})
 
 // ---------------------------------------------------------------------------------------------------
 
@@ -255,7 +280,7 @@ test('atribuída sob concessão vigente volta sozinha pelo modo de volta, com re
   assert.equal(registro.atribuida, true)
   assert.deepEqual(registro.versaoAntes, { sha: SHA_N1, versao: VERSAO_N1 })
   assert.deepEqual(registro.versaoDepois, { sha: SHA_N, versao: VERSAO_N })
-  assert.equal(registro.evidenciaAtribuicao, 'medicao-r-atribuida')
+  assert.match(registro.evidenciaAtribuicao, /^sha256:[0-9a-f]{64}$/, 'a evidência é a do registro de medição conferido')
   assert.match(registro.impacto, /leitura de volta/)
   assert.match(registro.volta.readback, /^readback:[0-9a-f]{64}$/, 'a volta só conta com o readback por raiz')
   assert.deepEqual(registro.volta.passos.map((p) => p.passo), ['banco', 'plugin', 'ponteiro', 'readback'])
@@ -456,6 +481,222 @@ test('EN5.13 · banco sem hash não apaga a divergência conclusiva: plugin dife
   assert.match(r.registro.motivo, /plugin/)
   assert.doesNotMatch(r.registro.motivo, /^readback-inconclusivo:/, 'o plugin lido é outro: a volta falhou, isso é conhecido')
   assert.deepEqual([r.registro.estadoReal, r.registro.ativacaoIncerta], ['divergente', false])
+})
+
+// ----- Evidência verificada: medição, dependentes e efeito externo não são sinais declarados -----
+
+async function semVolta(ctx, r, motivo) {
+  assert.equal(r.resultado, 'contida', JSON.stringify(r.registro))
+  assert.equal(r.registro.voltou, false)
+  assert.match(r.registro.motivo, motivo)
+  assert.equal(lerAtual(ctx.base).sha, SHA_N1, 'nada foi voltado')
+  assert.equal(ctx.plugin.estado.versao, VERSAO_N1)
+  assert.equal((await lerEstadoDaAtivacao(ctx.base)).item.estado, 'aplicado')
+  assert.equal(existsSync(caminhoDaContencao(ctx.base)), true, 'contém')
+  const fila = await lerFilaDeDecisoes(ctx.casa)
+  assert.deepEqual(fila.map((item) => item.kind), ['attributed-regression'], 'enfileira')
+  assert.equal(r.registro.filaItemId, fila[0].id)
+}
+
+test('evidência · atribuição declarada pelo chamador, sem registro de medição conferido, não volta: contém e enfileira', async (t) => {
+  exigirModulo()
+  const ctx = await aplicado(t)
+  await concederVoltaARotina(ctx.casa)
+  const chamadas = ctx.plugin.chamadas.length
+  // Medição, dependentes tratados e efeito externo só declarados no objeto, sem registro na casa.
+  const r = await tratar(ctx, regressao('r-declarada', { dependentes: [{ id: 'dep', tratada: true }], efeitoExterno: false }), { semRegistro: true })
+  await semVolta(ctx, r, /^sem-evidencia-verificada/)
+  assert.equal(ctx.plugin.chamadas.length, chamadas, 'a volta nem começou')
+  assert.equal(r.registro.atribuida, false, 'sinal declarado não atribui')
+})
+
+test('evidência · registro de medição alterado depois da referência (sha256 não confere) não volta: contém e enfileira', async (t) => {
+  exigirModulo()
+  const ctx = await aplicado(t)
+  await concederVoltaARotina(ctx.casa)
+  const referencia = await medida(ctx, regressao('r-adulterada'))
+  const caminho = caminhoDaMedicao(ctx.casa, 'r-adulterada')
+  const lido = JSON.parse(await readFile(caminho, 'utf8'))
+  await writeFile(caminho, `${JSON.stringify({ ...lido, medicao: { ...lido.medicao, oportunidades: 40 } }, null, 2)}\n`, 'utf8')
+  const r = await rf3.tratarRegressaoConfirmada({ base: ctx.base, casa: ctx.casa, env: ENV, plugin: ctx.plugin, regressao: referencia })
+  await semVolta(ctx, r, /^sem-evidencia-verificada/)
+})
+
+test('evidência · o registro manda: dependente pendente e efeito externo no registro contêm, mesmo que o chamador declare o contrário', async (t) => {
+  exigirModulo()
+  const ctx = await aplicado(t)
+  await concederVoltaARotina(ctx.casa)
+  const referencia = await medida(ctx, regressao('r-registro-dep', { dependentes: [{ id: 'dep-pendente', tratada: false }] }))
+  const r = await rf3.tratarRegressaoConfirmada({
+    base: ctx.base, casa: ctx.casa, env: ENV, plugin: ctx.plugin,
+    regressao: { ...referencia, medicao: regressao('x').medicao, dependentes: [], efeitoExterno: false }
+  })
+  await semVolta(ctx, r, /dependentes-nao-tratados: dep-pendente/)
+
+  const ctx2 = await aplicado(t)
+  await concederVoltaARotina(ctx2.casa)
+  const externo = await medida(ctx2, regressao('r-registro-externo', { efeitoExterno: true }))
+  const r2 = await rf3.tratarRegressaoConfirmada({
+    base: ctx2.base, casa: ctx2.casa, env: ENV, plugin: ctx2.plugin, regressao: { ...externo, efeitoExterno: false }
+  })
+  await semVolta(ctx2, r2, /efeito-externo/)
+})
+
+test('evidência · observação declarada que não atribui segue observada: sem registro não há contenção nem fila', async (t) => {
+  exigirModulo()
+  const ctx = await aplicado(t)
+  const r = await tratar(ctx, regressao('r-so-observada', { medicao: { controle: false } }), { semRegistro: true })
+  assert.equal(r.resultado, 'observada')
+  assert.equal(existsSync(caminhoDaContencao(ctx.base)), false)
+  assert.deepEqual(await lerFilaDeDecisoes(ctx.casa), [])
+})
+
+// ----- Corrida na volta: a porta troca a versão entre a leitura do RF.3 e a volta -----
+
+const SHA_N2 = 'c'.repeat(40)
+const VERSAO_N2 = '0.3.0'
+
+// Concessão da rotina que cobre a volta a N e a N+1: sem ela a própria concessão já barraria a volta errada.
+const concederVoltaAmpla = (casa) => gravarConcessoes(casa, [concessaoDeTeste({
+  id: 'concessao-volta-rf3-ampla',
+  classes: ['B2'],
+  alvos: [SHA_N, SHA_N1].map((sha) => ({ recurso: recursoDaVersao(sha), operacoes: [OPERACAO_VOLTA], ambiente: 'casa' }))
+})])
+
+// Outra release (N+2) ativada pela porta, por comando do dono, enquanto N+1 está aplicada.
+async function ativarOutraRelease(ctx) {
+  await versaoFalsa(ctx.base, SHA_N2, VERSAO_N2)
+  await registrarPedidoDoDono(ctx.casa, {
+    fonte: { tipo: FONTE_PEDIDO_DO_DONO, origem: origemDoDono('sessao-pc-do-dono') },
+    comando: {
+      missao: MISSAO,
+      classes: ['B2'],
+      alvos: [{ recurso: recursoDaVersao(SHA_N2), operacoes: [OPERACAO_ATIVAR], ambiente: 'casa' }],
+      janela: { de: '2026-01-01T00:00:00.000Z', ate: '2099-12-31T00:00:00.000Z' },
+      canal: 'sessao-pc-do-dono',
+      evidencia: { algoritmo: 'sha256', valor: 'f'.repeat(64) }
+    }
+  })
+  const r = await ativarVersao({ base: ctx.base, casa: ctx.casa, env: ENV, sha: SHA_N2, plugin: ctx.plugin, autoridade: AUTORIDADE_DONO, migrar: semMigracao })
+  assert.equal(r.estado, 'aplicado', JSON.stringify(r.passos ?? r))
+}
+
+test('corrida · a porta revalida o item esperado sob a própria trava: outra release aplicada nunca é desfeita pela volta', async (t) => {
+  const ctx = await aplicado(t)
+  await concederVoltaAmpla(ctx.casa)
+  const esperado = (await lerEstadoDaAtivacao(ctx.base)).item
+  await ativarOutraRelease(ctx)
+  const chamadas = ctx.plugin.chamadas.length
+
+  const volta = await voltarVersao({
+    base: ctx.base, casa: ctx.casa, env: ENV, plugin: ctx.plugin, autoridade: { origem: { ...ORIGEM_ROTINA } },
+    esperado: { item: esperado.id, geracao: esperado.geracao, para: SHA_N1 }
+  })
+  assert.equal(volta.recusado, true, JSON.stringify(volta.passos ?? volta))
+  assert.equal(volta.motivo, 'alvo-mudou')
+  assert.equal(lerAtual(ctx.base).sha, SHA_N2, 'a N+2 segue no ponteiro')
+  assert.equal(ctx.plugin.estado.versao, VERSAO_N2, 'o plugin segue na N+2')
+  assert.equal(ctx.plugin.chamadas.length, chamadas, 'nenhum efeito')
+  assert.equal((await lerEstadoDaAtivacao(ctx.base)).item.id, `ativacao-${SHA_N2}`)
+  assert.equal((await lerEstadoDaAtivacao(ctx.base)).item.estado, 'aplicado')
+})
+
+test('corrida · RF.3: a porta troca a versão entre a leitura e a volta (gancho, sem sleep): contém, enfileira e não volta', async (t) => {
+  exigirModulo()
+  const ctx = await aplicado(t)
+  await concederVoltaAmpla(ctx.casa)
+  let trocou = false
+  const r = await rf3.tratarRegressaoConfirmada({
+    base: ctx.base, casa: ctx.casa, env: ENV, plugin: ctx.plugin, regressao: await medida(ctx, regressao('r-corrida')),
+    ganchos: { antesDaVolta: async () => { await ativarOutraRelease(ctx); trocou = true } }
+  })
+  assert.equal(trocou, true, 'o gancho rodou entre a leitura e a volta')
+  assert.equal(lerAtual(ctx.base).sha, SHA_N2, 'a volta não desfez a outra release')
+  assert.equal(ctx.plugin.estado.versao, VERSAO_N2)
+  assert.equal(r.resultado, 'contida', JSON.stringify(r.registro))
+  assert.equal(r.registro.voltou, false)
+  assert.match(r.registro.motivo, /alvo-mudou/)
+  const estado = await lerEstadoDaAtivacao(ctx.base)
+  assert.equal(estado.item.id, `ativacao-${SHA_N2}`)
+  assert.equal(estado.item.estado, 'aplicado', 'o estado diz a verdade: a N+2 segue aplicada, contida')
+  assert.equal(existsSync(caminhoDaContencao(ctx.base)), true, 'contém até o dono decidir')
+  const fila = await lerFilaDeDecisoes(ctx.casa)
+  assert.deepEqual(fila.map((item) => item.kind), ['attributed-regression'])
+  assert.equal(r.registro.filaItemId, fila[0].id)
+})
+
+// O ponteiro muda por fora da porta (por exemplo, `omni-instalar atualizar`): o item da porta segue aplicado, com
+// o mesmo id, geração e alvo. Só a conferência do ponteiro sob a trava pega esse caso.
+async function trocarSoOPonteiro(ctx) {
+  await versaoFalsa(ctx.base, SHA_N2, VERSAO_N2)
+  await writeFile(join(ctx.base, 'versoes', 'atual.json'), JSON.stringify({
+    sha: SHA_N2, versao: VERSAO_N2, anterior: SHA_N1, instalada_em: '2026-12-27T00:00:00.000Z'
+  }), 'utf8')
+}
+
+test('corrida · ponteiro trocado por fora da porta (item igual): a volta recusa por alvo-mudou e nada é tocado', async (t) => {
+  const ctx = await aplicado(t)
+  await concederVoltaAmpla(ctx.casa)
+  const esperado = (await lerEstadoDaAtivacao(ctx.base)).item
+  await trocarSoOPonteiro(ctx)
+  const estadoAntes = JSON.stringify(await lerEstadoDaAtivacao(ctx.base))
+  const chamadas = ctx.plugin.chamadas.length
+
+  const volta = await voltarVersao({
+    base: ctx.base, casa: ctx.casa, env: ENV, plugin: ctx.plugin, autoridade: { origem: { ...ORIGEM_ROTINA } },
+    esperado: { item: esperado.id, geracao: esperado.geracao, para: SHA_N1 }
+  })
+  assert.equal(volta.recusado, true, JSON.stringify(volta.passos ?? volta))
+  assert.equal(volta.motivo, 'alvo-mudou')
+  assert.equal(volta.encontrado?.ponteiro, SHA_N2, 'a recusa diz o ponteiro encontrado')
+  assert.equal(lerAtual(ctx.base).sha, SHA_N2, 'o ponteiro de fora fica como está')
+  assert.equal(ctx.plugin.chamadas.length, chamadas, 'nenhum efeito no plugin')
+  assert.equal(JSON.stringify(await lerEstadoDaAtivacao(ctx.base)), estadoAntes, 'o estado da porta não muda')
+  assert.equal(existsSync(caminhoDaContencao(ctx.base)), false, 'a porta só recusa; quem contém é o RF.3')
+})
+
+// Ponteiro trocado por fora para a própria versão de volta (N): a conferência do alvo da volta aceitaria
+// (N está entre os dois lados), e só o esperado sob a trava impede os efeitos.
+test('corrida · ponteiro trocado por fora para a versão de volta (item igual): só o esperado sob a trava impede os efeitos', async (t) => {
+  const ctx2 = await aplicado(t)
+  await concederVoltaAmpla(ctx2.casa)
+  const esperado2 = (await lerEstadoDaAtivacao(ctx2.base)).item
+  await writeFile(join(ctx2.base, 'versoes', 'atual.json'), JSON.stringify({
+    sha: SHA_N, versao: VERSAO_N, anterior: SHA_N1, instalada_em: '2026-12-27T00:00:00.000Z'
+  }), 'utf8')
+  const chamadas2 = ctx2.plugin.chamadas.length
+  const volta2 = await voltarVersao({
+    base: ctx2.base, casa: ctx2.casa, env: ENV, plugin: ctx2.plugin, autoridade: { origem: { ...ORIGEM_ROTINA } },
+    esperado: { item: esperado2.id, geracao: esperado2.geracao, para: SHA_N1 }
+  })
+  assert.equal(volta2.recusado, true, JSON.stringify(volta2.passos ?? volta2))
+  assert.equal(volta2.motivo, 'alvo-mudou')
+  assert.equal(ctx2.plugin.chamadas.length, chamadas2, 'nenhum efeito no plugin')
+  assert.equal(ctx2.plugin.estado.versao, VERSAO_N1)
+  assert.equal((await lerEstadoDaAtivacao(ctx2.base)).item.estado, 'aplicado')
+})
+
+test('corrida · RF.3: o gancho troca só o ponteiro entre a leitura e a volta: contém, enfileira e não volta', async (t) => {
+  exigirModulo()
+  const ctx = await aplicado(t)
+  await concederVoltaAmpla(ctx.casa)
+  const chamadas = ctx.plugin.chamadas.length
+  const r = await rf3.tratarRegressaoConfirmada({
+    base: ctx.base, casa: ctx.casa, env: ENV, plugin: ctx.plugin, regressao: await medida(ctx, regressao('r-ponteiro')),
+    ganchos: { antesDaVolta: () => trocarSoOPonteiro(ctx) }
+  })
+  assert.equal(r.resultado, 'contida', JSON.stringify(r.registro))
+  assert.equal(r.registro.voltou, false)
+  assert.match(r.registro.motivo, /alvo-mudou/)
+  assert.equal(lerAtual(ctx.base).sha, SHA_N2)
+  assert.equal(ctx.plugin.chamadas.length, chamadas, 'a volta nem começou')
+  const estado = await lerEstadoDaAtivacao(ctx.base)
+  assert.equal(estado.item.id, `ativacao-${SHA_N1}`)
+  assert.equal(estado.item.estado, 'aplicado')
+  assert.equal(existsSync(caminhoDaContencao(ctx.base)), true)
+  const fila = await lerFilaDeDecisoes(ctx.casa)
+  assert.deepEqual(fila.map((item) => item.kind), ['attributed-regression'])
+  assert.equal(r.registro.filaItemId, fila[0].id)
 })
 
 test('regressão atribuída a uma mudança que não é a aplicada não volta a aplicada: contém e pede decisão', async (t) => {

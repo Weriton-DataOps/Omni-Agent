@@ -30,6 +30,16 @@ function mesmoCarimbo(anterior, observation) {
     CAMPOS_DO_CARIMBO.every((campo) => anterior[campo] === (observation[campo] ?? null))
 }
 
+// V23 (sessão mista): o readback guarda só a observação mais recente, então ele diz desde quando a sessão segue
+// na mesma identidade (versão, integridade, raiz e payload): identidadeDesde é a hora da primeira observação da
+// sequência contínua atual. Mesma identidade mantém o início; qualquer troca, ou readback anterior ausente ou
+// ilegível, recomeça na observação de agora. Quem mede efeito só conta o que veio depois.
+function identidadeDesde(anterior, observation) {
+  const mesma = Boolean(anterior) && typeof anterior === 'object' && typeof anterior.identidadeDesde === 'string' &&
+    CAMPOS_DO_CARIMBO.every((campo) => anterior[campo] === (observation[campo] ?? null))
+  return mesma ? anterior.identidadeDesde : observation.observedAt
+}
+
 function decidirCarimbo(anterior, observation, sessaoAtiva) {
   const ativaNoPrompt = observation.hookEvent === 'UserPromptSubmit' && sessaoAtiva === true
   const emitir = ativaNoPrompt && !mesmoCarimbo(anterior?.carimbo, observation)
@@ -47,7 +57,7 @@ export async function observarRuntimeCarregado(input, casa, pluginRoot, deps = {
     sessionKey: digest(input.session_id), rootFingerprint: digest(pluginRoot),
     version: integrity.releaseVersion ?? integrity.manifestVersion ?? null,
     payloadFingerprint: integrity.fingerprint ?? null,
-    integrity: integrity.status, observedAt: new Date().toISOString()
+    integrity: integrity.status, observedAt: (deps.agora?.() ?? new Date()).toISOString()
   }
   // EN4.3 (V20): quem lê o guardião é o SessionStart (deps.guardiao); o prompt seguinte só carrega o
   // campo `guardiao` já gravado na sessão, sem reler os artefatos de guarda.
@@ -58,7 +68,15 @@ export async function observarRuntimeCarregado(input, casa, pluginRoot, deps = {
   // sessão ativada emite e grava a marca; o SessionStart nunca emite.
   const semAnterior = async () => {
     const { emitir, carimbo } = decidirCarimbo(null, observation, deps.sessaoAtiva)
-    await store.write(path, carimbo ? { ...observation, carimbo } : observation)
+    // A marca do carimbo não vem do anterior, mas o início da sequência da identidade vem, se ele for legível.
+    let anterior = null
+    try {
+      anterior = typeof store.read === 'function' ? await store.read(path) : null
+    } catch {
+      anterior = null
+    }
+    const gravar = { ...observation, identidadeDesde: identidadeDesde(anterior, observation) }
+    await store.write(path, carimbo ? { ...gravar, carimbo } : gravar)
     return { ...observation, emitirCarimbo: emitir }
   }
   if (observation.guardiao || typeof store.update !== 'function') return semAnterior()
@@ -69,6 +87,7 @@ export async function observarRuntimeCarregado(input, casa, pluginRoot, deps = {
       emitirCarimbo = emitir
       return {
         ...observation,
+        identidadeDesde: identidadeDesde(anterior, observation),
         ...(anterior?.guardiao && typeof anterior.guardiao === 'object' ? { guardiao: anterior.guardiao } : {}),
         ...(carimbo ? { carimbo } : {})
       }

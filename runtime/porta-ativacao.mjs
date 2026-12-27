@@ -722,11 +722,27 @@ async function voltarComTrava({ base, casa, env, plugin, autoridade, agora }) {
  * Modo de volta: da versão corrente para a versão anterior guardada pela última ativação (item em
  * aplicado ou em ativação incerta). Conferência antes → volta → readback por raiz → estado.
  */
-export async function voltarVersao({ base, casa, env = process.env, plugin = null, autoridade = null, agora = () => new Date() } = {}) {
+export async function voltarVersao({ base, casa, env = process.env, plugin = null, autoridade = null, esperado = null, agora = () => new Date() } = {}) {
   exigirAbsoluto(base, 'base')
   exigirAbsoluto(casa, 'casa')
   return comTrava(base, async () => {
     if (existsSync(caminhoDaContencao(base))) return recusa('contencao')
+    // RF.3 · Quem leu o item fora desta trava (a regressão confirmada) diz qual item espera voltar. A porta
+    // revalida aqui, com a trava na mão e antes de qualquer efeito: outro item, outra geração, outro alvo, outro
+    // estado ou o ponteiro em outra versão quer dizer que a porta mudou no intervalo, e a volta não desfaz
+    // outra release. Nada é tocado.
+    if (esperado) {
+      const item = (await lerEstado(base)).item
+      const atual = lerAtual(base)
+      const confere = Boolean(item) && item.id === esperado.item && item.geracao === esperado.geracao &&
+        item.para === esperado.para && item.estado === 'aplicado' && atual?.sha === esperado.para
+      if (!confere) {
+        return recusa('alvo-mudou', {
+          esperado: { item: esperado.item ?? null, geracao: esperado.geracao ?? null, para: esperado.para ?? null },
+          encontrado: { item: item?.id ?? null, geracao: item?.geracao ?? null, para: item?.para ?? null, estado: item?.estado ?? null, ponteiro: atual?.sha ?? null }
+        })
+      }
+    }
     return voltarComTrava({ base, casa, env, plugin, autoridade, agora })
   })
 }
