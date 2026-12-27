@@ -1,184 +1,914 @@
 {
-  "nota": "Exceções da varredura de privacidade só para as classes genéricas (perfil, perfil-codificado, ip-privado). Exceção de termo da lista local fica no arquivo local, nunca aqui. max é o número de linhas com achado no arquivo: linha nova passa da contagem e falha.",
+  "nota": "Exceções PÚBLICAS da varredura de privacidade: só classe genérica, em linha comprovadamente sintética (faixa de exemplo de IP privado em código e testes do gateway de terceiros). Cada uma aponta UMA linha pela âncora (sha-256 da linha inteira, 32 hexadecimais); mudar a linha invalida a exceção. Linha com dado real nunca entra aqui: a exceção dela fica na lista local, com HMAC de chave local.",
   "excecoes": [
     {
-      "arquivo": "apps/omni-ilha/motor/provas/comum.js",
-      "classe": "perfil",
-      "max": 1,
-      "motivo": "script de prova da ilha: caminho fixo do ffmpeg; trocar muda o executável. Pendente de decisão do dono."
+      "arquivo": "servicos/whatsapp/.env.example",
+      "classe": "ip-privado",
+      "linha": 102,
+      "ancora": "942502bec12dbb92f242323ce47e1826",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/.env.example",
       "classe": "ip-privado",
-      "max": 2,
+      "linha": 544,
+      "ancora": "7ad84e2184e428e6f40cddc017563c33",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/dashboard/src/pages/Logs.test.ts",
       "classe": "ip-privado",
-      "max": 1,
+      "linha": 41,
+      "ancora": "4c0cecd90ac83d807992459df1db7194",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/dashboard/src/utils/urlSecurity.test.ts",
       "classe": "ip-privado",
-      "max": 1,
+      "linha": 14,
+      "ancora": "533b45ba4124119e13317ac125ec5351",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
-    },
-    {
-      "arquivo": "servicos/whatsapp/omni/ponte.mjs",
-      "classe": "perfil",
-      "max": 1,
-      "motivo": "runtime da ponte: pasta liberada fixa no perfil; trocar muda o que a ponte lê. Pendente de decisão do dono."
-    },
-    {
-      "arquivo": "servicos/whatsapp/omni/vigia-sessoes.mjs",
-      "classe": "perfil-codificado",
-      "max": 2,
-      "motivo": "runtime da vigia: pastas de sessão vigiadas; trocar muda o que é vigiado. Pendente de decisão do dono."
     },
     {
       "arquivo": "servicos/whatsapp/openapi.json",
       "classe": "ip-privado",
-      "max": 3,
+      "linha": 10089,
+      "ancora": "dfd036046a554f2ad05de3ebe23d5343",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/openapi.json",
+      "classe": "ip-privado",
+      "linha": 10090,
+      "ancora": "9d64018d192a5967ce4ec763d67614c1",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/openapi.json",
+      "classe": "ip-privado",
+      "linha": 11490,
+      "ancora": "46470647d6f5ab1b6e50d4c0d7e9e221",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/src/common/media/load-remote-media.spec.ts",
       "classe": "ip-privado",
-      "max": 3,
+      "linha": 106,
+      "ancora": "aad0d6236801e7341b5b045532626a2f",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/media/load-remote-media.spec.ts",
+      "classe": "ip-privado",
+      "linha": 110,
+      "ancora": "8192372a878250df93c714d152db48b6",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/media/load-remote-media.spec.ts",
+      "classe": "ip-privado",
+      "linha": 153,
+      "ancora": "0d36cf833c44d22c68660415c0761bd8",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/src/common/security/proxy-aware-throttler.guard.spec.ts",
       "classe": "ip-privado",
-      "max": 16,
+      "linha": 44,
+      "ancora": "2c3a697cd859fdd0762939c4567013b1",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/proxy-aware-throttler.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 45,
+      "ancora": "6573c4a4c58db1af972a621ccd1e6211",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/proxy-aware-throttler.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 49,
+      "ancora": "2c3a697cd859fdd0762939c4567013b1",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/proxy-aware-throttler.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 50,
+      "ancora": "c24461b443467a681261a9c7691cd7f0",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/proxy-aware-throttler.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 51,
+      "ancora": "c4fd54fa749019d4bdefa58c301904f6",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/proxy-aware-throttler.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 56,
+      "ancora": "2c3a697cd859fdd0762939c4567013b1",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/proxy-aware-throttler.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 58,
+      "ancora": "080e875d9f389a7f940906e189251150",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/proxy-aware-throttler.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 80,
+      "ancora": "2c3a697cd859fdd0762939c4567013b1",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/proxy-aware-throttler.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 81,
+      "ancora": "8ac90a31eb9e947486273b55e2008503",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/proxy-aware-throttler.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 82,
+      "ancora": "ba7eda25101006de5c683952887f5aae",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/proxy-aware-throttler.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 83,
+      "ancora": "1ceeff2db418a6d7370c9e0145da36d9",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/proxy-aware-throttler.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 133,
+      "ancora": "3c8ef3b3d5427fd8e94ad04c88a79fe6",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/proxy-aware-throttler.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 134,
+      "ancora": "6f56be65c2ffe10a4471114e0d80988e",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/proxy-aware-throttler.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 141,
+      "ancora": "2c3a697cd859fdd0762939c4567013b1",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/proxy-aware-throttler.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 144,
+      "ancora": "51b36512244ae91f584ae3d1b49a0b50",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/proxy-aware-throttler.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 152,
+      "ancora": "8efb22a1519807d212682bd45ed94af7",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/src/common/security/ssrf-guard.spec.ts",
       "classe": "ip-privado",
-      "max": 13,
+      "linha": 34,
+      "ancora": "77f0895129a7ede101c963946432d495",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/ssrf-guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 35,
+      "ancora": "501bd2582d55820e28b8a163e23eae1a",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/ssrf-guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 36,
+      "ancora": "be8a6c77789b1c9a615872a4320f2f30",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/ssrf-guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 60,
+      "ancora": "e990c364e1459d0dbd4a1ecba4f2e3f4",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/ssrf-guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 63,
+      "ancora": "701d2e177bc0407d6f4aa22a6e2837b0",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/ssrf-guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 142,
+      "ancora": "21aa793120369e5cff62864f0c81566d",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/ssrf-guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 143,
+      "ancora": "221c2a629e723112e3bd5eeac4ffce44",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/ssrf-guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 209,
+      "ancora": "9dc07ceb3bfcec95b1125db751393463",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/ssrf-guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 211,
+      "ancora": "256952d7f21ec81c9854213dd969ec9a",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/ssrf-guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 227,
+      "ancora": "c35cb0501fb8e87d1450774cffcee36e",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/ssrf-guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 311,
+      "ancora": "8eed4adfe6a783292efbc9dfa7dfbf50",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/ssrf-guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 865,
+      "ancora": "6733276f8197302f6b3321dd9e7b6a9e",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/ssrf-guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 867,
+      "ancora": "d702206b3a641efcad26e5c068776980",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/src/common/security/ssrf-guard.ts",
       "classe": "ip-privado",
-      "max": 6,
+      "linha": 18,
+      "ancora": "6d9e21240c1a3a2230e6b547738b3b86",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/ssrf-guard.ts",
+      "classe": "ip-privado",
+      "linha": 25,
+      "ancora": "1ea38cd6fcf243743efdad974b9abd6d",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/ssrf-guard.ts",
+      "classe": "ip-privado",
+      "linha": 36,
+      "ancora": "d17cf323ab922d37d88b70cf0c14c290",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/ssrf-guard.ts",
+      "classe": "ip-privado",
+      "linha": 80,
+      "ancora": "ca3b11ddcda959aa4c459ea4958a76da",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/ssrf-guard.ts",
+      "classe": "ip-privado",
+      "linha": 84,
+      "ancora": "4e0829a43d78b916081adc76a697c558",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/security/ssrf-guard.ts",
+      "classe": "ip-privado",
+      "linha": 86,
+      "ancora": "5d34b791292bd4a461c158a5f463a17f",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/src/common/utils/ip.spec.ts",
       "classe": "ip-privado",
-      "max": 19,
+      "linha": 5,
+      "ancora": "67c481cbf3f13e1541c88b6fd53c7bb0",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/utils/ip.spec.ts",
+      "classe": "ip-privado",
+      "linha": 9,
+      "ancora": "a1e927189c3723c27c78096c0943cfd8",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/utils/ip.spec.ts",
+      "classe": "ip-privado",
+      "linha": 37,
+      "ancora": "c6ae78490f5e3bc0afa518ed4be2e528",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/utils/ip.spec.ts",
+      "classe": "ip-privado",
+      "linha": 38,
+      "ancora": "424534f927f1e01e24bbfe79154d07fa",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/utils/ip.spec.ts",
+      "classe": "ip-privado",
+      "linha": 42,
+      "ancora": "e3de70ae85648e9c9fa456e56631e1a0",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/utils/ip.spec.ts",
+      "classe": "ip-privado",
+      "linha": 43,
+      "ancora": "ee24c8a3db1d8ad139010c55c6e84e6a",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/utils/ip.spec.ts",
+      "classe": "ip-privado",
+      "linha": 47,
+      "ancora": "7cb0bde1e6c582b8501302396cc5c57e",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/utils/ip.spec.ts",
+      "classe": "ip-privado",
+      "linha": 57,
+      "ancora": "cd956044dd7af08b41ca4df89d748be5",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/utils/ip.spec.ts",
+      "classe": "ip-privado",
+      "linha": 58,
+      "ancora": "66a3b7a63f2e80288e2dae6d8b85a786",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/utils/ip.spec.ts",
+      "classe": "ip-privado",
+      "linha": 77,
+      "ancora": "c6800c9da4f99f584d7e6d4a1f8b7626",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/utils/ip.spec.ts",
+      "classe": "ip-privado",
+      "linha": 91,
+      "ancora": "102a98f253877a90d203beaca74f00f5",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/utils/ip.spec.ts",
+      "classe": "ip-privado",
+      "linha": 97,
+      "ancora": "36a14f9413d350d4a953ecc8ee9056c4",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/utils/ip.spec.ts",
+      "classe": "ip-privado",
+      "linha": 99,
+      "ancora": "d4c64f559d3d999cee4ce170a6fa775e",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/utils/ip.spec.ts",
+      "classe": "ip-privado",
+      "linha": 116,
+      "ancora": "1e9ee0a9b3c5b440171aaadf82a78774",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/utils/ip.spec.ts",
+      "classe": "ip-privado",
+      "linha": 117,
+      "ancora": "7bad88173969771325bbca14291930c2",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/utils/ip.spec.ts",
+      "classe": "ip-privado",
+      "linha": 124,
+      "ancora": "23a7e43e57668ac21b79bb0e47739333",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/utils/ip.spec.ts",
+      "classe": "ip-privado",
+      "linha": 125,
+      "ancora": "005cde0b4ea6cc6e33f526fa98857ffd",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/utils/ip.spec.ts",
+      "classe": "ip-privado",
+      "linha": 129,
+      "ancora": "d100089d627a3084c7ce80e92f3b0350",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/common/utils/ip.spec.ts",
+      "classe": "ip-privado",
+      "linha": 133,
+      "ancora": "02c49620ea9080171ba5af2c1c12aa5e",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/src/common/utils/ip.ts",
       "classe": "ip-privado",
-      "max": 1,
+      "linha": 128,
+      "ancora": "b5547476bd7a333dda86d5dec872b3fb",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/src/config/configuration.ts",
       "classe": "ip-privado",
-      "max": 1,
+      "linha": 444,
+      "ancora": "85d45aab0eb25894fab8be9ca1050fa0",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/src/config/env.validation.spec.ts",
       "classe": "ip-privado",
-      "max": 4,
+      "linha": 513,
+      "ancora": "f5af1df9bec61fb9f92d461178448260",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/config/env.validation.spec.ts",
+      "classe": "ip-privado",
+      "linha": 514,
+      "ancora": "5bb8f1ddd3802d29da3935b5787b11b4",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/config/env.validation.spec.ts",
+      "classe": "ip-privado",
+      "linha": 516,
+      "ancora": "bce5bdf6324458b49d01f2650cf65295",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/config/env.validation.spec.ts",
+      "classe": "ip-privado",
+      "linha": 517,
+      "ancora": "e5cf0d298b9ea66228dc3c1e6aa391b0",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/src/modules/auth/api-key-usage-write-scope.spec.ts",
       "classe": "ip-privado",
-      "max": 2,
+      "linha": 98,
+      "ancora": "0b308dc0ed3e8def6b0266fc4eb4bc7e",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/api-key-usage-write-scope.spec.ts",
+      "classe": "ip-privado",
+      "linha": 105,
+      "ancora": "de0257091c1b9527b6245c22b9268737",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/src/modules/auth/auth-validate.controller.spec.ts",
       "classe": "ip-privado",
-      "max": 1,
+      "linha": 29,
+      "ancora": "0ec5a064dbbe7657218436507edcb0a6",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/src/modules/auth/auth.service.spec.ts",
       "classe": "ip-privado",
-      "max": 15,
+      "linha": 781,
+      "ancora": "0321653333dbca9e72ba8c6e0bf98b50",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/auth.service.spec.ts",
+      "classe": "ip-privado",
+      "linha": 786,
+      "ancora": "16ebb80be456253347d09d909607606f",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/auth.service.spec.ts",
+      "classe": "ip-privado",
+      "linha": 791,
+      "ancora": "0321653333dbca9e72ba8c6e0bf98b50",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/auth.service.spec.ts",
+      "classe": "ip-privado",
+      "linha": 797,
+      "ancora": "df3f84190a1b1b89316007e342935bb2",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/auth.service.spec.ts",
+      "classe": "ip-privado",
+      "linha": 803,
+      "ancora": "0321653333dbca9e72ba8c6e0bf98b50",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/auth.service.spec.ts",
+      "classe": "ip-privado",
+      "linha": 813,
+      "ancora": "a87129f6826656b6e6072daee8a42769",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/auth.service.spec.ts",
+      "classe": "ip-privado",
+      "linha": 818,
+      "ancora": "653c6635bd92a17b4d84af4dbfd84882",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/auth.service.spec.ts",
+      "classe": "ip-privado",
+      "linha": 820,
+      "ancora": "aa0f478c3de4f96c05204226290e3072",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/auth.service.spec.ts",
+      "classe": "ip-privado",
+      "linha": 1093,
+      "ancora": "52249ee08473e4ad3923045f56320ff9",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/auth.service.spec.ts",
+      "classe": "ip-privado",
+      "linha": 1099,
+      "ancora": "c21833a23f6967d495a8fb3e2d218019",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/auth.service.spec.ts",
+      "classe": "ip-privado",
+      "linha": 1105,
+      "ancora": "52249ee08473e4ad3923045f56320ff9",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/auth.service.spec.ts",
+      "classe": "ip-privado",
+      "linha": 1110,
+      "ancora": "52b7e7824fb24f26a3cfaefb06b82c58",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/auth.service.spec.ts",
+      "classe": "ip-privado",
+      "linha": 1115,
+      "ancora": "63c87e5aab0c869c9af2724dc8462070",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/auth.service.spec.ts",
+      "classe": "ip-privado",
+      "linha": 1122,
+      "ancora": "e48fdc6109f56b2a45dbb2d2e9042ef4",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/auth.service.spec.ts",
+      "classe": "ip-privado",
+      "linha": 1129,
+      "ancora": "7ec5468428ec6bb81c99cd47410f8c32",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/src/modules/auth/dto/api-key.dto.ts",
       "classe": "ip-privado",
-      "max": 1,
+      "linha": 39,
+      "ancora": "56bb9586c17c054a8ae973be1b1713bd",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/src/modules/auth/dto/is-ip-or-cidr.validator.spec.ts",
       "classe": "ip-privado",
-      "max": 12,
+      "linha": 8,
+      "ancora": "a313f3a76a7ada74708eef339ba5e755",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/dto/is-ip-or-cidr.validator.spec.ts",
+      "classe": "ip-privado",
+      "linha": 9,
+      "ancora": "289a7641085371c5f79edae104260074",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/dto/is-ip-or-cidr.validator.spec.ts",
+      "classe": "ip-privado",
+      "linha": 11,
+      "ancora": "1820422c8dfcb0b68842019ebe3d6b94",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/dto/is-ip-or-cidr.validator.spec.ts",
+      "classe": "ip-privado",
+      "linha": 12,
+      "ancora": "ced23b44763f00de843e0e7f9dcc0cdc",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/dto/is-ip-or-cidr.validator.spec.ts",
+      "classe": "ip-privado",
+      "linha": 14,
+      "ancora": "7d9b666b2f11c558357735b53546f73d",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/dto/is-ip-or-cidr.validator.spec.ts",
+      "classe": "ip-privado",
+      "linha": 22,
+      "ancora": "2ff71689626c8fa4caea524646cd5c72",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/dto/is-ip-or-cidr.validator.spec.ts",
+      "classe": "ip-privado",
+      "linha": 23,
+      "ancora": "75c9b9103f20d75eeff46865c0412b53",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/dto/is-ip-or-cidr.validator.spec.ts",
+      "classe": "ip-privado",
+      "linha": 24,
+      "ancora": "9fb566e980029b3a24f122d2d6323a35",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/dto/is-ip-or-cidr.validator.spec.ts",
+      "classe": "ip-privado",
+      "linha": 32,
+      "ancora": "bc635c780c996cc421a19fa0ca9ea4f5",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/dto/is-ip-or-cidr.validator.spec.ts",
+      "classe": "ip-privado",
+      "linha": 49,
+      "ancora": "a8cd643d6c5024c0442d6363fabdcc92",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/dto/is-ip-or-cidr.validator.spec.ts",
+      "classe": "ip-privado",
+      "linha": 53,
+      "ancora": "267384607fb8f7df83056f788129e7f8",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/dto/is-ip-or-cidr.validator.spec.ts",
+      "classe": "ip-privado",
+      "linha": 62,
+      "ancora": "7ff5329e54530bde8cdf5116ee810f50",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/src/modules/auth/dto/is-ip-or-cidr.validator.ts",
       "classe": "ip-privado",
-      "max": 1,
+      "linha": 25,
+      "ancora": "d325e820db8e7e0e988fc9c7abefa1cb",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/src/modules/auth/guards/api-key.guard.spec.ts",
       "classe": "ip-privado",
-      "max": 9,
+      "linha": 470,
+      "ancora": "0d8fa8a6d44cf0dcbb1b9be8c591dec7",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/guards/api-key.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 476,
+      "ancora": "109378d9794a9a145a7872b26a1d8275",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/guards/api-key.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 478,
+      "ancora": "fcc19368cd5c51875c998bcfc6119eb9",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/guards/api-key.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 480,
+      "ancora": "a313f3a76a7ada74708eef339ba5e755",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/guards/api-key.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 488,
+      "ancora": "0d8fa8a6d44cf0dcbb1b9be8c591dec7",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/guards/api-key.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 495,
+      "ancora": "e6226e3c6796b53ba32da53874f04bda",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/guards/api-key.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 501,
+      "ancora": "1b6e7dd7d6b850090a04b3c30a759904",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/guards/api-key.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 502,
+      "ancora": "0d8fa8a6d44cf0dcbb1b9be8c591dec7",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/auth/guards/api-key.guard.spec.ts",
+      "classe": "ip-privado",
+      "linha": 508,
+      "ancora": "637fd75b400b17ef7a56981281285dd6",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/src/modules/events/events.gateway.spec.ts",
       "classe": "ip-privado",
-      "max": 2,
+      "linha": 398,
+      "ancora": "98c9ff5c75f71539a347e4e71c8c71fe",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/events/events.gateway.spec.ts",
+      "classe": "ip-privado",
+      "linha": 402,
+      "ancora": "3242840496a470c14843c3f7d5d3b630",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/src/modules/infra/infra-data.controller.spec.ts",
       "classe": "ip-privado",
-      "max": 5,
+      "linha": 126,
+      "ancora": "3395b96a93413929046845699bf05119",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/infra/infra-data.controller.spec.ts",
+      "classe": "ip-privado",
+      "linha": 144,
+      "ancora": "b3054cea9149ce95239c1702449972b0",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/infra/infra-data.controller.spec.ts",
+      "classe": "ip-privado",
+      "linha": 169,
+      "ancora": "40f7c8713dd342bdf01ea75c00cd8f06",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/infra/infra-data.controller.spec.ts",
+      "classe": "ip-privado",
+      "linha": 182,
+      "ancora": "764788edec21dcd9b8f6d3a138016c24",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/infra/infra-data.controller.spec.ts",
+      "classe": "ip-privado",
+      "linha": 435,
+      "ancora": "b4e2941aaef84f37e158c58624226a0d",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/src/modules/session/dto/create-session.dto.spec.ts",
       "classe": "ip-privado",
-      "max": 1,
+      "linha": 19,
+      "ancora": "3678f2f403cdd6aef881bba6e55ec5ec",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/src/modules/session/dto/session-proxy.dto.spec.ts",
       "classe": "ip-privado",
-      "max": 1,
+      "linha": 18,
+      "ancora": "3678f2f403cdd6aef881bba6e55ec5ec",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/src/modules/session/session-proxy.interceptor.spec.ts",
       "classe": "ip-privado",
-      "max": 7,
+      "linha": 286,
+      "ancora": "582006a113c64d01c940855629892c04",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/session/session-proxy.interceptor.spec.ts",
+      "classe": "ip-privado",
+      "linha": 291,
+      "ancora": "2be54a2454664e21807097e4177b52ec",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/session/session-proxy.interceptor.spec.ts",
+      "classe": "ip-privado",
+      "linha": 424,
+      "ancora": "b53806b7f37e41a46b8c0f5427e5ffe9",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/session/session-proxy.interceptor.spec.ts",
+      "classe": "ip-privado",
+      "linha": 428,
+      "ancora": "cab3de4232d0a0d5a88dd740ff754f14",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/session/session-proxy.interceptor.spec.ts",
+      "classe": "ip-privado",
+      "linha": 439,
+      "ancora": "0ebd7ffe2ce1162969fad133a17d26b4",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/session/session-proxy.interceptor.spec.ts",
+      "classe": "ip-privado",
+      "linha": 451,
+      "ancora": "9679d7f80b95e3a74e689e369ae5a3cb",
+      "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
+    },
+    {
+      "arquivo": "servicos/whatsapp/src/modules/session/session-proxy.interceptor.spec.ts",
+      "classe": "ip-privado",
+      "linha": 455,
+      "ancora": "8c17d8720e0c8cec068049616e7466e2",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
     },
     {
       "arquivo": "servicos/whatsapp/src/modules/webhook/dto/webhook.dto.ts",
       "classe": "ip-privado",
-      "max": 1,
+      "linha": 390,
+      "ancora": "da6848a67c11738ec19696051bc9b435",
       "motivo": "gateway de terceiros: exemplo ou teste com faixa privada genérica (proteção SSRF, proxy, lista de IPs)."
-    },
-    {
-      "arquivo": "testes/sentinel-checagem.test.mjs",
-      "classe": "ip-privado",
-      "max": 1,
-      "motivo": "fixture que prova a regra da triagem que barra endereço de rede interna na resposta automática."
     },
     {
       "arquivo": "testes/whatsapp-dns-rapido.test.mjs",
       "classe": "ip-privado",
-      "max": 2,
+      "linha": 35,
+      "ancora": "cf8136b9236f2f024855f247f91ae64a",
+      "motivo": "fixture: resposta genérica do DNS do sistema."
+    },
+    {
+      "arquivo": "testes/whatsapp-dns-rapido.test.mjs",
+      "classe": "ip-privado",
+      "linha": 37,
+      "ancora": "24374882c03821880cc5f09f0f1fbe1d",
       "motivo": "fixture: resposta genérica do DNS do sistema."
     }
   ]

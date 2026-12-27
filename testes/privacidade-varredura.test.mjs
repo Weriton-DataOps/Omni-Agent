@@ -1,34 +1,50 @@
 import assert from 'node:assert/strict'
+import { createHash, createHmac } from 'node:crypto'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 
 import {
   aplicarExcecoes,
+  excecoesPublicas,
   formatarAchado,
   lerListaLocal,
   varrerArquivos,
   varrerTexto
 } from '../scripts/privacidade-varrer.mjs'
 
-// Mecanismo da varredura de privacidade, só com termos FICTÍCIOS. A lista real de termos fica num arquivo
-// local fora do repositório e nunca entra aqui; este teste prova que o scanner acha, conta e falha certo.
+// Mecanismo da varredura de privacidade, só com termos FICTÍCIOS e uma chave fictícia. A lista real de termos
+// e as digitais das linhas com dado real ficam em arquivos locais fora do repositório e nunca entram aqui;
+// este teste prova que o scanner acha, casa a exceção com a ocorrência concreta e falha certo.
+
+const CHAVE = Buffer.from('b2'.repeat(32), 'hex')
+// Calculadas aqui de forma independente do módulo: linha inteira sem \r e sem espaço nas pontas.
+const digital = (linha) => createHmac('sha256', CHAVE).update(linha.replace(/\r$/, '').trim()).digest('hex').slice(0, 32)
+const ancora = (linha) => createHash('sha256').update(linha.replace(/\r$/, '').trim()).digest('hex').slice(0, 32)
 
 const LISTA = [
   '# termos fictícios',
   'termo: zulu',
   'termo: kilo lima',
   'termo: 198 51 100',
-  'excecao: a/permitido.mjs | zulu | 2 | fixture que exercita a regra',
-  'excecao: a/velho.mjs | kilo lima | 1 | já saiu do arquivo'
+  `excecao: a/permitido.mjs:1 | zulu | ${digital('zulu antigo')} | fixture que exercita a regra`,
+  `excecao: a/permitido.mjs:3 | zulu | ${digital('  zulu de novo\r')} | segunda ocorrência justificada`,
+  `excecao: a/velho.mjs:1 | kilo lima | ${digital('kilo lima')} | já saiu do arquivo`
 ].join('\n')
 
 const classes = (achados) => achados.map((a) => `${a.arquivo}:${a.linha} ${a.classe}`).sort()
 
-test('lista local: termos viram ids sem valor, exceções guardam arquivo, termo e contagem', () => {
+test('lista local: termos viram ids sem valor, exceções guardam arquivo, linha, termo e digital da linha', () => {
   const lista = lerListaLocal(LISTA)
   assert.deepEqual(lista.termos.map((t) => t.id), ['lista#2', 'lista#3', 'lista#4'])
-  assert.deepEqual(lista.excecoes.map((e) => [e.arquivo, e.classe, e.max]), [['a/permitido.mjs', 'lista#2', 2], ['a/velho.mjs', 'lista#3', 1]])
-  assert.throws(() => lerListaLocal('excecao: x.mjs | termo-que-nao-existe | 1 | m'), /exceção da linha 1 cita termo ou classe desconhecida/)
-  assert.throws(() => lerListaLocal('termo: zulu\nexcecao: x.mjs | zulu | dois | m'), /contagem inválida na linha 2/)
+  assert.deepEqual(lista.excecoes.map((e) => [e.arquivo, e.linha, e.classe, e.digital]), [
+    ['a/permitido.mjs', 1, 'lista#2', digital('zulu antigo')],
+    ['a/permitido.mjs', 3, 'lista#2', digital('zulu de novo')],
+    ['a/velho.mjs', 1, 'lista#3', digital('kilo lima')]
+  ])
+  assert.throws(() => lerListaLocal(`excecao: x.mjs | termo-que-nao-existe | ${'0'.repeat(32)} | m`), /exceção da linha 1 cita termo ou classe desconhecida/)
+  assert.throws(() => lerListaLocal('termo: zulu\nexcecao: x.mjs | zulu | 2 | m'), /digital inválida na linha 2/)
   assert.throws(() => lerListaLocal('linha solta'), /linha 1 da lista local não é termo nem exceção/)
 })
 
@@ -63,29 +79,64 @@ test('padrões genéricos sem lista: perfil de usuário fora da lista sintética
   ])
 })
 
-test('exceção vale por arquivo, termo e contagem máxima: uma ocorrência nova no mesmo arquivo falha', () => {
+
+const ler = (conteudo) => (arquivo) => Buffer.from(conteudo[arquivo])
+const aplicar = (conteudo, excecoes, termos) => aplicarExcecoes(varrerArquivos({ arquivos: Object.keys(conteudo), ler: ler(conteudo), termos, chave: CHAVE }).achados, excecoes)
+
+test('exceção concreta: vale só para a linha justificada; substituir com a mesma contagem falha, ocorrência nova falha', () => {
   const { termos, excecoes } = lerListaLocal(LISTA)
-  const ler = (conteudo) => (arquivo) => Buffer.from(conteudo[arquivo])
-  const base = { 'a/permitido.mjs': 'zulu\nnada\nzulu', 'a/velho.mjs': 'kilo lima' }
-  const dentro = aplicarExcecoes(varrerArquivos({ arquivos: Object.keys(base), ler: ler(base), termos }).achados, excecoes)
-  assert.deepEqual([dentro.ok, dentro.fora, dentro.excedidas, dentro.obsoletas], [true, [], [], []])
+  // CRLF e espaço nas pontas não mudam a linha justificada
+  const base = { 'a/permitido.mjs': 'zulu antigo\r\nnada\r\n  zulu de novo  ', 'a/velho.mjs': 'kilo lima' }
+  const dentro = aplicar(base, excecoes, termos)
+  assert.deepEqual([dentro.ok, dentro.fora, dentro.obsoletas], [true, [], []])
 
-  const mais = { ...base, 'a/permitido.mjs': 'zulu\nzulu\nzulu' }
-  const r = aplicarExcecoes(varrerArquivos({ arquivos: Object.keys(mais), ler: ler(mais), termos }).achados, excecoes)
-  assert.equal(r.ok, false)
-  assert.deepEqual(r.excedidas.map((e) => [e.arquivo, e.classe, e.max, e.encontradas]), [['a/permitido.mjs', 'lista#2', 2, 3]])
+  const trocada = { ...base, 'a/permitido.mjs': 'zulu antigo\nnada\nzulu trocado' }
+  const r = aplicar(trocada, excecoes, termos)
+  assert.equal(r.ok, false, 'mesma contagem, outra linha: a exceção não cobre')
+  assert.deepEqual(classes(r.fora), ['a/permitido.mjs:3 lista#2'])
+  assert.deepEqual(r.obsoletas.map((e) => [e.arquivo, e.linha, e.classe]), [['a/permitido.mjs', 3, 'lista#2']])
 
-  const outro = { ...base, 'b/novo.mjs': 'tem zulu aqui' }
-  const s = aplicarExcecoes(varrerArquivos({ arquivos: Object.keys(outro), ler: ler(outro), termos }).achados, excecoes)
-  assert.deepEqual([s.ok, classes(s.fora)], [false, ['b/novo.mjs:1 lista#2']], 'a exceção não vale em outro arquivo')
+  const mais = { ...base, 'a/permitido.mjs': 'zulu antigo\nzulu antigo\nzulu de novo' }
+  const s = aplicar(mais, excecoes, termos)
+  assert.deepEqual([s.ok, classes(s.fora)], [false, ['a/permitido.mjs:2 lista#2']], 'cada exceção cobre UMA ocorrência')
+
+  const outro = { ...base, 'a/permitido.mjs': 'nada\nnada\nzulu de novo', 'b/novo.mjs': 'zulu antigo' }
+  const u = aplicar(outro, excecoes, termos)
+  assert.deepEqual([u.ok, classes(u.fora), u.obsoletas.map((e) => e.arquivo)], [false, ['b/novo.mjs:1 lista#2'], ['a/permitido.mjs']], 'a exceção não vale em outro arquivo')
 })
 
-test('exceção obsoleta falha: o termo saiu do arquivo e a exceção ficou', () => {
+test('exceção obsoleta falha: a linha justificada saiu do arquivo e a exceção ficou', () => {
   const { termos, excecoes } = lerListaLocal(LISTA)
-  const conteudo = { 'a/permitido.mjs': 'zulu', 'a/velho.mjs': 'limpo' }
-  const r = aplicarExcecoes(varrerArquivos({ arquivos: Object.keys(conteudo), ler: (a) => Buffer.from(conteudo[a]), termos }).achados, excecoes)
+  const r = aplicar({ 'a/permitido.mjs': 'zulu antigo\nzulu de novo', 'a/velho.mjs': 'limpo' }, excecoes, termos)
   assert.equal(r.ok, false)
   assert.deepEqual(r.obsoletas.map((e) => [e.arquivo, e.classe]), [['a/velho.mjs', 'lista#3']])
+})
+
+test('exceção pública: âncora de linha sintética, só classe genérica, nunca em linha com termo da lista', (t) => {
+  const { termos } = lerListaLocal(LISTA)
+  const montar = (...partes) => partes.join('')
+  const sintetica = montar("bloqueia('10.", "0.0.1')")
+  const publica = [{ arquivo: 'c/ssrf.spec.ts', classe: 'ip-privado', linha: 1, ancora: ancora(sintetica), motivo: 'faixa de exemplo' }]
+  const ok = aplicarExcecoes(varrerArquivos({ arquivos: ['c/ssrf.spec.ts'], ler: () => Buffer.from(sintetica), termos }).achados, publica)
+  assert.deepEqual([ok.ok, ok.fora], [true, []], 'a âncora pública não precisa da chave local')
+
+  const trocada = montar("bloqueia('10.", "0.0.2')")
+  const r = aplicarExcecoes(varrerArquivos({ arquivos: ['c/ssrf.spec.ts'], ler: () => Buffer.from(trocada), termos }).achados, publica)
+  assert.deepEqual([r.ok, classes(r.fora), r.obsoletas.length], [false, ['c/ssrf.spec.ts:1 ip-privado'], 1])
+
+  const comTermo = montar("bloqueia('10.", "0.0.1') // zulu")
+  const comLista = [{ ...publica[0], ancora: ancora(comTermo) }, { arquivo: 'c/ssrf.spec.ts', classe: 'lista#2', digital: digital(comTermo) }]
+  const s = aplicarExcecoes(varrerArquivos({ arquivos: ['c/ssrf.spec.ts'], ler: () => Buffer.from(comTermo), termos, chave: CHAVE }).achados, comLista)
+  assert.equal(s.ok, false, 'âncora pública em linha com termo seria digital pública de dado real')
+  assert.deepEqual(classes(s.ancorasEmLinhaComTermo), ['c/ssrf.spec.ts:1 ip-privado'])
+
+  const pasta = mkdtempSync(join(tmpdir(), 'omni-privacidade-publicas-'))
+  t.after(() => rmSync(pasta, { recursive: true, force: true }))
+  const arquivo = (excecoes) => { const f = join(pasta, `${Math.random()}.json`); writeFileSync(f, JSON.stringify({ excecoes })); return f }
+  assert.equal(excecoesPublicas(arquivo(publica)).length, 1)
+  assert.throws(() => excecoesPublicas(arquivo([{ ...publica[0], classe: 'lista#2' }])), /exceção pública só pode usar classe genérica/)
+  assert.throws(() => excecoesPublicas(arquivo([{ ...publica[0], digital: digital(sintetica) }])), /exceção pública não leva digital local/)
+  assert.throws(() => excecoesPublicas(arquivo([{ ...publica[0], ancora: 'curta' }])), /exceção pública incompleta/)
 })
 
 test('erro de leitura de arquivo rastreado falha explicitamente; binário é contado, não some', () => {
