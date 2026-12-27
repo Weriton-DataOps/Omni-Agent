@@ -1037,6 +1037,13 @@ async function main() {
       selfImprovement: improvement?.proposal ? resumirMelhoria(improvement.proposal) : improvement
     }
   }
+  if (action === 'fila-decisoes') {
+    // F11 (EN5.10 V28, EN5.7): o leitor de produção da fila de decisões. A recusa de permissão do host
+    // vira item da fila sem nova tentativa; aqui ela é lida, só leitura: nada é consumido nem encerrado,
+    // e o registro das recusas fica como está (encerrar segue sendo decisão do dono, por outro caminho).
+    const { lerFilaDeDecisoes, resumoDaFilaDeDecisoes } = await import('./registro-entidades.mjs')
+    return { ok: true, items: await lerFilaDeDecisoes(home), summary: await resumoDaFilaDeDecisoes(home) }
+  }
   if (action === 'recibo-listar') {
     const store = await lerRecibos(home)
     return {

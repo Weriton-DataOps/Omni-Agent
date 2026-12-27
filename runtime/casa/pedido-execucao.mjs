@@ -15,8 +15,8 @@ export function donoDaExecucao(ex, { projeto = null, pastaActions = '' } = {}) {
   return ex?.slug ? pastaActions : ''
 }
 
-// sessoes: [{ nome, cwd, status, startedAt }] (vivas, interativas). Só serve sessão aberta na pasta do
-// dono (ociosa primeiro, depois a mais nova). Sem nenhuma: null (a execução fica "sem sessão").
+// sessoes: [{ sessionId, nome, cwd, status, startedAt }] (vivas, interativas). Só serve sessão aberta na
+// pasta do dono. Sem nenhuma: null (a execução fica "sem sessão").
 function dentroDe(cwd, pasta) {
   if (!cwd || !pasta) return false
   const a = resolve(cwd).toLowerCase()
@@ -24,11 +24,78 @@ function dentroDe(cwd, pasta) {
   return a === b || a.startsWith(b + sep)
 }
 
-const ociosaPrimeiro = (a, b) => (a.status === 'idle' ? 0 : 1) - (b.status === 'idle' ? 0 : 1) || (b.startedAt || 0) - (a.startedAt || 0)
+// ── a tabela de destino (EN5.7; RT.2, RT1, RT2, RT6, RT9; decisões de desenho D1 e D2 de 24/12) ─────────
+// Uma regra só para escolher a sessão, lida pelo carteiro na fila canônica:
+//   - referência explícita (`sessão: <nome>`): vai à sessão pedida se ela está viva E é do projeto; senão
+//     espera com o motivo, sem substituta (RT9, RT3). A referência só estreita a escolha: nunca abre a sessão
+//     de outro projeto (regra de foco do 03, "referência explícita sem ampliar acesso");
+//   - exatamente uma sessão do projeto: recebe; se está ociosa, recebe com aviso (RT1, D2);
+//   - mais de uma: pergunta qual, ou se abre sessão nova ou roda em segundo plano; nunca a mais recente nem
+//     a ociosa por ordem (RT2);
+//   - nenhuma: pergunta se abre sessão nova ou roda em segundo plano (RT6).
+// A mesma conversa aberta em duas janelas (mesmo sessionId) é uma sessão só.
+export const MOTIVO_DO_PROJETO = 'sessão aberta na pasta do projeto'
+export const AVISO_OCIOSA = 'a única sessão aberta do projeto estava ociosa e recebeu sem ser pedida'
+const LINHA_SESSAO = /^[ \t]*sess(?:ã|a)o[ \t]*:[ \t]*(\S.*?)[ \t]*$/im
 
+const unicas = (lista) => {
+  const vistos = new Set()
+  return lista.filter((s) => {
+    const chave = s.sessionId || `nome:${s.nome}`
+    if (vistos.has(chave)) return false
+    vistos.add(chave)
+    return true
+  })
+}
+
+export function decidirDestino(sessoes, pastaDono, { referencia = '' } = {}) {
+  const vivas = (sessoes || []).filter((x) => x && x.nome)
+  const doProjeto = pastaDono ? unicas(vivas.filter((x) => dentroDe(x.cwd, pastaDono))) : []
+  const ref = String(referencia ?? '').trim()
+  if (ref) {
+    const pedida = vivas.find((s) => s.sessionId === ref || s.nome === ref) ?? null
+    if (!pedida) return { tipo: 'referencia-fechada', referencia: ref, candidatas: doProjeto }
+    if (!doProjeto.some((s) => s === pedida || (s.sessionId && s.sessionId === pedida.sessionId))) {
+      return { tipo: 'referencia-de-outro-projeto', referencia: ref, candidatas: doProjeto }
+    }
+    return { tipo: 'um', sessao: { ...pedida, motivo: `a sessão pedida (${ref})` }, candidatas: doProjeto }
+  }
+  if (doProjeto.length === 0) return { tipo: 'nenhum', candidatas: [] }
+  if (doProjeto.length > 1) return { tipo: 'varios', candidatas: doProjeto }
+  const [s] = doProjeto
+  return { tipo: 'um', sessao: { ...s, motivo: MOTIVO_DO_PROJETO, ...(s.status === 'idle' ? { aviso: AVISO_OCIOSA } : {}) }, candidatas: doProjeto }
+}
+
+// Compatível com quem só quer a sessão: só há destino quando ele é inequívoco.
 export function escolherDestino(sessoes, pastaDono) {
-  const s = (sessoes || []).filter((x) => x && x.nome && dentroDe(x.cwd, pastaDono)).sort(ociosaPrimeiro)[0]
-  return s ? { ...s, motivo: 'sessão aberta na pasta do projeto' } : null
+  const d = decidirDestino(sessoes, pastaDono)
+  return d.tipo === 'um' ? d.sessao : null
+}
+
+// A referência explícita a uma sessão (RT9). A resposta dele pela tela vale mais que a instrução, e a mais
+// nova vence: é por ela que ele responde à pergunta de RT2 ("qual sessão?"). Na instrução, a linha
+// `sessão:` vale venha de onde vier, porque só estreita a escolha entre as sessões do próprio projeto.
+export function referenciaDeSessao(ex) {
+  const respostas = (ex?.eventos ?? []).filter((ev) => ev?.resposta && origemDaResposta(ev).de === 'weriton')
+  for (const ev of [...respostas].reverse()) {
+    const r = LINHA_SESSAO.exec(String(ev.resposta))?.[1]
+    if (r) return { referencia: r, de: 'resposta' }
+  }
+  const r = LINHA_SESSAO.exec(String(ex?.instrucao ?? ''))?.[1]
+  return r ? { referencia: r, de: 'instrucao' } : { referencia: '', de: '' }
+}
+
+// A pergunta que a demanda leva quando não há destino inequívoco (RT2, RT6, RT9, RT3). Fica no evento, que
+// a tela e a issue mostram; a resposta dele vem pela tela, com `sessão: <nome>`.
+export function perguntaDeDestino(decisao, { dono = '', projeto = '', fechada = '' } = {}) {
+  const nomes = (decisao?.candidatas ?? []).map((s) => s.nome)
+  const opcoes = `abrir sessão nova em ${dono} ou rodar em segundo plano? Nada roda noutro ambiente sem a resposta do Weriton.`
+  const escolha = nomes.length ? ` Para mandar a uma das abertas (${nomes.join(', ')}), responda pela tela com \`sessão: <nome>\`; ou` : ''
+  if (fechada) return `a sessão ${fechada}, que já está no trabalho, não está aberta: a demanda espera por ela, sem substituta.${escolha || ' Ou'} ${opcoes}`
+  if (decisao?.tipo === 'referencia-fechada') return `a sessão pedida (${decisao.referencia}) não está aberta: a demanda espera, sem substituta.${escolha || ' Ou'} ${opcoes}`
+  if (decisao?.tipo === 'referencia-de-outro-projeto') return `a sessão pedida (${decisao.referencia}) não é do projeto ${projeto || 'da demanda'}: não recebe.${escolha || ' Ou'} ${opcoes}`
+  if (decisao?.tipo === 'varios') return `${nomes.length} sessões abertas do projeto (${nomes.join(', ')}) e nenhuma pedida: sem destino inequívoco, não escolho pela mais recente. Diga qual (responda pela tela com \`sessão: <nome>\`), ou se é para ${opcoes}`
+  return `nenhuma sessão do VS Code aberta para receber; abra uma em ${dono} (sessão nova) ou diga se roda em segundo plano. Nada roda noutro ambiente sem a resposta do Weriton.`
 }
 
 // Procedência (plano 6c): o Actions tem duas bocas. A tela é o Weriton, e o que vem dela é ordem dele; a
