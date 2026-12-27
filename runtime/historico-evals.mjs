@@ -92,6 +92,70 @@ function runValid(run, caseIds) {
   return Object.entries(expected).every(([key, value]) => Math.abs(run.metrics[key] - value) < 1e-9)
 }
 
+// EN5.16 (V26; Q25, 96.1): retenção mínima com escopo e prazo. O histórico detalhado guarda as rodadas dos
+// últimos `prazoDias` (contados da rodada mais nova) e no máximo `maximoRodadas`; o que sai vira agregado
+// por mudança (escopo: a suíte e o changeId), só com números e datas, que continua disponível para a
+// comparação depois. Nenhuma evidência, rótulo ou resposta bruta vai para o agregado. Campo aditivo: a raiz
+// antiga lê e regrava o store sem ele perder nada (o validador dela só confere os campos que conhece).
+export const RETENCAO_EVAL = Object.freeze({ maximoRodadas: 200, prazoDias: 180 })
+const REGRA_AGREGADOS = 'agregados-minimos-v1'
+const DIA_MS = 86_400_000
+
+function agregadosVazios() {
+  return { regra: REGRA_AGREGADOS, rodadasAgregadas: 0, porMudanca: {} }
+}
+
+const fracao = (valor) => typeof valor === 'number' && valor >= 0 && valor <= 1
+const naoNegativo = (valor) => typeof valor === 'number' && Number.isFinite(valor) && valor >= 0
+
+function agregadosValidos(agregados) {
+  if (agregados === undefined) return true
+  return Boolean(
+    agregados && agregados.regra === REGRA_AGREGADOS &&
+    Number.isSafeInteger(agregados.rodadasAgregadas) && agregados.rodadasAgregadas >= 0 &&
+    agregados.porMudanca && typeof agregados.porMudanca === 'object' && !Array.isArray(agregados.porMudanca) &&
+    Object.values(agregados.porMudanca).every((item) =>
+      Number.isSafeInteger(item?.rodadas) && item.rodadas >= 1 &&
+      Number.isSafeInteger(item.amostras) && item.amostras >= 1 &&
+      fracao(item.taxaDeSucessoMedia) && fracao(item.notaMedia) &&
+      naoNegativo(item.latenciaMediaMs) && naoNegativo(item.custoTotalUsd) &&
+      Number.isFinite(Date.parse(item.primeiraEm)) && Number.isFinite(Date.parse(item.ultimaEm))
+    )
+  )
+}
+
+function agregar(agregados, run) {
+  const atual = Object.hasOwn(agregados.porMudanca, run.changeId) ? agregados.porMudanca[run.changeId] : null
+  const n = atual?.rodadas ?? 0
+  const media = (anterior, valor) => (atual ? (anterior * n + valor) / (n + 1) : valor)
+  // defineProperty: um changeId como "__proto__" vira chave própria, nunca troca o protótipo.
+  Object.defineProperty(agregados.porMudanca, run.changeId, { enumerable: true, writable: true, configurable: true, value: {
+    rodadas: n + 1,
+    amostras: (atual?.amostras ?? 0) + run.metrics.sampleCount,
+    taxaDeSucessoMedia: media(atual?.taxaDeSucessoMedia, run.metrics.successRate),
+    notaMedia: media(atual?.notaMedia, run.metrics.averageScore),
+    latenciaMediaMs: media(atual?.latenciaMediaMs, run.metrics.averageLatencyMs),
+    custoTotalUsd: (atual?.custoTotalUsd ?? 0) + run.metrics.totalCostUsd,
+    primeiraEm: atual && Date.parse(atual.primeiraEm) < Date.parse(run.executedAt) ? atual.primeiraEm : run.executedAt,
+    ultimaEm: atual && Date.parse(atual.ultimaEm) > Date.parse(run.executedAt) ? atual.ultimaEm : run.executedAt
+  } })
+  agregados.rodadasAgregadas += 1
+}
+
+// Fora do prazo (da rodada mais nova) ou acima do teto (as mais antigas) sai do detalhado para o agregado.
+function aplicarRetencaoEval(store) {
+  if (store.runs.length === 0) return
+  const maisNova = Math.max(...store.runs.map((run) => Date.parse(run.executedAt)))
+  const limite = maisNova - RETENCAO_EVAL.prazoDias * DIA_MS
+  const saem = new Set(store.runs.filter((run) => Date.parse(run.executedAt) < limite))
+  const ficam = store.runs.filter((run) => !saem.has(run))
+  for (const run of ficam.slice(0, Math.max(0, ficam.length - RETENCAO_EVAL.maximoRodadas))) saem.add(run)
+  if (saem.size === 0) return
+  store.aggregates = store.aggregates ?? agregadosVazios()
+  for (const run of store.runs) if (saem.has(run)) agregar(store.aggregates, run)
+  store.runs = store.runs.filter((run) => !saem.has(run))
+}
+
 function validateStore(store, path, caseIds) {
   if (
     store?.schemaVersion !== EVAL_HISTORY_SCHEMA_VERSION ||
@@ -99,7 +163,8 @@ function validateStore(store, path, caseIds) {
     !Number.isFinite(Date.parse(store.store?.createdAt)) ||
     !Number.isFinite(Date.parse(store.store?.updatedAt)) ||
     !Array.isArray(store.runs) ||
-    !store.runs.every((run) => runValid(run, caseIds))
+    !store.runs.every((run) => runValid(run, caseIds)) ||
+    !agregadosValidos(store.aggregates)
   ) {
     throw new Error(`Histórico de evals fora do contrato v1: ${path}`)
   }
@@ -208,11 +273,18 @@ export async function registrarRodadaEval(casa, input, { at } = {}) {
   try {
     const loaded = await load(casa, caseIds)
     loaded.store.runs.push(run)
+    aplicarRetencaoEval(loaded.store)
     await save(casa, loaded.store, caseIds)
     return { result: 'recorded', run }
   } finally {
     await release()
   }
+}
+
+/** Agregados mínimos do que saiu do histórico detalhado pela retenção (Q25): só leitura. */
+export async function lerAgregadosEval(casa) {
+  const store = await lerHistoricoEval(casa)
+  return structuredClone(store.aggregates ?? agregadosVazios())
 }
 
 export async function compararRodadasEval(casa, beforeId, afterId) {
