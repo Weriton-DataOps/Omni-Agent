@@ -18,6 +18,7 @@ import {
   instalarEConfirmarPadrao,
   prepararReleaseAutonomaPersonalidade
 } from '../runtime/release-autonoma.mjs'
+import * as releaseAutonomaModulo from '../runtime/release-autonoma.mjs'
 import * as publicacaoModulo from '../runtime/publicacao.mjs'
 import * as avaliadorFundacao from '../runtime/fundacao/avaliador.mjs'
 
@@ -1550,5 +1551,60 @@ test('EN4.1: troca de raiz entre o commit e o push: nada sai, a transação fica
     assert.deepEqual([git.calls.commit, git.calls.push, installCalls.count], [1, 1, 1])
   } finally {
     await cleanup(root, casa, base)
+  }
+})
+
+// DOD-RL06: o contrato manda rodar check, test e release-gate antes do commit (gatesBeforeCommit) e a
+// release autônoma rodava só check e test; ninguém lia o campo. Os gates padrão agora são os do contrato,
+// na ordem dele, lidos da raiz que vai ser publicada; nome desconhecido ou contrato ilegível reprova sem
+// rodar nada. O executor do gate é dublê: nenhum npm roda aqui.
+test('gates padrao antes do commit sao os do contrato gatesBeforeCommit, na ordem, e nome desconhecido reprova sem rodar', async () => {
+  const { gatesPadrao } = releaseAutonomaModulo
+  assert.equal(typeof gatesPadrao, 'function', 'DOD-RL06: a release autonoma nao expõe os gates do contrato')
+  const chamadas = []
+  const executar = (falha = null) => (executable, args, root) => {
+    chamadas.push(args.join(' '))
+    const ok = args.join(' ') !== falha
+    return { ok, command: [executable, ...args].join(' '), outputFingerprint: 'f'.repeat(64), ...(ok ? {} : { error: 'vermelho' }) }
+  }
+  const raizReal = dirname(dirname(fileURLToPath(import.meta.url)))
+  const contrato = JSON.parse(await readFile(join(raizReal, 'contratos', 'eval', 'execucao-automatica.json'), 'utf8'))
+  assert.deepEqual(contrato.promotion.releaseFlow.gatesBeforeCommit, ['npm-run-check', 'npm-test', 'release-gate'])
+  const real = await gatesPadrao(raizReal, { executar: executar() })
+  assert.deepEqual(chamadas, ['run check', 'test', 'run release:gate'])
+  assert.equal(real.ok, true)
+  assert.equal(real.checks.length, 3)
+  // O script que o nome release-gate aponta existe no package.json da raiz.
+  const pacote = JSON.parse(await readFile(join(raizReal, 'package.json'), 'utf8'))
+  assert.equal(pacote.scripts['release:gate'], 'node runtime/release-gate.mjs')
+
+  // O release-gate vermelho reprova a release, como os outros.
+  chamadas.length = 0
+  assert.equal((await gatesPadrao(raizReal, { executar: executar('run release:gate') })).ok, false)
+  assert.deepEqual(chamadas, ['run check', 'test', 'run release:gate'])
+
+  const raiz = await mkdtemp(join(tmpdir(), 'omni-rl06-'))
+  try {
+    // Contrato com a ordem trocada: roda na ordem dele.
+    await mkdir(join(raiz, 'contratos', 'eval'), { recursive: true })
+    const gravar = (gates) => writeFile(join(raiz, 'contratos', 'eval', 'execucao-automatica.json'),
+      JSON.stringify({ promotion: { releaseFlow: { gatesBeforeCommit: gates } } }))
+    await gravar(['release-gate', 'npm-test'])
+    chamadas.length = 0
+    assert.equal((await gatesPadrao(raiz, { executar: executar() })).ok, true)
+    assert.deepEqual(chamadas, ['run release:gate', 'test'])
+    // Nome sem comando conhecido, lista vazia ou contrato ausente: reprova e nada roda.
+    for (const gates of [['npm-run-check', 'gate-inventado'], []]) {
+      await gravar(gates)
+      chamadas.length = 0
+      const recusa = await gatesPadrao(raiz, { executar: executar() })
+      assert.equal(recusa.ok, false, JSON.stringify(gates))
+      assert.deepEqual(chamadas, [], JSON.stringify(gates))
+    }
+    await rm(join(raiz, 'contratos'), { recursive: true, force: true })
+    assert.equal((await gatesPadrao(raiz, { executar: executar() })).ok, false)
+    assert.deepEqual(chamadas, [])
+  } finally {
+    await rm(raiz, { recursive: true, force: true })
   }
 })
