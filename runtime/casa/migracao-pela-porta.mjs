@@ -13,6 +13,7 @@ import { pathToFileURL } from 'node:url'
 
 import { OPERACAO_MIGRACAO } from '../conferencia-raiz.mjs'
 import { classeDaOperacao } from '../fundacao/compatibilidade.mjs'
+import { ativarVersao } from '../porta-ativacao.mjs'
 import { migrarBancosDaCasa } from './banco.mjs'
 import { BANCOS } from './esquemas.mjs'
 
@@ -57,3 +58,18 @@ export async function migrarPelaPorta({ pastaBanco, raiz = null, versao = null, 
 }
 // A porta só usa a regra da foto da trava com um aplicador que a declara.
 migrarPelaPorta.fotografaNaTrava = true
+
+/**
+ * RL-20/RL-22 · Prova isolada, desligada: o passo de banco e o ponteiro do instalador (no omni-instalar.ps1,
+ * Instalar-Casa e Apontar-Versao) pela porta de ativação, com este aplicador. Com ela, falha no meio deixa
+ * estado gravado em versoes\ativacao.json (ativacao-incerta, volta pela foto da trava; volta que falha vai a
+ * degradado com versoes\contencao.json, que o ps1 já lê), em vez de casa meio migrada. Nenhum chamador de
+ * produção: o ps1 e o executor seguem pelo instalarCasa, e este módulo não está no caminho deles. Não liga B2
+ * nem DP4: a autoridade é só a que quem chama trouxer, conferida pela porta antes de cada mutação; sem ela, a
+ * porta recusa sem efeito. O aplicador migra com o mesmo ambiente da ativação.
+ */
+export async function ativarPeloInstalador({ base, casa, sha, env = process.env, plugin = null, autoridade = null, agora } = {}) {
+  const migrar = Object.assign((pedido) => migrarPelaPorta({ ...pedido, env }), { fotografaNaTrava: migrarPelaPorta.fotografaNaTrava })
+  const ativacao = await ativarVersao({ base, casa, env, sha, plugin, autoridade, migrar, ...(agora ? { agora } : {}) })
+  return { ok: ativacao.estado === 'aplicado', estado: ativacao.recusado ? 'recusado' : ativacao.estado, ativacao }
+}
