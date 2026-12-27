@@ -24,9 +24,9 @@ O relatório recém-consumido aparece progressivamente no central, com o aviso �
 
 ## Evidência das sessões e interação anterior
 
-Foram identificadas sessões `claude-vscode` vivas para Omni (`60e8c289…`, `omni-0b`) e Station (`d145f2f2…`, `station-5a`). A leitura retornou respectivamente 40 e 68 mensagens. Não foi encontrada sessão Claude ativa do Overcore na inspeção, embora seu projeto estivesse aberto.
+Foram identificadas sessões `claude-vscode` vivas para Omni (`60e8c289…`, `omni-0b`) e Saturno (`d145f2f2…`, `saturno-5a`). A leitura retornou respectivamente 40 e 68 mensagens. Não foi encontrada sessão Claude ativa do Overcore na inspeção, embora seu projeto estivesse aberto.
 
-A varredura dos históricos encontrou SendMessage em sessões dos projetos Growth, Station, Hub e DW7. Exemplos do Growth: sessões `7820293f…` e `2c65c611…`, com respostas para `wp-santos-f9` e `wp-santos-77` sobre estado de cards e evidências da LP. Isso demonstra o padrão de interação entre sessões pedido pelo proprietário. Não foi encontrado SendMessage no transcript atual `60e8c289…` do Omni; não se atribui a ele essa evidência.
+A varredura dos históricos encontrou SendMessage em sessões dos projetos Beta, Saturno, Eta e Zeta. Exemplos do Beta: sessões `7820293f…` e `2c65c611…`, com respostas para `usuario-f9` e `usuario-77` sobre estado de cards e evidências da LP. Isso demonstra o padrão de interação entre sessões pedido pelo proprietário. Não foi encontrado SendMessage no transcript atual `60e8c289…` do Omni; não se atribui a ele essa evidência.
 
 O transporte segue o recurso oficial de mensagens entre sessões do Claude, mantendo os controles de recebimento do destino: https://code.claude.com/docs/en/cross-session-messaging . Não são lidas chaves de autenticação das sessões nem implementado um desvio do protocolo privado.
 

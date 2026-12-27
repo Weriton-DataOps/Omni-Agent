@@ -724,6 +724,12 @@
       "changes": [
         "G6 correcoes dos sintomas da linha de base: S1 a via expressa so reserva vaga de comprimento para preferencia que fala de tamanho; S2 memoria de trabalho capturada sem projeto fica no projeto da pasta, o legado sem projeto fica pendente e nao entra em nenhum turno (nem sem foco), e a consulta explicita pelo ID do registro traz a memoria do projeto pedido; S3 objetivo inferido superado por pedido mais novo do dono sai do Objetivo vivo, o passo vem do ciclo local, e declarar ou retomar o mesmo objetivo pelo dono limpa as marcas de inferido e de superado; S4 a trava da auditoria cobre so a troca do arquivo e a leitura nao pega trava nem regrava."
       ]
+    },
+    {
+      "version": "0.47.2",
+      "changes": [
+        "Privacidade: fixtures sinteticos no lugar de dados reais, varredura generica com lista local fora do repositorio e portao manual antes do push, commit a commit."
+      ]
     }
   ]
 }

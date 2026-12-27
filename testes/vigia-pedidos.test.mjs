@@ -30,8 +30,8 @@ test('textoDoPrompt: só o que o Weriton digitou entra; ruído de sistema e de p
 })
 
 test('delegacaoDePar: trabalho que a coordenadora manda vira pedido com o nome de quem mandou', () => {
-  const r = JSON.parse(par('reengenharia-station-growth-2a', 'faz a lista em 5 seções', '2026-11-03T19:00:00Z'))
-  assert.deepEqual(v.delegacaoDePar(r), { de: 'reengenharia-station-growth-2a', texto: 'faz a lista em 5 seções' })
+  const r = JSON.parse(par('projeto-saturno-2a', 'faz a lista em 5 seções', '2026-11-03T19:00:00Z'))
+  assert.deepEqual(v.delegacaoDePar(r), { de: 'projeto-saturno-2a', texto: 'faz a lista em 5 seções' })
 })
 
 test('lerTranscricao: tarefa em segundo plano sem retorno fica pendente; com retorno sai; leitura é incremental', () => {
@@ -195,10 +195,10 @@ test('fechar exige sha e run; classificar não aceita "fechado" sem prova', () =
 test('proximaDaFila: com a fila real de 04/11, a próxima depois da -13 é a -66/P1-13', () => {
   const fila = [
     '2026-11-04 12:36Z -b9/lista-cinco-secoes: ANULADO por ordem do Weriton',
-    '2026-11-04 12:36Z 2026-11-04 12:36Z (node:test api-agente; fix/gerry-propor-registra-pedido, migracao 151) -66/P1-20: INICIO, lock na mao',
+    '2026-11-04 12:36Z 2026-11-04 12:36Z (node:test api-agente; fix/delta-propor-registra-pedido, migracao 151) -66/P1-20: INICIO, lock na mao',
     '2026-11-04 12:55Z -13/lista-cinco-secoes: NA FILA, proxima depois da -66/P1-20',
     '2026-11-04 13:11Z -66/P1-20: FIM, lock devolvido',
-    '2026-11-04 13:11Z -66/P1-13: NA FILA, depois da -13/lista-cinco-secoes (feat/gerry-fora-do-horario-card, migracao 152)',
+    '2026-11-04 13:11Z -66/P1-13: NA FILA, depois da -13/lista-cinco-secoes (feat/delta-fora-do-horario-card, migracao 152)',
     '2026-11-04 13:12Z -13/lista-cinco-secoes: INICIO, lock na mao',
   ].join('\n')
   assert.equal(v.proximaDaFila(fila, '13')?.chave, '-66/P1-13')

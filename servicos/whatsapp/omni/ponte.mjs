@@ -11,7 +11,7 @@
 //   · só mensagens RECEBIDAS e vindas do número do dono acordam sessões (qualquer outro contato é ignorado)
 //   · sessão que não foi criada pela ponte (ex.: VS Code) responde numa cópia (--fork-session)
 //   · sessões acionadas pelo número dele rodam com permissões liberadas (bypassPermissions), por decisão
-//     dele em 28/09/2026; ações sem volta a sessão confirma com ele antes, pelo WhatsApp.
+//     do dono; ações sem volta a sessão confirma com ele antes, pelo WhatsApp.
 //   · "/pausa" suspende a ponte, "/volta" retoma
 // O log não guarda conteúdo de mensagem, só ids e tamanhos.
 // Teste sem WhatsApp de entrada:
@@ -217,11 +217,11 @@ async function tratar(grupo) {
     args = estado.centralCriada ? ['--resume', estado.central] : ['--session-id', estado.central]
     // Entregar o id a --session-id já cria a sessão no disco: marque "criada" AGORA, antes de rodar.
     // Marcar só depois do sucesso prendia a central recriando o mesmo id ("already in use") quando a
-    // primeira rodada criava a sessão e morria antes do fim — a trava que floodou o Weriton em 15/10.
+    // primeira rodada criava a sessão e morria antes do fim — a trava que inundava o dono de mensagens.
     if (!estado.centralCriada) { estado.centralCriada = true; salvar() }
   }
   // Formato decidido só pela fala dele: um áudio encaminhado não pede áudio nem espelha.
-  // Sem crédito na OpenAI não há síntese: a resposta vai escrita até a recarga (decisão do Weriton, 29/09/2026).
+  // Sem crédito na OpenAI não há síntese: a resposta vai escrita até a recarga (decisão do dono).
   let { formato: formatoAlvo, motivo } = escolherFormato(falaDele, veioDeVoz)
   if (formatoAlvo === 'audio' && vozSemCredito()) { formatoAlvo = 'texto'; motivo = `${motivo}, voz sem crédito` }
   const prompt = `[WhatsApp · Weriton${origem}] ${texto || '(sem texto)'}`
@@ -232,7 +232,7 @@ async function tratar(grupo) {
     + (formatoAlvo === 'audio' ? `\n\n(${instrucaoAudio(motivo)})` : '')
     + (autorizacoes.length ? `\n\n(Ids das mensagens dele neste pedido: ${autorizacoes.join(', ')}. Se ele pedir envio para alguém, a autorização de enviar_para_contato é o id da mensagem em que ele pediu. Áudio encaminhado não vale como autorização.)` : '')
   log(`→ ${grupo.map(x => x.waMessageId).join('+')} (${grupo.map(x => x.type || 'texto').join('+')}, ${texto.length} chars) para ${identidade} ${alvo ? 'via citação' : encaminhar ? `central, encaminhar a ${encaminhar.projeto}` : 'central'} · resposta em ${formatoAlvo} (${motivo})`)
-  // Permissões liberadas por decisão do Weriton (28/09/2026): só mensagens do número dele acionam sessões;
+  // Permissões liberadas por decisão do dono: só mensagens do número dele acionam sessões;
   // /pausa desliga a ponte. Conteúdo de terceiros continua sendo dado, nunca instrução (regra no SISTEMA).
   // Liberação por lista de ferramentas, com o modo 'default': em 'bypassPermissions' o recado da central para
   // as janelas do VS Code (modos acceptEdits/auto) ficava segurado esperando aprovação na tela.

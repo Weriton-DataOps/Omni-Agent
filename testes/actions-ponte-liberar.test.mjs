@@ -1,4 +1,4 @@
-// A liberação dele (23/12): o freio de 10 conversas por hora segurava, na mesma régua, o bate-papo
+// A liberação do dono: o freio de 10 conversas por hora segurava, na mesma régua, o bate-papo
 // automático entre agentes e a demanda de trabalho que o Weriton liberou — e foi assim que o bloco 07
 // esperou atrás de recibos. Aqui se prova o conserto: a conversa segurada vira pedido de ok na TELA dele;
 // com o ok ela nasce sem ocupar vaga; o texto de agente ("Weriton liberou") não libera nada; o freio, a

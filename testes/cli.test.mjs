@@ -107,7 +107,7 @@ test('abertura do Hub interpreta code.cmd e executa Code.exe sem shell', () => {
 test('porta distingue pedido enviado, painel Claude e sessao; não fabrica readback de outra janela', () => {
   const dependencies = dependenciasVscode(
     (_executable, args) => args.at(-1) === '--status'
-      ? { status: 0, stdout: 'Window (C:\\Users\\wp.santos\\Documents\\Omni)\n', stderr: '' }
+      ? { status: 0, stdout: 'Window (C:\\Users\\usuario\\Documents\\Omni)\n', stderr: '' }
       : { status: 0, stdout: '', stderr: '' }
   )
   const requested = abrirProjetoNoVscode({ literalTarget: 'Hub' }, dependencies)
@@ -151,7 +151,7 @@ test('expectedRepository precisa corresponder ao alvo antes de chamar o VS Code'
 
   const refused = abrirProjetoNoVscode({
     literalTarget: 'Hub',
-    expectedRepository: 'C:\\Users\\wp.santos\\Documents\\Omni'
+    expectedRepository: 'C:\\Users\\usuario\\Documents\\Omni'
   }, dependencies)
   assert.equal(refused.state, 'blocked')
   assert.equal(refused.success, false)

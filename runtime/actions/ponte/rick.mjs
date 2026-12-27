@@ -377,7 +377,7 @@ export const PROJETO_DA_CONVERSA = 'Omni'
 export const LIMITE_CONVERSA_HORA = 10
 const UMA_HORA = 60 * 60e3
 
-// ── a liberação dele (23/12) ─────────────────────────────────────────────────────────────────────────
+// ── a liberação do dono ─────────────────────────────────────────────────────────────────────────────────
 // O freio media tudo com a mesma régua: o bate-papo automático entre agentes e a demanda de trabalho que
 // ele mesmo liberou disputavam as mesmas 10 vagas, e a demanda do bloco 07 ficou presa atrás de recibos.
 // A saída NÃO pode ser ler "Weriton liberou" no texto: Rick, Trama e Omni escrevem pela mesma conta do

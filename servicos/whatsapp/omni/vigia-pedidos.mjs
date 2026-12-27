@@ -8,14 +8,14 @@
 //   2. dona morta: sem processo e transcrição parada há mais de 20 min, com trabalho REAL pendurado
 //      (pedido classificado aberto, ou a trava no nome dela). Tarefa em segundo plano sem "retorno"
 //      NÃO conta: sessão que encerrou o expediente deixa marcador de subagente pendurado e isso é o
-//      normal, não um pedido abandonado — era a fonte de falso-incidente que metralhava o Weriton (07/11).
+//      normal, não um pedido abandonado — era a fonte de falso-incidente que metralhava o dono.
 //   3. sem progresso: pedido classificado com dona viva e nenhum commit/push/evento em 60 min;
 //   4. trava de morta: lock presente, dona sem processo e transcrição parada há mais de 15 min.
 //
 // Cada achado vira UMA mensagem curta ao Weriton pelo bot (qual pedido, desde quando, uma pergunta),
 // repetida no máximo a cada hora enquanto o achado continuar de pé. Nunca mexe em código ou produção.
 //
-// ÚNICA ação além de avisar — QUEDA AUTOMÁTICA DA TRAVA, aprovada pelo Weriton em 04/11/2026 13:44Z
+// ÚNICA ação além de avisar — QUEDA AUTOMÁTICA DA TRAVA, aprovada pelo dono
 // ("3 - sim" à pergunta da -13: "se a dona da trava some da lista de sessões e fica 15 min sem
 // processo, a trava cai sozinha, com registro e aviso a você"). Só para as travas em
 // config.quedaAutomatica (padrão: C:\tmp\suite-pesada.lock), só com a dona identificada e provada

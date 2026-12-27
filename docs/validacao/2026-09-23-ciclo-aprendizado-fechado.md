@@ -25,11 +25,11 @@ Ativação por `scripts/activate-omni-learning.mjs --live --session=18b43508-8e5
 - Dois episódios distintos da sessão Tracking recuperados; relatos de falha repetidos consolidaram a mesma memória.
 - Sincronização inicial: 79 entradas, nenhuma falha. Consulta SQL independente em transação somente leitura confirmou 79 IDs solicitados e 79 encontrados.
 - Consulta sobre GA4/Hub recuperou no contexto os episódios `mem-8fd3611c-4635-44d3-a0f3-ab41ca88ddeb` e `mem-b80930d1-7d6b-40e9-b09c-8a255577db0d`.
-- Depois da atualização, o aplicativo gravou sozinho recibos `learningReceipt.synchronized=true` para resultados antigos de Reengenharia e GR_Dados. Isso confirma execução do caminho integrado, não apenas do script de recuperação.
+- Depois da atualização, o aplicativo gravou sozinho recibos `learningReceipt.synchronized=true` para resultados antigos de Projeto Delta e Dados. Isso confirma execução do caminho integrado, não apenas do script de recuperação.
 - Conferência final: 42 recibos de resultados sincronizados automaticamente; 13 jobs em `learned`, nenhum em `awaiting-release`. Após a recuperação, nova consulta SQL confirmou **117 de 117 memórias ativas** no PostgreSQL.
 - Build final `88005617f7fc` aplicada em 23/09/2026 às 16:47:23 BRT, com processos Electron reabertos às 16:47:23–24. Identidade do núcleo `0.23.3` com integridade `verified`.
 
-Backup anterior à ativação: `C:\Users\wp.santos\AppData\Roaming\omni\backups\learning-2026-09-23T19-36-21-178Z`. Nenhuma tarefa foi reenviada e nenhum histórico foi apagado.
+Backup anterior à ativação: `C:\Users\usuario\AppData\Roaming\omni\backups\learning-2026-09-23T19-36-21-178Z`. Nenhuma tarefa foi reenviada e nenhum histórico foi apagado.
 
 ## Validação
 

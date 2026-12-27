@@ -1,5 +1,5 @@
 // Pré-carregado no serviço do WhatsApp (node -r) pelo iniciar.ps1.
-// Por que existe (07/11/2026): o primeiro DNS do PC (10.255.254.10, que vem do adaptador da VPN) não responde,
+// Por que existe (07/11/2026): o primeiro DNS do PC (o que vem do adaptador da VPN) não responde,
 // e o Windows só passa ao próximo servidor depois de ~11 s. Os nomes de mídia do WhatsApp (mmg.whatsapp.net
 // e afins) têm TTL de 15–60 s, então a cada pausa o cache expira e a resolução volta a levar 11 s. O download
 // de mídia do Baileys desiste em 10 s ("fetch failed") e o áudio dele se perdia.

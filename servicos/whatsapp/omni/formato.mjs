@@ -25,7 +25,7 @@ export function instrucaoAudio(motivo) {
     + ' A VOZ é a resposta inteira — não repita por escrito o que você falou, nem mande um resumo do áudio. Só use uma linha [TEXTO] quando houver algo que o Weriton precise COPIAR ou CONSULTAR e que não dá para ditar: código, comando, link, caminho de arquivo ou número (IP, id, valor). Nada de prosa depois do [TEXTO] — só esses itens, curtos. Sem nada para copiar, não escreva [TEXTO] nenhum: manda só o áudio.'
 }
 
-// Pedido do Weriton (28/09/2026): nenhuma mensagem pode mandar ele "dar um enter" na janela — o recado entre
+// Pedido do dono: nenhuma mensagem pode mandar ele "dar um enter" na janela — o recado entre
 // sessões chega sozinho. Frase assim é cortada antes de sair, independentemente do que a sessão escreveu.
 // Corta só a frase; o resto da mensagem (e as quebras de linha) ficam.
 // Delimitadores com \p{L}: o \b do JavaScript não reconhece letra acentuada ("dá" passava batido).
@@ -51,7 +51,7 @@ export const paraFala = t => String(t)
 
 const CODIGO = /```[\s\S]*?```/g
 const LINK = /https?:\/\/\S+/g
-// Teto do texto que acompanha o áudio (pedido do Weriton, 12/10/2026): a voz é a resposta; o texto
+// Teto do texto que acompanha o áudio (pedido do dono): a voz é a resposta; o texto
 // ao lado é só o que precisa ser copiado/consultado. Acima disso é "textão" — o modelo repetindo a
 // fala por escrito —, então descartamos a prosa e mantemos só o essencial (código e links).
 const TEXTO_ESCRITO_MAX = 500

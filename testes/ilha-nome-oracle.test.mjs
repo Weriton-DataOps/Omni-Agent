@@ -1,4 +1,4 @@
-// O nome é Oracle (correção do Weriton, 09/12): nenhum texto que a ilha mostra escreve "Oráculo". Os
+// O nome é Oracle (correção do dono): nenhum texto que a ilha mostra escreve "Oráculo". Os
 // nomes técnicos ficam — o id do agente, a pasta, a rota e o banco são `oraculo`, minúsculo e sem acento.
 // O agente.json do Oracle ainda declara "painel": "Oráculo", e é arquivo do repo dele: por isso o rótulo
 // visível sai do catálogo da ilha, não do manifesto. A varredura cobre o código da ilha inteiro (inclusive

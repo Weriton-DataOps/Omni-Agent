@@ -5,7 +5,7 @@ import { resolve, sep } from 'node:path'
 
 import { geracaoDaExecucao } from '../actions/vinculo-atualizacao.mjs'
 
-// O dono é a pasta, e só ela (Weriton, 10/12: "lens não é com você"). Sem dono, ou com o dono fechado, a
+// O dono é a pasta, e só ela (regra do dono: trabalho de outro projeto não é desta sessão). Sem dono, ou com o dono fechado, a
 // execução espera; nunca vai para a sessão de outro projeto, nem a do Actions, nem a do Omni.
 //   - com projeto: a pasta dele (projeto que o projetos.md não conhece, ou sem pasta, não tem dono);
 //   - sem projeto, mas de um ponto do Actions: a pasta do Actions;

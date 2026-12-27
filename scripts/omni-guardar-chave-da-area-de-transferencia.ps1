@@ -5,8 +5,8 @@
 # Do console ao cofre o caminho curto e o Ctrl+C: ele clica em "Copy", eu leio o clipboard aqui e cifro.
 # A saida e so nome, tamanho, impressao digital SHA256 truncada e o resultado do teste ao vivo — nunca o valor.
 #
-#   .\omni-guardar-chave-da-area-de-transferencia.ps1 -Nome anthropic-gerry-homolog
-#   .\omni-guardar-chave-da-area-de-transferencia.ps1 -Nome anthropic-gerry-homolog -SemTeste
+#   .\omni-guardar-chave-da-area-de-transferencia.ps1 -Nome anthropic-sistema-homolog
+#   .\omni-guardar-chave-da-area-de-transferencia.ps1 -Nome anthropic-sistema-homolog -SemTeste
 #   .\omni-guardar-chave-da-area-de-transferencia.ps1 -Nome x -Padrao '^sk-[A-Za-z0-9_\-]{20,}$'  (outro provedor)
 #
 # Depois de gravar, o clipboard e limpo (a nao ser com -ManterClipboard): chave em area de transferencia

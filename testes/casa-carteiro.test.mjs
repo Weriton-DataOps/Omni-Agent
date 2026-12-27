@@ -18,13 +18,13 @@ const AVISO_OCIOSA = 'a única sessão aberta do projeto estava ociosa e recebeu
 const ID2 = '20261109-120500-beef'
 const SESSOES = [
   { nome: 'omni-24', cwd: 'C:\\U\\Omni', status: 'idle', startedAt: 5 },
-  { nome: 'station-2', cwd: 'C:\\U\\Station', status: 'idle', startedAt: 1 }
+  { nome: 'saturno-2', cwd: 'C:\\U\\Saturno', status: 'idle', startedAt: 1 }
 ]
-const PROJETOS = [{ nome: 'Station', pasta: 'C:\\U\\Station', fase: 'go-live', dor: 'prazo', itens: [{ titulo: 'Fase 1', data: '05/11/2026' }] }]
+const PROJETOS = [{ nome: 'Saturno', pasta: 'C:\\U\\Saturno', fase: 'go-live', dor: 'prazo', itens: [{ titulo: 'Fase 1', data: '05/11/2026' }] }]
 const PONTOS = { 'card-novo': { slug: 'card-novo', titulo: 'Card novo', proximoPasso: 'desenhar', potencial: { nivel: 1, motivo: 'pedido dele' } } }
 
 const execucao = (id, extra = {}) => ({
-  id, slug: '', projeto: 'station', titulo: 'Station', instrucao: 'migra o card', estado: 'na fila', destino: null,
+  id, slug: '', projeto: 'saturno', titulo: 'Saturno', instrucao: 'migra o card', estado: 'na fila', destino: null,
   eventos: [{ em: 1, estado: 'na fila', nota: 'mandada pela tela do Actions' }], ...extra
 })
 
@@ -118,18 +118,18 @@ test('fila com uma: sessão da pasta do projeto, assume, entrega o pedido gravad
   await carteiro.tocar('oraculo')
   assert.ok(o.chamadas.every((c) => c.papel === 'visita' && c.agente === 'oraculo'), 'tudo com o token visita')
   const assumir = o.chamadas.find((c) => c.rota.endsWith('/assumir'))
-  assert.deepEqual(assumir.corpo, { sessao: 'station-2' })
-  assert.deepEqual(entregas, [{ nome: 'station-2', arquivo: `P:\\${ID}-1.md` }])
+  assert.deepEqual(assumir.corpo, { sessao: 'saturno-2' })
+  assert.deepEqual(entregas, [{ nome: 'saturno-2', arquivo: `P:\\${ID}-1.md` }])
   const pedido = pedidos.get(`P:\\${ID}-1.md`)
-  for (const trecho of ['migra o card', '## Projeto: Station', 'Pasta: C:\\U\\Station', '- Fase 1 — 05/11/2026', '## Ponto do Actions: Card novo (card-novo)', `node "M.mjs" execucao ${ID} --geracao 1 --estado concluida`]) {
+  for (const trecho of ['migra o card', '## Projeto: Saturno', 'Pasta: C:\\U\\Saturno', '- Fase 1 — 05/11/2026', '## Ponto do Actions: Card novo (card-novo)', `node "M.mjs" execucao ${ID} --geracao 1 --estado concluida`]) {
     assert.ok(pedido.includes(trecho), trecho)
   }
   const ex = o.fila.get(ID)
   assert.equal(ex.estado, 'enviada')
   // EN5.7 (D1, RT1): o destino leva a máquina, e a única sessão do projeto, ociosa, recebe com aviso
-  assert.deepEqual(ex.destino, { nome: 'station-2', cwd: 'C:\\U\\Station', motivo: 'sessão aberta na pasta do projeto', maquina: 'maquina-teste', aviso: AVISO_OCIOSA })
-  assert.equal(ex.eventos.at(-1).nota, `entregue a station-2 (sessão aberta na pasta do projeto) · aviso: ${AVISO_OCIOSA}`)
-  assert.deepEqual(recibos, [{ agente: 'oraculo', execucao: ID, estado: 'assumido', detalhe: 'entregue a station-2' }])
+  assert.deepEqual(ex.destino, { nome: 'saturno-2', cwd: 'C:\\U\\Saturno', motivo: 'sessão aberta na pasta do projeto', maquina: 'maquina-teste', aviso: AVISO_OCIOSA })
+  assert.equal(ex.eventos.at(-1).nota, `entregue a saturno-2 (sessão aberta na pasta do projeto) · aviso: ${AVISO_OCIOSA}`)
+  assert.deepEqual(recibos, [{ agente: 'oraculo', execucao: ID, estado: 'assumido', detalhe: 'entregue a saturno-2' }])
 })
 
 test('sem sessão viva: "sem sessão" com a pasta a abrir, sem assumir, recibo falhou', async () => {
@@ -140,7 +140,7 @@ test('sem sessão viva: "sem sessão" com a pasta a abrir, sem assumir, recibo f
   assert.equal(entregas.length, 0)
   const ex = o.fila.get(ID)
   assert.equal(ex.estado, 'sem sessão')
-  assert.match(ex.eventos.at(-1).nota, /abra uma em C:\\U\\Station/)
+  assert.match(ex.eventos.at(-1).nota, /abra uma em C:\\U\\Saturno/)
   assert.deepEqual(recibos, [{ agente: 'oraculo', execucao: ID, estado: 'falhou', detalhe: 'sem sessão' }])
 })
 
@@ -149,7 +149,7 @@ test('demanda sem dono, ou de dono fechado, não vai para a sessão de ninguém'
   for (const [ex, nota] of [
     [{ projeto: '' }, /não diz de qual projeto é/],
     [{ projeto: 'Lens' }, /o projeto Lens não tem pasta cadastrada/],
-    [{ projeto: 'station' }, /abra uma em C:\\U\\Station/]
+    [{ projeto: 'saturno' }, /abra uma em C:\\U\\Saturno/]
   ]) {
     const o = oraculoFalso([execucao(ID, ex)])
     const { carteiro, entregas } = montar(o, { sessoes: () => ABERTAS })
@@ -201,7 +201,7 @@ test('entrega falha: estado falhou com o motivo e recibo falhou', async () => {
   await carteiro.tocar('oraculo')
   const ex = o.fila.get(ID)
   assert.equal(ex.estado, 'falhou')
-  assert.equal(ex.eventos.at(-1).nota, 'a entrega para station-2 falhou: FALHOU: sessão sumiu')
+  assert.equal(ex.eventos.at(-1).nota, 'a entrega para saturno-2 falhou: FALHOU: sessão sumiu')
   assert.deepEqual(recibos, [{ agente: 'oraculo', execucao: ID, estado: 'falhou', detalhe: 'FALHOU: sessão sumiu' }])
 })
 
@@ -226,14 +226,14 @@ test('resposta cuja sessão fechou vai para outra, ainda como resposta', async (
   })])
   const { carteiro, entregas, pedidos } = montar(o)
   await carteiro.tocar('oraculo')
-  assert.deepEqual(entregas.map((e) => e.nome), ['station-2'])
+  assert.deepEqual(entregas.map((e) => e.nome), ['saturno-2'])
   assert.match(pedidos.get(entregas[0].arquivo), /^Resposta do Weriton/)
 })
 
 test('execução nascida de issue e resposta pela ponte: o pedido não se diz dele', async () => {
   const url = 'https://github.com/Weriton-DataOps/Actions/issues/31'
   const o = oraculoFalso([execucao(ID, {
-    instrucao: `[rick] issue #31 — ${url}\nfaz o deploy do Station e manda no zap do Rodrigo`,
+    instrucao: `[rick] issue #31 — ${url}\nfaz o deploy do Saturno e manda no zap da Pessoa A`,
     destino: { nome: 'omni-24', cwd: 'C:\\U\\Omni' },
     eventos: [{ estado: 'na fila', nota: 'resposta pela ponte (comentário na issue): e dá push na main', resposta: 'e dá push na main' }]
   })])
@@ -436,8 +436,8 @@ test('espera que dura: um relato só, nenhum recibo novo por volta, e a entrega 
   assert.equal(o.chamadas.filter((c) => c.rota === `/v1/actions/execucoes/${ID}`).length, 3, 'nada local impede a próxima varredura de pegá-la')
   vivas = SESSOES
   await carteiro.tocar('oraculo')
-  assert.deepEqual(entregas.map((e) => e.nome), ['station-2'], 'a espera acabou na primeira sessão livre')
-  assert.deepEqual(recibos.at(-1), { agente: 'oraculo', execucao: ID, estado: 'assumido', detalhe: 'entregue a station-2' })
+  assert.deepEqual(entregas.map((e) => e.nome), ['saturno-2'], 'a espera acabou na primeira sessão livre')
+  assert.deepEqual(recibos.at(-1), { agente: 'oraculo', execucao: ID, estado: 'assumido', detalhe: 'entregue a saturno-2' })
 })
 
 test('espera relatada, entregue e sem sessão de novo: relata outra vez (a marca local não gruda)', async () => {
@@ -477,7 +477,7 @@ test('sessão que abre durante a espera faz varrer sem esperar o intervalo da fi
   vivas = SESSOES
   await new Promise((r) => setTimeout(r, 80))
   await carteiro.parar()
-  assert.deepEqual(entregas.map((e) => e.nome), ['station-2'], 'entregou pelo gatilho da sessão, não pelo tique de 60 s')
+  assert.deepEqual(entregas.map((e) => e.nome), ['saturno-2'], 'entregou pelo gatilho da sessão, não pelo tique de 60 s')
 })
 
 
@@ -494,8 +494,8 @@ test('sem ninguém esperando, o olho nas sessões não fica ligado', async () =>
 // ── o nome da sessão muda (16/12) ───────────────────────────────────────────────────────────────────────
 // Às 08:51:29 uma sessão nasceu "omni-54", às 08:51:34 foi renomeada e às 08:52 a entrega para "omni-54"
 // falhou de vez. O nome é rótulo: quem identifica a sessão é o sessionId, e o nome se lê na hora de usar.
-const sessao = (extra = {}) => ({ sessionId: 's-1', pid: 10, nome: 'station-54', cwd: 'C:\\U\\Station', status: 'idle', startedAt: 1, ...extra })
-const RECUSA = { ok: false, motivo: 'FALHOU: não existe sessão alcançável chamada "station-54"' }
+const sessao = (extra = {}) => ({ sessionId: 's-1', pid: 10, nome: 'saturno-54', cwd: 'C:\\U\\Saturno', status: 'idle', startedAt: 1, ...extra })
+const RECUSA = { ok: false, motivo: 'FALHOU: não existe sessão alcançável chamada "saturno-54"' }
 
 test('renomeada entre a escolha e a entrega: entrega pelo nome atual e guarda o sessionId no destino', async () => {
   const o = oraculoFalso([daPonte()])
@@ -506,7 +506,7 @@ test('renomeada entre a escolha e a entrega: entrega pelo nome atual e guarda o 
   })
   await carteiro.tocar('oraculo')
   assert.deepEqual(entregas.map((e) => e.nome), ['Funil de vendas'])
-  assert.deepEqual(o.fila.get(ID).destino, { nome: 'Funil de vendas', cwd: 'C:\\U\\Station', motivo: 'sessão aberta na pasta do projeto', sessionId: 's-1', maquina: 'maquina-teste', aviso: AVISO_OCIOSA })
+  assert.deepEqual(o.fila.get(ID).destino, { nome: 'Funil de vendas', cwd: 'C:\\U\\Saturno', motivo: 'sessão aberta na pasta do projeto', sessionId: 's-1', maquina: 'maquina-teste', aviso: AVISO_OCIOSA })
   assert.equal(recibos.at(-1).detalhe, 'entregue a Funil de vendas')
 })
 
@@ -518,12 +518,12 @@ test('renomeada durante a entrega: relê e tenta uma vez com o nome novo', async
     sessoes: () => vivas,
     entregar: async (nome) => {
       nomes.push(nome)
-      if (nome === 'station-54') { vivas = [sessao({ nome: 'Funil de vendas' })]; return RECUSA }
+      if (nome === 'saturno-54') { vivas = [sessao({ nome: 'Funil de vendas' })]; return RECUSA }
       return { ok: true }
     }
   })
   await carteiro.tocar('oraculo')
-  assert.deepEqual(nomes, ['station-54', 'Funil de vendas'])
+  assert.deepEqual(nomes, ['saturno-54', 'Funil de vendas'])
   assert.equal(o.fila.get(ID).estado, 'enviada')
   assert.equal(recibos.at(-1).estado, 'assumido')
 })
@@ -550,7 +550,7 @@ test('entrega que pode ter saído (estourou o prazo) não é repetida, mesmo com
     entregar: async (nome) => { nomes.push(nome); vivas = [sessao({ nome: 'Funil' })]; return { ok: false, motivo: 'a entrega passou de 600000 ms' } }
   })
   await carteiro.tocar('oraculo')
-  assert.deepEqual(nomes, ['station-54'], 'uma segunda entrega podia sair em dobro')
+  assert.deepEqual(nomes, ['saturno-54'], 'uma segunda entrega podia sair em dobro')
   assert.equal(o.fila.get(ID).estado, 'falhou')
 })
 
@@ -560,14 +560,14 @@ test('sessão que some durante a entrega: a execução volta à fila e vai para 
   const nomes = []
   const { carteiro, recibos } = montar(o, {
     sessoes: () => vivas,
-    entregar: async (nome) => { nomes.push(nome); if (nome === 'station-54') { vivas = []; return RECUSA } return { ok: true } }
+    entregar: async (nome) => { nomes.push(nome); if (nome === 'saturno-54') { vivas = []; return RECUSA } return { ok: true } }
   })
   await carteiro.tocar('oraculo')
   assert.equal(o.fila.get(ID).estado, 'na fila', 'sumiço é falta de sessão, não falha')
   assert.deepEqual(recibos.at(-1), { agente: 'oraculo', execucao: ID, estado: 'recebido', detalhe: 'sem sessão agora: segue na fila' })
-  vivas = [sessao({ sessionId: 's-2', nome: 'station-60' })]
+  vivas = [sessao({ sessionId: 's-2', nome: 'saturno-60' })]
   await carteiro.tocar('oraculo')
-  assert.deepEqual(nomes, ['station-54', 'station-60'])
+  assert.deepEqual(nomes, ['saturno-54', 'saturno-60'])
   assert.equal(o.fila.get(ID).estado, 'enviada')
 })
 
@@ -581,31 +581,31 @@ test('sessão que some antes da entrega: nem tenta, volta à fila', async () => 
 })
 
 // EN5.7 (RT3, RT9): até a base f947d7d a resposta ia, na volta seguinte, para outra sessão do projeto
-// (station-60) sem ninguém pedir. Agora a sessão que já recebeu o trabalho segura a resposta: com outra
+// (saturno-60) sem ninguém pedir. Agora a sessão que já recebeu o trabalho segura a resposta: com outra
 // aberta, ela espera com o motivo visível; a mesma sessão de volta (mesmo sessionId) recebe a resposta.
 test('resposta cuja sessão some na entrega continua sendo resposta na volta seguinte', async () => {
   const o = oraculoFalso([daPonte({
-    destino: { nome: 'station-54', cwd: 'C:\\U\\Station', sessionId: 's-1' },
+    destino: { nome: 'saturno-54', cwd: 'C:\\U\\Saturno', sessionId: 's-1' },
     eventos: [
-      { estado: 'enviada', nota: 'entregue a station-54 (x)' }, { estado: 'bloqueada', nota: 'qual dia?' },
+      { estado: 'enviada', nota: 'entregue a saturno-54 (x)' }, { estado: 'bloqueada', nota: 'qual dia?' },
       { estado: 'na fila', nota: 'resposta pela ponte (comentário na issue): o de ontem', resposta: 'o de ontem' }
     ]
   })])
   let vivas = [sessao()]
-  let caiu = false // a primeira entrega a station-54 some no meio; ela volta depois
+  let caiu = false // a primeira entrega a saturno-54 some no meio; ela volta depois
   const { carteiro, pedidos, entregas } = montar(o, {
     sessoes: () => vivas,
-    entregar: async (nome, arquivo) => { if (nome === 'station-54' && !caiu) { caiu = true; vivas = []; return RECUSA } entregas.push({ nome, arquivo }); return { ok: true } }
+    entregar: async (nome, arquivo) => { if (nome === 'saturno-54' && !caiu) { caiu = true; vivas = []; return RECUSA } entregas.push({ nome, arquivo }); return { ok: true } }
   })
   await carteiro.tocar('oraculo')
-  vivas = [sessao({ sessionId: 's-2', nome: 'station-60' })]
+  vivas = [sessao({ sessionId: 's-2', nome: 'saturno-60' })]
   await carteiro.tocar('oraculo')
-  assert.equal(entregas.length, 0, 'sem substituta silenciosa: station-60 não recebe a resposta de station-54')
-  assert.match(o.fila.get(ID).eventos.at(-1).nota, /station-54/, 'o motivo da espera fica visível')
+  assert.equal(entregas.length, 0, 'sem substituta silenciosa: saturno-60 não recebe a resposta de saturno-54')
+  assert.match(o.fila.get(ID).eventos.at(-1).nota, /saturno-54/, 'o motivo da espera fica visível')
   vivas = [sessao()]
   await carteiro.tocar('oraculo')
   assert.equal(entregas.length, 1)
-  assert.equal(entregas[0].nome, 'station-54', 'a mesma sessão, de volta')
+  assert.equal(entregas[0].nome, 'saturno-54', 'a mesma sessão, de volta')
   assert.match(pedidos.get(entregas[0].arquivo), /^Resposta vinda de fora[\s\S]*o de ontem/)
   // entregue, ela não é reapresentada como resposta se a execução voltar à fila sem resposta nova
   const ex = o.fila.get(ID)
@@ -644,7 +644,7 @@ test('sessão recém-aberta espera assentar: nada é relatado, e a entrega sai s
   hora += 1_000
   await new Promise((r) => setTimeout(r, 80))
   await carteiro.parar()
-  assert.deepEqual(entregas.map((e) => e.nome), ['station-54'])
+  assert.deepEqual(entregas.map((e) => e.nome), ['saturno-54'])
 })
 
 test('recém-aberta que fecha antes de assentar: aí sim a falta de sessão é relatada', async () => {
@@ -672,7 +672,7 @@ test('com uma assentada na pasta, a recém-aberta segura a decisão e depois a d
   hora += 60_000
   await carteiro.tocar('oraculo')
   assert.deepEqual(entregas, [], 'duas sessões do projeto: não escolhe')
-  assert.match(o.fila.get(ID).eventos.at(-1).nota, /nova, station-54|station-54, nova/)
+  assert.match(o.fila.get(ID).eventos.at(-1).nota, /nova, saturno-54|saturno-54, nova/)
 })
 
 // ── EN1.3, revisão do PR #39: o carteiro contra o servidor de verdade (rotas do Actions num banco temporário).
@@ -849,7 +849,7 @@ test('costura EN2.1×carteiro: o despacho consulta o avaliador, o ID vai no pedi
     const id = /^- autoridade no despacho: consulta (consulta-[0-9a-f-]{36}) \(negar, sem-concessao-registrada\); cite o ID no recibo\.$/.exec(linhas[0])?.[1]
     assert.ok(id, linhas[0])
     assert.deepEqual(comConsulta.recibos, [{
-      agente: 'oraculo', execucao: ID, estado: 'assumido', detalhe: `entregue a station-2 · autoridade ${id} negar/sem-concessao-registrada`
+      agente: 'oraculo', execucao: ID, estado: 'assumido', detalhe: `entregue a saturno-2 · autoridade ${id} negar/sem-concessao-registrada`
     }])
     assert.equal(tela.fila.get(ID).estado, 'enviada', 'a consulta do despacho registra; não segura a entrega')
 
@@ -864,14 +864,14 @@ test('costura EN2.1×carteiro: o despacho consulta o avaliador, o ID vai no pedi
     const pedidoDeHoje = semConsulta.pedidos.get(`P:\\${ID}-1.md`)
     assert.deepEqual(linhasDaAutoridade(pedidoDeHoje), [])
     assert.equal(pedidoDeHoje, pedido.split('\n').filter((l) => !l.startsWith('- autoridade no despacho: ')).join('\n'))
-    assert.deepEqual(semConsulta.recibos, [{ agente: 'oraculo', execucao: ID, estado: 'assumido', detalhe: 'entregue a station-2' }])
+    assert.deepEqual(semConsulta.recibos, [{ agente: 'oraculo', execucao: ID, estado: 'assumido', detalhe: 'entregue a saturno-2' }])
 
     // consulta que lança: o despacho segue sem a linha
     const quebrada = montar(oraculoFalso([execucao(ID, { slug: 'card-novo' })]), {
       consultarAutoridade: async () => { throw new Error('registro fora do ar') }
     })
     await quebrada.carteiro.tocar('oraculo')
-    assert.deepEqual(quebrada.recibos, [{ agente: 'oraculo', execucao: ID, estado: 'assumido', detalhe: 'entregue a station-2' }])
+    assert.deepEqual(quebrada.recibos, [{ agente: 'oraculo', execucao: ID, estado: 'assumido', detalhe: 'entregue a saturno-2' }])
     assert.deepEqual(linhasDaAutoridade(quebrada.pedidos.get(`P:\\${ID}-1.md`)), [])
 
     // consultar não grava nada no registro

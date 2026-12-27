@@ -61,7 +61,7 @@ O hardware está bom (`HypervisorPresent = True`). Os erros, literais:
 WindowsSandbox.exe : O termo 'WindowsSandbox.exe' não é reconhecido como nome de cmdlet...
 DISM  → Erro: 740 / Permissões elevadas obrigatórias (exit 740)
 Enable-WindowsOptionalFeature → A operação solicitada requer elevação.
-sessão GR\wp.santos, elevado: False
+sessão DOMINIO\usuario, elevado: False
 ```
 
 Nenhum contorno com admin escondido foi tentado. Habilitar é **decisão de máquina do Weriton**: pede
@@ -177,7 +177,7 @@ que vale é a versão instalada, não o checkout.**
   justamente isso:
   ```
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\omni-instalar.ps1 instalar `
-    -Sha 42dadda8c9676b6d2ede11fbb8ad34f2fad65c0f -Origem C:\Users\wp.santos\Documents\Omni-casa-f1 -NaoAbrir
+    -Sha 42dadda8c9676b6d2ede11fbb8ad34f2fad65c0f -Origem C:\Users\usuario\Documents\Omni-casa-f1 -NaoAbrir
   ```
   (ou sem `-Origem`, se a release for publicada antes — pergunta 2.)
   O que ele faz, e o que em cada parte tem ou não volta:
@@ -189,7 +189,7 @@ que vale é a versão instalada, não o checkout.**
   | `ilha` (Electron + atalhos `Omni Ilha.lnk`) | ↩ os atalhos antigos estão guardados em `%APPDATA%\omni\atalhos-desativados` |
   | `whatsapp` (compila o serviço, atalho `Omni WhatsApp.lnk` na Inicializar) | ↩ trocar o atalho de volta |
   | `whatsapp-trocado` — **`taskkill /T /F` na ponte e no serviço de fora desta versão** | ⚠ matar processo. A volta é rodar o `iniciar.ps1` do checkout. A sessão do Baileys fica em `%APPDATA%\omni\whatsapp`, que é compartilhada: **não precisa reparear** |
-  | `tarefas` — `Register-ScheduledTask -Force` em `Omni - vigia do WhatsApp`, **sobrescrevendo** a atual | ⚠ a ação antiga (`wscript.exe "C:\Users\wp.santos\Documents\Omni\servicos\whatsapp\omni\vigia-servico.vbs"`) está anotada aqui; re-registrar devolve |
+  | `tarefas` — `Register-ScheduledTask -Force` em `Omni - vigia do WhatsApp`, **sobrescrevendo** a atual | ⚠ a ação antiga (`wscript.exe "C:\Users\usuario\Documents\Omni\servicos\whatsapp\omni\vigia-servico.vbs"`) está anotada aqui; re-registrar devolve |
   | `tarefas-agentes` (`scripts\omni-tarefas.ps1`, do `agente.json` de cada agente instalado) | ↩ `-Modo` de remoção do próprio script |
   | `plugin` (`claude plugin`) | ↩ `plugin update`/`uninstall` |
 
@@ -208,7 +208,7 @@ que vale é a versão instalada, não o checkout.**
 `casa: bancos íntegros`, `atalhos: 3 na versão atual`, `tarefas: Omni - vigia do WhatsApp na versão
 atual`, `tarefas-agentes: apontam para a versão atual`. `omni.db` com **112.531 linhas** (o plano
 esperava 112.342 ou mais), `nucleo.db` migração 1 / 5 tabelas / 7 linhas, `cofre.db` **criado**
-(57.344 B). Versão em `C:\Users\wp.santos\AppData\Local\omni\versoes\42dadda8c9676b6d2ede11fbb8ad34f2fad65c0f`.
+(57.344 B). Versão em `C:\Users\usuario\AppData\Local\omni\versoes\42dadda8c9676b6d2ede11fbb8ad34f2fad65c0f`.
 
 **Armadilha 7 desta máquina — o `tar` do MSYS sombreia o do Windows.** A primeira rodada morreu no
 passo `ilha` com `/usr/bin/tar: Cannot connect to C: resolve failed` — o `iniciar.ps1 -SoPreparar`
@@ -368,7 +368,7 @@ cinco aparecem como `cofre: "fora"` — nenhuma está inventariada no `cofre.db`
 - [x] **T4.1 ↩ Ensaio.** `scripts\omni-desligar-5433.ps1` **sem** `-Executar`, com os três caminhos
   obrigatórios (`-Dados`, `-Backup`, `-Inicializar`; não têm padrão de propósito):
   ```
-  -Dados C:\Users\wp.santos\Documents\Omni\runtime\postgresql-5433\data
+  -Dados C:\Users\usuario\Documents\Omni\runtime\postgresql-5433\data
   -Backup %LOCALAPPDATA%\omni-backups
   -Inicializar "<pasta Inicializar do usuário>"
   ```
@@ -424,14 +424,14 @@ cinco aparecem como `cofre: "fora"` — nenhuma está inventariada no `cofre.db`
   `PT15M`) e só nasce quando o Oráculo for instalado como agente (T6, passo 3-Omni). Antes de registrar,
   provar que ela não vai falhar de 15 em 15 minutos:
   ```
-  python C:\Users\wp.santos\Documents\Oracle\observability\collectors\host_health.py --alvos
+  python C:\Users\usuario\Documents\Oracle\observability\collectors\host_health.py --alvos
   ```
   - `--alvos` mostra o que coletaria **sem SSH e sem gravar nada**. Esperado: saída 0.
   - Medido hoje: Python 3.11.9 presente; `alvos.py` e `coleta_ssh.py` são vizinhos do script (import
     resolve por qualquer cwd); sem `requirements.txt`, só biblioteca padrão.
   - **Rodado em 09/12 e verde:** saída 0 e três alvos —
-    `{"alvos":[{"nome":"local","hosts":["localhost"]},{"nome":"100.7","hosts":["192.168.100.7"]},`
-    `{"nome":"110.28","hosts":["192.168.110.28","192.168.100.28"]}]}`. Não falha de 15 em 15 minutos,
+    `{"alvos":[{"nome":"local","hosts":["localhost"]},{"nome":"alvo-7","hosts":["192.0.2.7"]},`
+    `{"nome":"alvo-28","hosts":["198.51.100.28","192.0.2.28"]}]}`. Não falha de 15 em 15 minutos,
     mas confirma a decisão do Weriton de registrá-la **desabilitada**: ela sai batendo em máquina da
     empresa, e isso tem hora e dono.
   - ⚠ Atenção: em operação normal esse coletor **abre SSH para os hosts do Oracle a cada 15 min**. Se
@@ -504,7 +504,7 @@ só existe depois do T2 — que é exatamente o que este plano entrega.
   três bancos (`cofre.db` existindo), ilha nova no ar (32456), `servir.json` com pid vivo (22012) e
   porta (57565), API fechada por token (401 sem ele), `omni-instalar.ps1 verificar` todo ok.
 - **Travado em 2 ✗** — os passos **2, 4, 5 e 6 são do executor do Oráculo**, e **não há sessão do
-  Oráculo viva**: o `ListAgents` deste turno lista só `reengenharia-station-growth-18`,
+  Oráculo viva**: o `ListAgents` deste turno lista só `projeto-saturno-18`,
   `squad-dados-8b`, `contrata-o-64` e `omni-80`. Pela regra da casa ("cada agente na sua pasta"), o
   Omni não roda o executor do Oráculo nem mexe em arquivo do repo dele.
 - **Por que não dá para pular para o 3-Omni:** é o `instalar-agente --raiz` que **gera os tokens** e
@@ -539,7 +539,7 @@ garantida pela estrutura, não pela boa intenção. O clone **não precisa de `n
   `rev-parse HEAD` fatal. O bundle carrega `refs/heads/main`, mas não o HEAD. Conserto:
   `git -C <destino> checkout -q -B main a232c6b…`.
 - **Armadilha 12 (nova, e é só aparência):** o clone difere da árvore viva em **3 arquivos** —
-  `state/_live_context.md`, `state/barretos-country.md`, `registry/projects.yaml`. É **só fim de
+  `state/_live_context.md`, `state/site-gama.md`, `registry/projects.yaml`. É **só fim de
   linha**: `_live_context.md` tem 3.848 B com 42 CR na árvore viva e 3.806 B com 0 CR no clone, e
   "igual sem EOL" é `True` nos três (`state/oracle.md` é idêntico nos dois). `core.autocrlf=true` nos
   dois repos e há `.gitattributes`, então o `git status` fica limpo nos dois lados.
@@ -552,7 +552,7 @@ garantida pela estrutura, não pela boa intenção. O clone **não precisa de `n
 | **3-Omni** | ✗ **VERMELHO (saída 3)** | abaixo |
 
 ```
-node runtime/executor.mjs instalar-agente --raiz C:\Users\wp.santos\AppData\Local\omni\agentes\oraculo\a232c6b
+node runtime/executor.mjs instalar-agente --raiz C:\Users\usuario\AppData\Local\omni\agentes\oraculo\a232c6b
 {"ok":false,"codigo":"manifesto-invalido","erro":"Manifesto recusado: 2 problema(s).",
  "erros":["interface.rotas[25].escopo: qualquer, tela ou visita",
           "interface.rotas[26].escopo: qualquer, tela ou visita"]}
@@ -661,7 +661,7 @@ como "não rastreados" só porque o índice do checkout é de 07/11.
 | `config.mjs` — remoção do `OMNI_WHATSAPP_BASE` | a main mantém a variável para prova com serviço falso; tirar é regressão |
 | `servicos/whatsapp/PROVENIENCIA.md` | texto **mais curto e antigo** que o da main (que já descreve `--papel pessoal/bot/fechar` e o `pareamento.mjs`) |
 | `servicos/whatsapp/omni/mcp.mjs` apagado | a main mantém o arquivo; a remoção local é fóssil |
-| `servicos/whatsapp/omni/vigia-sessoes.vbs` | troca o caminho derivado da pasta do script por `C:\Users\wp.santos\Documents\Omni\...` fixo. Exatamente o que a instalação do T2 precisa **deixar de existir** |
+| `servicos/whatsapp/omni/vigia-sessoes.vbs` | troca o caminho derivado da pasta do script por `C:\Users\usuario\Documents\Omni\...` fixo. Exatamente o que a instalação do T2 precisa **deixar de existir** |
 | `scripts/omni-actions-visita.{ps1,vbs,md}`, `omni-actions-agendar.ps1`, `omni-actions-despachar.mjs`, `testes/actions-organizador.test.mjs` | pilha velha do Actions: nasceu em `e38e76f` e **a main já apagou** em `049e534`/`18254d0` |
 | `scripts/omni-actions.mjs` | byte a byte igual à versão de `e38e76f`; a main evoluiu o arquivo desde então |
 | `scripts/omni-credential-write-ops.ps1`, `testes/credential-write-ops.test.ps1` | **aposentados pelo T4** (`59eacaf`) junto com o Crachá |
@@ -714,7 +714,7 @@ nunca em texto. **Não ligar a vigia.**
 
 `main a232c6b` no remoto **privado** `Weriton-DataOps/Oraculo` — lote 2: migrações 0006 (escopo `ponte`)
 e 0007 (resumos), vigia da ponte desenhada e **desligada**. Como o repo é privado, se o instalador fosse
-baixar por `codeload`/HTTPS sem token, a origem é o clone local `C:\Users\wp.santos\Documents\Oracle` no
+baixar por `codeload`/HTTPS sem token, a origem é o clone local `C:\Users\usuario\Documents\Oracle` no
 commit `a232c6b`, **por clone limpo via bundle** (como o próprio Oráculo já faz), **nunca a árvore viva**.
 
 ---
@@ -795,7 +795,7 @@ classificador recusou = não contorne, reporte"*. **Passo 10 continua para depoi
 
 ### A divergência do runbook da virada E3 (decisão 6)
 
-O runbook `C:\Users\wp.santos\Documents\Oracle\docs\runbooks\2026-11-06-virada-e3.md` diz, no passo 3,
+O runbook `C:\Users\usuario\Documents\Oracle\docs\runbooks\2026-11-06-virada-e3.md` diz, no passo 3,
 que a migração esperada é a **`0005`**. O medido no clone limpo `a232c6b` é **7 migrações**, a última
 `0007_resumos_da_ponte` — o lote 2 (escopo `ponte` + resumos) entrou depois de o runbook ser escrito.
 Quem rodar o passo 3 deve conferir `0007_resumos_da_ponte`, não `0005`; ver `0005` é sinal de clone
@@ -1041,7 +1041,7 @@ Os `secret_ref` do Crachá (`credential-ref:windows-<id>`) omitem o prefixo real
 | credencial (Crachá) | versão | estado | alvo no Gerenciador |
 | --- | --- | --- | --- |
 | `google-cloud-concise-wharf-278720-ga4-omni` | v1 | `unverified` | `Omni/UserCredential/google-cloud-concise-wharf-278720-ga4-omni-4eea46d1…a594f` |
-| `portal-wp-santos` | v1 | `unverified` | `Omni/UserCredential/portal-wp-santos-3d175ab2…da06` |
+| `portal-usuario` | v1 | `unverified` | `Omni/UserCredential/portal-usuario-3d175ab2…da06` |
 | `verecel-pessoal` | v1 | `unverified` | `Omni/UserCredential/verecel-pessoal-bdd4c6c1…70a2` |
 | `verecel-pessoal` | v2 | `active` (expira 2026-12-17) | `Omni/UserCredential/verecel-pessoal-989afba4…8416` |
 
@@ -1063,7 +1063,7 @@ leitura `readOnly`), então as 4 entram como as primeiras linhas e o resultado e
 
 ## A virada E3 de 09/12 (turno 5): passos 1–8 verdes, passo 9 vermelho
 
-Runbook: `C:\Users\wp.santos\Documents\Oracle\docs\runbooks\2026-11-06-virada-e3.md`. Rodada a partir
+Runbook: `C:\Users\usuario\Documents\Oracle\docs\runbooks\2026-11-06-virada-e3.md`. Rodada a partir
 de clone limpo em `%LOCALAPPDATA%\omni\agentes\oraculo\e36811d`, HEAD
 `e36811db4c7d220d80e27d0483327fdc206e7319`, **sem escrever um único arquivo dentro de
 `Documents\Oracle`**. Backup e retratos em `%LOCALAPPDATA%\omni-backups\virada-e3-20261209-1904`.
@@ -1094,7 +1094,7 @@ que assumiu e concluiu (`na fila` → `enviada` "assumida por omni-55" → `envi
 O vermelho veio do `verificar --actions --oracle`, **código 1**, mensagem exata:
 
 ```json
-{"ok":false,"modo":"verificar","percentual":99.09,"verificacoes":[…,{"nome":"fonte","ok":false,"itens":330,"iguais":327,"divergentes":3,"diferentes":[{"id":"state/_live_context.md","motivo":"conteúdo diferente"},{"id":"state/barretos-country.md","motivo":"conteúdo diferente"},{"id":"registry/projects.yaml","motivo":"conteúdo diferente"}],"ilegiveis":[]}]}
+{"ok":false,"modo":"verificar","percentual":99.09,"verificacoes":[…,{"nome":"fonte","ok":false,"itens":330,"iguais":327,"divergentes":3,"diferentes":[{"id":"state/_live_context.md","motivo":"conteúdo diferente"},{"id":"state/site-gama.md","motivo":"conteúdo diferente"},{"id":"registry/projects.yaml","motivo":"conteúdo diferente"}],"ilegiveis":[]}]}
 ```
 
 ### A causa: o `servir` reconciliou com a raiz do clone, não com a pasta viva
@@ -1111,7 +1111,7 @@ O primeiro diagnóstico (fim de linha) era o **sintoma**. A causa, medida, é a 
   `--oracle`** — então quem decide é o padrão acima.
 - Prova por conteúdo: no banco, os 3 documentos têm sha256 **idêntico ao arquivo do clone**:
   `_live_context.md` banco/clone `c3eaf63ca49f3813` (3806 B, 0 CR) × vivo `1654b376fd63e1a6` (3848 B,
-  42 CR); `barretos-country.md` banco/clone `e15c2c0c8221e825` (149 B) × vivo `1490298d7259388c`
+  42 CR); `site-gama.md` banco/clone `e15c2c0c8221e825` (149 B) × vivo `1490298d7259388c`
   (158 B); `projects.yaml` banco/clone `968c69e436b34b46` (1883 B) × vivo `2d8d765b5c5fde6f` (1890 B).
   O `mtime_ms` gravado é `1796853500135` — o do arquivo **no clone**, de hoje, não o de julho do vivo.
 - Os 3 foram regravados às `2026-12-09T22:12:25.5Z` (`versao: 2`), o instante em que o `servir` subiu;
@@ -1203,7 +1203,7 @@ Os quatro retratos sha256 pedidos pelo `omni-55` estão em `scratchpad\retratos\
 
 ### O que ficou vermelho: T4.2 (desligar o 5433)
 
-Medido: porta 5433 aberta, `postgres.exe -D "C:/Users/wp.santos/Documents/Omni/runtime/postgresql-5433/data" -p 5433`
+Medido: porta 5433 aberta, `postgres.exe -D "C:/Users/usuario/Documents/Omni/runtime/postgresql-5433/data" -p 5433`
 (pid 29348), serviço `postgresql-x64-18` Running, `pg_ctl` em `C:\Program Files\PostgreSQL\18\bin\pg_ctl.exe`.
 O roteiro oficial rodado **a seco** (sem `-Executar`) saiu com **código 3** e esta mensagem:
 
@@ -1221,8 +1221,8 @@ para um turno próprio, com ponto datado do `omni.db` antes da importação.
 ### Decisões que ficaram com o dono
 
 - **`Omni - oraculo - oraculo-vigia` deixada `Disabled` de propósito.** Ela é
-  `python observability/collectors/host_health.py` a cada 15 min e faz **SSH** para `192.168.100.7` e
-  `192.168.110.28`, gravando em `<clone>\observability\history\host_health.jsonl`. SSH automático não
+  `python observability/collectors/host_health.py` a cada 15 min e faz **SSH** para `192.0.2.7` e
+  `198.51.100.28`, gravando em `<clone>\observability\history\host_health.jsonl`. SSH automático não
   entra sem a palavra dele.
 - **Dívida do instalador:** `omni-instalar.ps1::Criar-Atalho` cria e `Verificar-Atalhos` afere o
   `Omni Ilha.lnk` só no **Desktop** e no **Menu Iniciar**; o do **Startup** criado aqui não será

@@ -8,7 +8,7 @@
 - Migração não destrutiva: a projeção antiga de mensagens externas fica em `archivedMessages`; os transcripts Claude originais não são alterados.
 - Coordenador sem ferramentas de execução, recebendo contexto canônico do Omni e histórico da conversa. Respostas simples não geram subagentes; decisões/briefings usam saída estruturada validada.
 - Fila persistente de planejamento; novos comandos podem ser recebidos enquanto outro está sendo organizado. Cada plano é salvo antes de produzir efeitos.
-- Destino de projeto vinculado ao ID real; conversa externa não pode escolher outro editor nem iniciar executor local. Growth mantém a pasta canônica.
+- Destino de projeto vinculado ao ID real; conversa externa não pode escolher outro editor nem iniciar executor local. Beta mantém a pasta canônica.
 - Pedido externo persistido antes do envio, com origem, alvo, ID e estado. Tentativa registrada nunca é reenviada automaticamente depois de reinício ou entrega incerta.
 - Monitor lê o retorno real correlacionado, distinguindo enviado, recebido, relatado e sintetizado; ausência da sessão é sinalizada sem inventar desfecho.
 - Síntese pelo Omni na conversa de origem, incluindo evidência informada, pendência e recomendação. Relato do executor não é rotulado como verificação independente.
@@ -20,7 +20,7 @@
 
 Smoke Electron em armazenamento isolado passou: histórico real do Omni acessível sob demanda; card selecionado; janela não minimizada; relatório local animado somente no central; sem repetição ao voltar ao histórico. Design e áudio foram testados com mídia simulada, sem envio real de áudio.
 
-O cenário real de leitura do Growth também passou: seleção visível, histórico separado, nenhuma compactação exibida e autoria/horário presentes. A navegação ignora respostas atrasadas de cliques anteriores.
+O cenário real de leitura do Beta também passou: seleção visível, histórico separado, nenhuma compactação exibida e autoria/horário presentes. A navegação ignora respostas atrasadas de cliques anteriores.
 
 ## Aplicação local
 
@@ -28,7 +28,7 @@ Build atualizada carregada pelo launcher silencioso após verificar ausência de
 
 ### Teste externo real e limitado
 
-Uma sessão Claude exclusiva de teste foi criada sem ferramentas, sem acesso a memória privada no prompt e com orçamento máximo de US$ 0,75. Planejamento, mensageiro e síntese também têm teto de US$ 0,75 por chamada. Nenhuma tarefa foi enviada às sessões reais Growth/Station/Omni.
+Uma sessão Claude exclusiva de teste foi criada sem ferramentas, sem acesso a memória privada no prompt e com orçamento máximo de US$ 0,75. Planejamento, mensageiro e síntese também têm teto de US$ 0,75 por chamada. Nenhuma tarefa foi enviada às sessões reais Beta/Saturno/Omni.
 
 A primeira tentativa mostrou uma falha do parser: confirmação e relatório na mesma mensagem eram reconhecidos somente como confirmação. O receptor respondeu corretamente, mas o ciclo não fechou. A falha foi corrigida e ganhou regressão automatizada.
 

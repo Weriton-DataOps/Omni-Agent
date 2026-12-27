@@ -9,11 +9,11 @@ Há autocorreção funcionando: duas rodadas da Gaia receberam correções autom
 ## Escopo e limites da evidência
 
 - Inspeção em 12/09/2026, aproximadamente 23:44–23:57 BRT. Horários dos eventos abaixo estão em UTC; `2026-09-13T02:xxZ` corresponde a 12/09, 23:xx BRT.
-- Fonte principal: `%APPDATA%/omni/desktop/conversations.json`, versão 1, 33 conversas inventariadas. A janela de 11–12/09 BRT contém 139 mensagens de conversas com conteúdo: central 71, Growth 34, Site Barretos 22 e Station 12. Houve leitura seletiva dos pedidos e retornos relacionados a execução, validação, entrega, autorização, pendências e personalidade, não auditoria exaustiva de cada fala.
+- Fonte principal: `%APPDATA%/omni/desktop/conversations.json`, versão 1, 33 conversas inventariadas. A janela de 11–12/09 BRT contém 139 mensagens de conversas com conteúdo: central 71, Beta 34, Site Gama 22 e Saturno 12. Houve leitura seletiva dos pedidos e retornos relacionados a execução, validação, entrega, autorização, pendências e personalidade, não auditoria exaustiva de cada fala.
 - Conversa central: `ceb921ed-78b9-41fe-8738-ef96e724947d`; sessão associada: `397ac524-3c85-44ee-a17a-7a847aacdd93`. Inspecionados também os estados de 12 tarefas recentes Gaia/Atelier.
 - Fontes de estado: `learning/failure-automation.json`, `runs/operational-cycle.json`, `runs/operational-improvement-automation.json`, `feedback/personality-feedback.json`, `memory/memory.json`, sob `%APPDATA%/omni`.
 - Fontes de implementação: coordenador, controller, supervisão, contrato do corpo e módulos de aprendizado indicados abaixo. As linhas descrevem a base lida antes das alterações concorrentes desta rodada; os nomes de métodos são referências estáveis.
-- Não foram executados comandos nos projetos Gaia, Growth ou Station, nem consultado o GitHub nesta auditoria. Hashes e publicações citados aqui são evidência do que o Omni relatou e guardou, não uma nova conferência remota. Não foram copiados tokens, senhas, anexos nem transcrições completas.
+- Não foram executados comandos nos projetos Gaia, Beta ou Saturno, nem consultado o GitHub nesta auditoria. Hashes e publicações citados aqui são evidência do que o Omni relatou e guardou, não uma nova conferência remota. Não foram copiados tokens, senhas, anexos nem transcrições completas.
 - O contrato atual reserva Overcore/Oracle como integrações futuras, com `actions: []`. Não se presume que exista transporte operacional para eles.
 
 ## 1. O que já foi reconhecido e não fechou sozinho
@@ -109,12 +109,12 @@ O relatório final de publicação chegou às `02:34:59.243Z`. Nove segundos dep
 
 | Canal e evidência | O que aconteceu | Tratamento correto |
 | --- | --- | --- |
-| Growth, `coord:312a68ab-abae-4e89-b1ed-41c6b51f7e64`, `11/09 20:19:51Z` | Primeiro entregou PR no lugar do link utilizável; reconheceu o erro, mas ofereceu conferir a URL gerencial como nova opção | Critério de entrega deve incluir a URL do uso solicitado e checagem recuperável, com identificação explícita de PR/público/gerencial |
-| Barretos, `coord:f90c4d03-4920-474c-b0c4-7782a7d7cbcb`, `11/09 20:08:28Z` | Informativo foi criado dentro do projeto; reconheceu que iria no upload seguinte e ofereceu ajuste de ignore | Artefato temporário pedido pelo usuário deve nascer fora do projeto; comparar destino e formato com o pedido antes de concluir |
-| Station, `editor-report:a20c98c3-e218-4dd1-b852-e08be5a3ae77`, `11/09 20:17:02Z` | Descartou a premissa do token e perguntou o próximo caminho, embora a finalidade fosse restaurar/provar funcionamento | Prosseguir na verificação da finalidade já autorizada e explicar a premissa corrigida |
-| Station, `editor-report:c337aa3e-cd10-4219-9099-b31a40cfca25`, `11/09 20:47:48Z` | Repetiu problema de segundo aval, mas também faltava número para disparo real de controle | Corrigir o transporte da autorização; pedir número é legítimo se não houver destino de teste autorizado no contexto. Não inventar destinatário |
+| Beta, `coord:312a68ab-abae-4e89-b1ed-41c6b51f7e64`, `11/09 20:19:51Z` | Primeiro entregou PR no lugar do link utilizável; reconheceu o erro, mas ofereceu conferir a URL gerencial como nova opção | Critério de entrega deve incluir a URL do uso solicitado e checagem recuperável, com identificação explícita de PR/público/gerencial |
+| Gama, `coord:f90c4d03-4920-474c-b0c4-7782a7d7cbcb`, `11/09 20:08:28Z` | Informativo foi criado dentro do projeto; reconheceu que iria no upload seguinte e ofereceu ajuste de ignore | Artefato temporário pedido pelo usuário deve nascer fora do projeto; comparar destino e formato com o pedido antes de concluir |
+| Saturno, `editor-report:a20c98c3-e218-4dd1-b852-e08be5a3ae77`, `11/09 20:17:02Z` | Descartou a premissa do token e perguntou o próximo caminho, embora a finalidade fosse restaurar/provar funcionamento | Prosseguir na verificação da finalidade já autorizada e explicar a premissa corrigida |
+| Saturno, `editor-report:c337aa3e-cd10-4219-9099-b31a40cfca25`, `11/09 20:47:48Z` | Repetiu problema de segundo aval, mas também faltava número para disparo real de controle | Corrigir o transporte da autorização; pedir número é legítimo se não houver destino de teste autorizado no contexto. Não inventar destinatário |
 
-Conversas externas: Growth `6fdecc30-8706-4259-a97c-e8e28fceacb7` / sessão `7820293f-a250-448c-b336-a2c7ee59bd70`; Barretos `6b294d09-ee32-4d67-8b13-16cdbb0ecb8d` / sessão `4cffec3a-aca4-4f85-9d63-d46f08e38003`; Station `5cf5291c-7314-42ff-b508-eaf82c4688f8` / sessão `d145f2f2-98e6-41f4-a9de-156027cce28d`.
+Conversas externas: Beta `6fdecc30-8706-4259-a97c-e8e28fceacb7` / sessão `7820293f-a250-448c-b336-a2c7ee59bd70`; Gama `6b294d09-ee32-4d67-8b13-16cdbb0ecb8d` / sessão `4cffec3a-aca4-4f85-9d63-d46f08e38003`; Saturno `5cf5291c-7314-42ff-b508-eaf82c4688f8` / sessão `d145f2f2-98e6-41f4-a9de-156027cce28d`.
 
 ## 3. Critérios de aceite para a correção estrutural
 
