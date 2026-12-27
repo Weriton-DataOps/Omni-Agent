@@ -300,8 +300,10 @@ test('EN5.14 divergência no readback: volta pela porta, o destino fica pendente
     const caminho = caminhoDoRegistroEntidades(casa)
     const resultado = await san.aplicarDestinosDoSaneamento(casa, {
       raiz, at: AT, env: ENV,
-      // Outro gravador troca um destino entre a gravação e o readback.
-      aposGravar: async () => {
+      // Falha de escrita ensaiada sob a trava: o arquivo lido de volta não é o gravado (um destino trocado). Desde
+      // a EN5.14-r2 o readback é da mesma trava da gravação, então só falha real de escrita diverge aqui; o
+      // escritor concorrente (que respeita a trava) é o teste saneamento-cas-en514r2.
+      aposEscreverNaTrava: async () => {
         const doc = JSON.parse(await readFile(caminho, 'utf8'))
         doc.sanitation.destinations.find((item) => item.ref === refC(p.C.vetadaLedger)).destination = 'fila-canonica'
         await writeFile(caminho, `${JSON.stringify(doc, null, 2)}\n`, 'utf8')

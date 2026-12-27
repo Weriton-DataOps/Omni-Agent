@@ -437,7 +437,7 @@ const MAPA = Object.freeze({
   'runtime/missao-ciclo-de-vida.mjs': { caminho: 'retomada da missão (K6): reconsulta antes do primeiro efeito', posicoes: [], protege: true },
   // EN5.14: a gravação de destinos na casa real só roda com confirmação explícita e consulta o avaliador
   // imediatamente antes do efeito (classe B2); sem concessão, recusa. Em cópia não consulta.
-  'runtime/saneamento-destinos.mjs': { caminho: 'saneamento (EN5.14): gravar destinos na casa real', posicoes: ['antes-do-efeito'], protege: true },
+  'runtime/saneamento-destinos.mjs': { caminho: 'saneamento (EN5.14): gravar e voltar destinos na casa real', posicoes: ['antes-do-efeito'], protege: true },
   'runtime/porta-delegacao.mjs': { caminho: 'delegado', posicoes: ['despacho'], protege: false },
   'runtime/casa/carteiro.mjs': { caminho: 'Actions', posicoes: ['despacho'], protege: false },
   'runtime/servir.mjs': { caminho: 'liga o carteiro ao registro da casa', posicoes: [], protege: false }
