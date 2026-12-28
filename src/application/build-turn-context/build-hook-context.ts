@@ -151,6 +151,8 @@ export interface ActivationContextInput extends TurnRecordInput {
   /** Retrovisor de autoevolução do SessionStart: entra no fim só se couber, sem aviso. */
   readonly radar?: string | null
   readonly persistentDirection?: string | null
+  /** G6: regras globais declaradas pelo dono (dado, nunca concessão); sai inteira antes da degradação. */
+  readonly ownerRules?: string | null
   readonly degradation?: string | null
   readonly budgetCharacters?: number
 }
@@ -448,6 +450,7 @@ export function buildActivationContext(input: ActivationContextInput): ComposedC
     { kind: 'required', id: 'activation:voice-rule', content: CRITICAL_VOICE_RULE },
     input.persistentDirection?.trim() ? { kind: 'required', id: 'activation:persistent-direction', content: input.persistentDirection, compact: completeLineCompact(input.persistentDirection, 8) } : null,
     compactableBlock('activation:degradation', input.degradation, 94, 4),
+    optionalBlock('activation:owner-rules', input.ownerRules, 90),
     {
       kind: 'required',
       id: 'activation:closing',

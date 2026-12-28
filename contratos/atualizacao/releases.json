@@ -783,6 +783,13 @@
       "changes": [
         "Captura de preferencia estreitada (revisao do 0.47.8): o sinal automatico de preferencia do dono (escopo user, autoconfirmada) fica so com marcador de dono ou de escopo duradouro na propria frase: uma preferencia minha ou minha preferencia nao negada, vale para todos os meus projetos, sempre ou nunca seguidos de imperativo no inicio, quero que com sempre ou nunca. Sairam do sinal automatico quero que cada ou toda e daqui em diante com toda ou cada, que pegavam pedido de escopo local e descricao local. Frase com escopo local (deste, desta, nesta, este PR, esta entrega) ou atribuida a terceiro (segundo X, disse, escreveu) nunca entra por esse sinal e segue pelos caminhos de antes. Sem mecanismo novo."
       ]
+    },
+    {
+      "version": "0.47.10",
+      "changes": [
+        "Regras globais do dono no inicio da sessao: a preferencia que o dono declarou para valer dali em diante em todos os projetos (preference, escopo user, vigente, confianca de 0.9 ou mais, marcador explicito de declaracao) entra no contexto do SessionStart em secao curta de dado, sem depender de ranking por turno. Regra tematica sai condicional (aplicar quando a tarefa envolver o assunto); universal, sem condicao. Leitura pura, sem gravar uso. Cota no contrato de orcamento; regra que nao cabe inteira fica fora inteira e registrada (nunca fragmento). Resposta com qualificador (respostas HTTP, de SQL, da API) e tematica. Recuperacao por turno, faixa fixa, pesos e top-k intactos.",
+        "Fala de terceiro nao autoconfirma: frase atribuida a outra pessoa (segundo, conforme, de acordo com) nunca vira preferencia confirmada do dono por nenhum sinal; fica candidata pendente."
+      ]
     }
   ]
 }

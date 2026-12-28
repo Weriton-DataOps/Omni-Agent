@@ -875,6 +875,34 @@ export async function lerMemoria(casa) {
   return (await prepararMemoria(casa)).memory
 }
 
+/**
+ * G6 (regras globais no SessionStart) · Leitura pura da memória: sem trava, sem migração, sem manutenção, sem
+ * reconciliação, sem projeção e sem registro de uso. O banco abre somente leitura (nada de pragma de escrita
+ * nem de migração; banco ausente não é criado). Banco e arquivo divergentes: vale o banco, que é a fonte; sem
+ * banco, o arquivo. Esquema de outra versão ou arquivo ilegível devolvem null: quem chama segue sem a memória.
+ */
+export function lerMemoriaSemGravar(casa, env = process.env) {
+  const arquivo = caminhoDaMemoria(casa)
+  const fonte = lerSeExistir(arquivo)
+  const banco = arquivoDoBanco(casa, 'omni', env)
+  if (sqliteDisponivel(env) && existsSync(banco)) {
+    const { DatabaseSync } = carregarSqlite(env)
+    const db = new DatabaseSync(banco, { readOnly: true })
+    try {
+      const sha = shaDaMemoriaNoBanco(db)
+      if (sha !== null && (fonte === null || sha256(fonte) !== sha)) {
+        const doBanco = lerMemoriaDoBanco(db)
+        return doBanco?.schemaVersion === MEMORY_SCHEMA_VERSION ? doBanco : null
+      }
+    } finally {
+      db.close()
+    }
+  }
+  if (fonte === null) return null
+  const lida = interpretarMemoria(fonte, arquivo)
+  return lida.erro || lida.migratedFrom !== null ? null : lida.memory
+}
+
 export async function executarManutencaoMemoria(casa, { dryRun = false, now } = {}) {
   const liberar = await adquirirTrava(casa)
   try {

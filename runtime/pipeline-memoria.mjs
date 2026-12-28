@@ -58,6 +58,68 @@ function declaracaoDuradouraDoDono(normalized) {
   return DECLARACAO_DURADOURA_DO_DONO.some((pattern) => pattern.test(normalized))
 }
 
+// EN5.4/EN5.11 (04·M6): as várias formas de dizer "só por agora" (sessão, chat, conversa, "por enquanto",
+// "até eu avisar"). A captura manda para a sessão; a regra global do SessionStart as deixa de fora.
+const SO_POR_AGORA = /\b(?:so nesta sessao|somente nesta sessao|so agora|hoje apenas|temporariamente|nesta sessao|por enquanto|neste chat|nesta conversa|(?:durante (?:esta|essa)|pelo resto d(?:esta|essa)) (?:conversa|sessao)|ate eu avisar)\b/
+
+/**
+ * G6 (regras globais no SessionStart) · O texto guardado é regra duradoura declarada pelo dono, pelo mesmo
+ * critério da captura: marcador de dono ou de escopo duradouro, sem escopo local, sem fala de terceiro e sem
+ * "só por agora". Função pura: só olha o texto.
+ */
+export function ehRegraGlobalDeclarada(texto) {
+  if (typeof texto !== 'string' || !texto.trim()) return false
+  const normalizado = normalizar(texto)
+  if (SO_POR_AGORA.test(normalizado) || isTransientMemory(texto)) return false
+  return declaracaoDuradouraDoDono(normalizado)
+}
+
+// A moldura da declaração (marcadores e verbos de regra) e palavras vazias não dizem o assunto da regra.
+const MOLDURA_DA_REGRA = new Set([
+  'uma', 'minha', 'preferencia', 'vale', 'para', 'pra', 'todos', 'todas', 'meus', 'projetos', 'qualquer', 'projeto',
+  'meu', 'sempre', 'nunca', 'quero', 'que', 'daqui', 'diante', 'partir', 'agora', 'isso', 'toda', 'todo', 'cada',
+  'com', 'por', 'sem', 'dos', 'das', 'nos', 'nas', 'num', 'numa', 'pelo', 'pela', 'ele', 'ela', 'voce', 'omni',
+  'comece', 'comecem', 'comeca', 'termine', 'terminem', 'use', 'usem', 'escreva', 'escrevam', 'coloque', 'coloquem',
+  'ponha', 'ponham', 'inclua', 'incluam', 'mantenha', 'mantenham', 'deixe', 'deixem', 'evite', 'evitem', 'prefira',
+  'traga', 'tragam', 'mostre', 'mostrem', 'cite', 'citem', 'siga', 'sigam', 'fica', 'ficam', 'tem', 'ter', 'seja',
+  'sejam', 'venha', 'venham', 'leva', 'levam', 'sai', 'saem'
+])
+const PALAVRAS_DO_ASSUNTO = 4
+// A regra universal fala da própria resposta ao dono; o resto é temático (na dúvida, temático: é a forma
+// inerte, que só vale quando a tarefa toca o assunto). Critério estrutural, sem motor semântico: "resposta"
+// só é a resposta ao dono quando nada a qualifica, isto é, quando depois dela vem o fim da frase, pontuação
+// ou um verbo/advérbio da própria regra ("as respostas sempre tragam", "toda resposta termina"). Com
+// qualificador ("respostas HTTP", "respostas de SQL", "resposta da API") é o assunto de uma tarefa: temática.
+const SOBRE_A_RESPOSTA = /\b(?:respostas?|responda|respondam)\b(?=\s*(?:$|[.,;:!?)]|(?:sempre|nunca|tragam?|terminem?|termina|comecem?|comeca|sejam?|venham?|tenham?|levem?|saiam?|fiquem?|usem?|citem?|mostrem?|em (?:portugues|ingles|espanhol))\b))/
+
+/**
+ * G6 (regras globais no SessionStart) · Alcance da regra declarada: 'universal' (vale em qualquer tarefa) ou
+ * 'tematica' (só quando a tarefa envolver o assunto). O assunto é o texto sem a moldura da declaração.
+ * Devolve null quando o texto não é regra global declarada.
+ */
+export function alcanceDaRegraGlobal(texto) {
+  if (!ehRegraGlobalDeclarada(texto)) return null
+  const normalizado = normalizar(texto)
+  const assunto = [...new Set(normalizado.replace(/[^a-z0-9\s]/g, ' ').split(' ')
+    .filter((palavra) => palavra.length >= 3 && !MOLDURA_DA_REGRA.has(palavra)))]
+    .slice(0, PALAVRAS_DO_ASSUNTO)
+  return { alcance: SOBRE_A_RESPOSTA.test(normalizado) ? 'universal' : 'tematica', assunto }
+}
+
+/**
+ * G6 (regras globais no SessionStart) · A regra sem a moldura da declaração: "Uma preferência minha, que vale
+ * para todos os meus projetos daqui em diante: <regra>" vira "<regra>". Só corta quando tudo antes dos dois
+ * pontos é moldura (nenhuma palavra de assunto) e sobra regra depois; senão, devolve o texto inteiro.
+ */
+export function corpoDaRegraGlobal(texto) {
+  if (typeof texto !== 'string') return ''
+  const doisPontos = texto.indexOf(':')
+  if (doisPontos < 0) return texto
+  const moldura = normalizar(texto.slice(0, doisPontos)).replace(/[^a-z0-9\s]/g, ' ').split(' ').filter((palavra) => palavra.length >= 3)
+  const corpo = texto.slice(doisPontos + 1).trim()
+  return moldura.length > 0 && moldura.every((palavra) => MOLDURA_DA_REGRA.has(palavra)) && corpo.length >= 12 ? corpo : texto
+}
+
 const SINAIS = [
   {
     type: 'preference',
@@ -231,7 +293,7 @@ export function analisarExperiencias(texto, { scope = { type: 'user' }, escopoDe
     if (!signal) return []
     // EN5.4/EN5.11 (04·M6): o hook não recebe sinal estruturado de duração do host; as várias formas de dizer
     // "só por agora" (sessão, chat, conversa, "por enquanto", "até eu avisar") ficam na sessão, nunca no banco.
-    if (/\b(?:so nesta sessao|somente nesta sessao|so agora|hoje apenas|temporariamente|nesta sessao|por enquanto|neste chat|nesta conversa|(?:durante (?:esta|essa)|pelo resto d(?:esta|essa)) (?:conversa|sessao)|ate eu avisar)\b/.test(normalized)) {
+    if (SO_POR_AGORA.test(normalized)) {
       return [{ result: 'transient', reason: 'explicitly-transient', text: original, type: signal.type }]
     }
     if (original.length < 12 || original.length > 800) return []
@@ -243,7 +305,12 @@ export function analisarExperiencias(texto, { scope = { type: 'user' }, escopoDe
     const specificity = Math.min(1, Math.max(0.35, original.length / 240))
     const score = arredondar(signal.confidence * 0.5 + signal.importance * 0.35 + specificity * 0.15)
     if (score < 0.6) return []
-    const explicitDeclaration = Boolean(fact) || declaracaoDuradouraDoDono(normalized) || /\b(?:lembre|guarde|registre|fica definido|de agora em diante|sempre que|quando eu disser|prefiro|nao quero|quero que voce|quero que o omni|o objetivo|a intencao|me explique sempre)\b/.test(normalized)
+    // G6 (fala de terceiro): "Segundo o Carlos, prefiro ..." não é declaração do dono por sinal nenhum. A
+    // FALA_DE_TERCEIRO já barrava o sinal duradouro; agora barra também o "prefiro" e os demais marcadores.
+    // Fica no caminho da fonte de terceiro (unverifiedSource, M10): candidata pendente, que não se
+    // autoconfirma na primeira vez nem pela repetição, até uma fonte do dono.
+    const deTerceiro = FALA_DE_TERCEIRO.test(normalized)
+    const explicitDeclaration = !deTerceiro && (Boolean(fact) || declaracaoDuradouraDoDono(normalized) || /\b(?:lembre|guarde|registre|fica definido|de agora em diante|sempre que|quando eu disser|prefiro|nao quero|quero que voce|quero que o omni|o objetivo|a intencao|me explique sempre)\b/.test(normalized))
     return [{
       result: 'validated',
       text: original,
@@ -255,11 +322,13 @@ export function analisarExperiencias(texto, { scope = { type: 'user' }, escopoDe
       autoConfirm: explicitDeclaration && score >= 0.72 && !escopo.pendente,
       source: 'user-prompt-pipeline-v2',
       evidenceKind: explicitDeclaration ? 'owner-declaration' : 'observed-user-signal',
+      ...(deTerceiro ? { unverifiedSource: true } : {}),
       validationReasons: [
         'persistent-language-signal',
         `pipeline-score:${score.toFixed(2)}`,
         ...escopo.razoes,
-        ...(explicitDeclaration && !escopo.pendente ? ['owner-declaration-auto-confirmed'] : [])
+        ...(explicitDeclaration && !escopo.pendente ? ['owner-declaration-auto-confirmed'] : []),
+        ...(deTerceiro ? ['third-party-attribution'] : [])
       ]
     }]
   })

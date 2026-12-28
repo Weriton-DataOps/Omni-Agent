@@ -21,7 +21,7 @@ import {
   renderPersistentPersonalityDirection,
   renderTurnPersonalityAdjustment
 } from '../dist/core/personality/personality.js'
-import { montarContexto } from './contexto.mjs'
+import { montarContexto, regrasGlobaisDoDono } from './contexto.mjs'
 import { citacoesDeMissao } from './missao-projeto.mjs'
 import { falaDoDono, fronteiraWhatsappDoProcesso, textoEhNaoDono } from './percepcao/origem.mjs'
 import {
@@ -316,6 +316,9 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
       )
     ])
     const recibos = await tentarComponente(casa, 'recibos-evolucao', () => recibosAtivos(casa), falhas)
+    // G6: as regras globais que o dono declarou valem em qualquer projeto desde o início da sessão, sem
+    // depender de uma palavra em comum com o pedido. Leitura pura (nada de uso nem de gravação na memória).
+    const regras = await tentarComponente(casa, 'regras-globais', () => regrasGlobaisDoDono(casa, { env }), falhas)
     const modo = ativadaPeloEscopo
       ? 'activate'
       : input.source === 'compact' ? 'compact' : 'resume'
@@ -327,6 +330,8 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
       mode: modo,
       degradation: avisoDegradacao(falhas),
       persistentDirection: renderPersistentPersonalityDirection(feedback),
+      ownerRules: regras?.texto || null,
+      injected: regras?.injetados ?? [],
       radar: resumoParaRadar(recibos ?? []),
       record: await identidadeDoTurnoOuNada(casa, { evento: `session-start-${modo}`, sessao: input.session_id }, env)
     })

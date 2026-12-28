@@ -206,6 +206,15 @@ function filtroAntesDoRanking(memory, now, current) {
   return null
 }
 
+/**
+ * G6 (regras globais no SessionStart) · Os mesmos filtros de antes do ranking (confirmada, vigente, sem
+ * substituição nem conflito, escopo elegível e evidência verificada) para um turno sem projeto: só a memória
+ * do dono (scope user) passa no escopo. Não ranqueia nem mexe no ranking do turno.
+ */
+export function vigenteForaDeProjeto(memory, now = Date.now()) {
+  return filtroAntesDoRanking(memory, now, { solicitados: new Set() }) === null
+}
+
 // Quando a direção foi decidida: a criação da versão. Repetir a frase mexe em updatedAt, não na decisão
 // (04·M8; antes a faixa fixa ia pela última repetição e a frase velha ressuscitada vencia a correção).
 function decididaEm(memory) {
