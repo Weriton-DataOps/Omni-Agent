@@ -777,6 +777,12 @@
       "changes": [
         "Captura de preferencia duradoura do dono: o classificador do turno passa a reconhecer uma preferencia minha, vale para todos os meus projetos, daqui em diante e a partir de agora com regra universal, sempre e nunca seguidos de imperativo no inicio da frase e quero que com sempre, nunca, cada ou toda. Essas declaracoes eram descartadas como sem sinal de memoria (bancada G6: 0 de 3 na sessao seguinte) e agora gravam como preferencia confirmada no escopo do dono. Descricoes como o teste sempre falha no CI e daqui em diante o codigo usa a funcao nova seguem descartadas. Sem limiar, escopo, recuperacao ou camada nova."
       ]
+    },
+    {
+      "version": "0.47.9",
+      "changes": [
+        "Captura de preferencia estreitada (revisao do 0.47.8): o sinal automatico de preferencia do dono (escopo user, autoconfirmada) fica so com marcador de dono ou de escopo duradouro na propria frase: uma preferencia minha ou minha preferencia nao negada, vale para todos os meus projetos, sempre ou nunca seguidos de imperativo no inicio, quero que com sempre ou nunca. Sairam do sinal automatico quero que cada ou toda e daqui em diante com toda ou cada, que pegavam pedido de escopo local e descricao local. Frase com escopo local (deste, desta, nesta, este PR, esta entrega) ou atribuida a terceiro (segundo X, disse, escreveu) nunca entra por esse sinal e segue pelos caminhos de antes. Sem mecanismo novo."
+      ]
     }
   ]
 }
