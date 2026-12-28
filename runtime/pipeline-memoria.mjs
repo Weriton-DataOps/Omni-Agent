@@ -37,7 +37,29 @@ export function ocorrenciaDoPrompt(sessionId, prompt, eventoId = null) {
   return { id, textual, deduplicacao: 'evento' }
 }
 
+// G6 (captura de preferência duradoura): formas naturais de o dono declarar uma regra que vale dali em diante.
+// Cada forma exige o marcador de dono ou de regra universal; "sempre" ou "daqui em diante" soltos numa
+// descrição ("o teste sempre falha", "daqui em diante o código usa a função nova") não bastam.
+const UNIVERSAL = String.raw`(?:\b(?:sempre|nunca|qualquer|cada)\b|\b(?:toda|todo) (?!o\b|a\b))`
+const DECLARACAO_DURADOURA_DO_DONO = [
+  /(?<!\bnao (?:e|eh|era|foi) (?:uma |a )?)\b(?:minha preferencia|preferencia minha)\b/,
+  /\bvale (?:para|pra|em) (?:todos os meus projetos|qualquer projeto meu)\b/,
+  /^(?:sempre|nunca),? (?:comece|comecem|termine|terminem|use|usem|escreva|escrevam|responda|respondam|coloque|coloquem|ponha|ponham|inclua|incluam|mantenha|mantenham|deixe|deixem|evite|evitem|prefira|traga|tragam|mostre|mostrem|cite|citem|siga|sigam)\b/,
+  new RegExp(String.raw`\bquero que (?:\S+ ){0,4}?(?:sempre|nunca)\b|\bquero que (?:cada |(?:toda|todo) (?!o\b|a\b))`),
+  new RegExp(String.raw`^(?=.*\b(?:daqui (?:em|pra|para) diante|a partir de agora|de hoje em diante)\b)(?=.*${UNIVERSAL})`)
+]
+
+function declaracaoDuradouraDoDono(normalized) {
+  return DECLARACAO_DURADOURA_DO_DONO.some((pattern) => pattern.test(normalized))
+}
+
 const SINAIS = [
+  {
+    type: 'preference',
+    pattern: { test: declaracaoDuradouraDoDono },
+    confidence: 0.9,
+    importance: 0.75
+  },
   {
     type: 'preference',
     pattern: /\b(?:eu\s+)?(?:prefiro|gosto de|nao gosto de|minha preferencia|nao quero|quero que voce|quero que o omni|me explique sempre)\b/,
@@ -216,7 +238,7 @@ export function analisarExperiencias(texto, { scope = { type: 'user' }, escopoDe
     const specificity = Math.min(1, Math.max(0.35, original.length / 240))
     const score = arredondar(signal.confidence * 0.5 + signal.importance * 0.35 + specificity * 0.15)
     if (score < 0.6) return []
-    const explicitDeclaration = Boolean(fact) || /\b(?:lembre|guarde|registre|fica definido|de agora em diante|sempre que|quando eu disser|prefiro|nao quero|quero que voce|quero que o omni|o objetivo|a intencao|me explique sempre)\b/.test(normalized)
+    const explicitDeclaration = Boolean(fact) || declaracaoDuradouraDoDono(normalized) || /\b(?:lembre|guarde|registre|fica definido|de agora em diante|sempre que|quando eu disser|prefiro|nao quero|quero que voce|quero que o omni|o objetivo|a intencao|me explique sempre)\b/.test(normalized)
     return [{
       result: 'validated',
       text: original,
