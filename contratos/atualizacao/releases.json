@@ -763,6 +763,14 @@
         "Despacho no turno de automacao nao interativo: o briefing cita o operador pela raiz da instalacao e, na raiz instalada (~85 caracteres), saia por orcamento (Sairam: turn:automation). Nesse turno, e so com despacho pedido, o recuperavel (amostra de voz, secoes nao obrigatorias da projecao, ajuste do dono, tarefas externas e auditoria do sistema) sai antes do briefing; ficam as obrigatorias, a degradacao e o briefing. Se ainda nao couber, o briefing sai e volta a fila como antes. O turno nao interativo tambem nao consome mais a auditoria do sistema que ele nao mostra. Turno interativo do dono igual.",
         "Arbitro (PostToolUse): em estado quieto (sem job de falha queued ou running, sem delegacao de validacao viva, sem retry de melhoria) o ponto ocioso reaproveita a ultima decisao completa nada a despachar quando a assinatura barata do que a decisao le nao mudou. Erro, duvida, relogio injetado ou outro ponto do hook seguem pelo caminho completo; o diario do PostToolUse continua gravado em toda chamada."
       ]
+    },
+    {
+      "version": "0.47.7",
+      "changes": [
+        "Jobs parados sem regravar: a melhoria com baseline indisponivel (repositorio sujo) espera o retryAt de 600 s antes de rodar git status de novo, sem regravar o arquivo a cada ferramenta; a automacao de falhas so grava quando o estado muda alem do relogio. Os 13 jobs em start-unconfirmed seguem iguais (sem geracao nova, sem rearmar). Repositorio limpo durante a espera despacha no vencimento.",
+        "Metadado de memoria: omniMetadata.memory.applied e appliedIds contam so a memoria que entrou no texto, a mesma lista do registro do turno; o que a rota recuperou vai para retrieved e retrievedIds. No turno de automacao com despacho, applied cai de 4 para 0 com retrieved 4; turnos do dono iguais.",
+        "Atalho do arbitro: a assinatura inclui o caminho de cada modulo (outra raiz instalada nao reaproveita a decisao) e o conteudo do recibo de needs-owner (recibo trocado com mesmo tamanho e mtime invalida o atalho). Duvida segue pelo caminho completo."
+      ]
     }
   ]
 }
