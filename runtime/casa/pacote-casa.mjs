@@ -368,6 +368,17 @@ function importarPastaDaCasa(casa, origem, manifesto, { substituir, env, agora, 
           `Uma conexão ainda segura o ${basename(para)} antigo depois da troca; a importação não substitui o que pode estar sendo gravado. Feche o Omni (servir, ilha e sessões) e tente de novo.`)
       }
     }
+    // P1 · A conferência casa-mais-nova de novo, agora no banco antigo já fora do lugar e com a quiescência
+    // provada: nenhuma conexão o segura e nenhum caminho da casa grava nele, então o que se lê aqui é o que
+    // seria substituído, sem janela até o efeito. Uma versão mais nova que migrou (e gravou) entre a primeira
+    // conferência e a troca é vista aqui: recusa, e a devolução põe tudo de volta.
+    const maisNovosNaTroca = movidos.map(([, para]) => para).filter((para) => para.endsWith('.db')).flatMap((para) => {
+      const nome = doPacote.find((n) => BANCOS[n].arquivo === basename(para))
+      return nome && estadoDoBanco(para, BANCOS[nome].migracoes, env).estado === ESQUEMA_MAIS_NOVO ? [basename(para)] : []
+    })
+    if (maisNovosNaTroca.length > 0) {
+      throw new PacoteCasaError('casa-mais-nova', `Banco desta casa numa migração que este Omni não conhece (${maisNovosNaTroca.join(', ')}), visto na troca: uma versão mais nova migrou e pode ter gravado depois da conferência. Importar por cima descartaria esse gravado; o banco anterior voltou ao lugar. Use a versão mais nova, que lê e grava este banco.`)
+    }
     if (backup && existsSync(join(backup, BANCOS.omni.arquivo))) {
       vetos = semRepetir([...vetosAntes, ...vetosDaCasa(casa, pastaBanco, env, join(backup, BANCOS.omni.arquivo))])
     }

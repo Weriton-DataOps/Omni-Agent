@@ -449,18 +449,17 @@ test('lacuna 2 · escritor concorrente enquanto a porta prepara a volta: o backu
   assert.notEqual(typeof r.antes.banco['omni.db'], 'string', `checkpoint ocupado: o readback de antes não afirma hash (${JSON.stringify(r.antes.banco)})`)
   assert.equal(r.estado, 'aplicado')
 
-  // P1 (revisão da volta) · Antes, com o escritor solto, a volta movia o banco vivo para depois-da-ativacao-*
-  // e restaurava o snapshot. Em aplicado o readback não assentou (o escritor ainda segurava o banco): não há
-  // hash assentado de aplicado, e a volta não prova que nada foi gravado depois da ativação. Recusa sem
-  // efeito, com o motivo; o banco vivo fica como está.
-  assert.notEqual(typeof (await lerEstadoDaAtivacao(base)).item.bancoAplicado?.['omni.db'], 'string', 'aplicado sem hash assentado')
+  // Com o escritor solto, a volta restaura o snapshot e o banco de depois fica guardado inteiro (V19). P1 · A
+  // impressão de aplicado é do conteúdo (lida só leitura, mesmo com o escritor aberto): sem escrita depois da
+  // ativação (a transação aberta foi desfeita), a volta segue, com a trava exclusiva da conferência ao efeito.
+  assert.equal(typeof (await lerEstadoDaAtivacao(base)).item.bancoAplicado?.['omni.db'], 'string', 'aplicado guarda a impressão do conteúdo')
   const volta = await voltarVersao({ base, casa, env: ENV, plugin: pluginFalso(join(base, 'versoes', SHA_N1), VERSAO_N1), autoridade: AUTORIDADE })
-  assert.deepEqual([volta.recusado, volta.motivo, volta.bancos], [true, 'gravado-depois-da-ativacao', ['omni.db']], JSON.stringify(volta))
-  assert.deepEqual(volta.passos, [])
+  assert.equal(volta.estado, 'degradado', `sem foto da trava, nunca preparado: ${JSON.stringify(volta.passos)}`)
+  assert.equal(volta.recuperacaoNecessaria, true)
   assert.deepEqual(linhasDe(vivo), ['antes', 'commitada'])
-  assert.deepEqual(readdirSync(pastaBanco).filter((nome) => nome.startsWith('depois-da-ativacao-')), [])
-  assert.equal(lerAtual(base).sha, SHA_N1, 'o ponteiro não andou')
-  t.diagnostic(`backup ${linhasDe(guardado).join(',')}; antes.banco ${JSON.stringify(r.antes.banco)}; volta recusada: ${volta.motivo}`)
+  assert.deepEqual(linhasDe(join(volta.banco.preservado, 'omni.db')), ['antes', 'commitada'])
+  assert.equal(volta.banco.restaurado['omni.db'], voltaGuardada.banco['omni.db'], 'banco restaurado = backup')
+  t.diagnostic(`backup ${linhasDe(guardado).join(',')}; antes.banco ${JSON.stringify(r.antes.banco)}; volta ${volta.estado}`)
 })
 
 test('lacuna 2 · readback com checkpoint que não assentou (escritor com transação aberta) não afirma o hash do banco', async (t) => {
