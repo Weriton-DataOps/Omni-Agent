@@ -3,6 +3,25 @@ import { personalityId, parsePersonalitySnapshot } from '../../core/personality/
 const CONTINUITY_PATTERN = /\b(onde paramos|pend[eê]ncia|pendente|decis[aã]o|decidimos|objetivo|pr[oó]ximo passo|esquecendo|perdi o fio|retomar|retomada|alinhad|backlog|descoberta|estado do trabalho|contexto do projeto)\b/iu;
 const DEEP_PATTERN = /\b(analise|analisar|investigue|investigar|compare|comparar|planeje|planejar|arquitetura|contradi[cç][aã]o|risco|complex|por que|diagn[oó]stico|estrat[eé]gia)\b/iu;
 const PROJECTION_CATEGORIES = ['mandatory', 'highPriority', 'relevant', 'optional'];
+// G6 (bancada T13): turno simples ("Fez bem.", "ok", "valeu") é só retorno ao Omni, sem sinal de tarefa.
+// Ele leva núcleo de personalidade, RULES e, se houver, a missão em foco da sessão com a decisão pendente;
+// memória, checkpoints, capacidades e atalhos ficam para o turno que pede contexto, e nem são lidos. Lista fechada e curta: qualquer palavra fora dela, pergunta ou mais de
+// seis palavras segue a rota de sempre. O registro do retorno (prompt, voto, auditoria, registro do turno) é
+// do hook e não passa por aqui.
+const SIMPLE_TURN_WORDS = new Set([
+    'ok', 'okay', 'blz', 'beleza', 'valeu', 'vlw', 'obrigado', 'obrigada', 'obg', 'brigado', 'brigada',
+    'show', 'top', 'massa', 'perfeito', 'perfeita', 'otimo', 'otima', 'excelente', 'legal', 'bacana', 'boa',
+    'bom', 'bem', 'muito', 'fez', 'mandou', 'ficou', 'gostei', 'adorei', 'parabens', 'joia', 'tranquilo',
+    'certo', 'entendi', 'demais', 'sucesso', 'maravilha', 'de', 'bola', 'e', 'do', 'da', 'o', 'a', 'esse',
+    'essa', 'tom', 'jeito', 'estilo', 'resposta', 'oi', 'ola', 'dia', 'tarde', 'noite'
+]);
+const SIMPLE_TURN_MAX_WORDS = 6;
+export function isSimpleTurn(intent) {
+    if (intent.includes('?'))
+        return false;
+    const words = normalize(intent).replace(/[^a-z0-9\s]/gu, ' ').split(/\s+/u).filter(Boolean);
+    return words.length > 0 && words.length <= SIMPLE_TURN_MAX_WORDS && words.every((word) => SIMPLE_TURN_WORDS.has(word));
+}
 function object(value, label) {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {
         throw new TypeError(`${label} precisa ser um objeto.`);
@@ -319,7 +338,9 @@ function selectContinuity(store, intent) {
         backlogItems: backlog.length
     };
 }
-function decideRoute(intent, checkpointId) {
+function decideRoute(intent, checkpointId, simple) {
+    if (simple)
+        return { selected: 'fast', reason: 'simple-turn' };
     if (checkpointId)
         return { selected: 'deep', reason: 'structured-work-continuity' };
     if (DEEP_PATTERN.test(intent))
@@ -374,15 +395,16 @@ function queryFrom(options, intent) {
 export function createBuildTurnContext(sources) {
     return async function buildTurnContext(home, options = {}) {
         const intent = options.intent ?? '';
+        const simple = isSimpleTurn(intent);
         const [rawMemory, rawCatalog, rawPersonality, rawBudget, rawArchitecture, rawStructuredContext, rawOperationalCycle, rawShortcutStore, rawLearnedRules, rawLearnedProcedures] = await Promise.all([
-            sources.loadMemory(home),
+            simple ? { confirmed: [] } : sources.loadMemory(home),
             sources.loadCapabilityCatalog(),
             sources.loadPersonality(),
             sources.loadBudgetPolicy(),
             sources.loadArchitecture(),
-            sources.loadStructuredContext(home, options),
+            simple ? { checkpoints: [], backlog: [] } : sources.loadStructuredContext(home, options),
             sources.loadOperationalCycle(home, options),
-            sources.loadShortcuts(home),
+            simple ? null : sources.loadShortcuts(home),
             sources.loadLearnedRules(),
             sources.loadLearnedProcedures()
         ]);
@@ -400,10 +422,10 @@ export function createBuildTurnContext(sources) {
         const retrieval = parseRetrieval(await sources.rankMemories(confirmed, query));
         const selectedFast = retrieval.ranked.slice(0, retrieval.limits.fast);
         const selectedDeep = retrieval.ranked.slice(0, retrieval.limits.deep);
-        const relevantShortcuts = sources.selectShortcuts(rawShortcutStore, intent, {
+        const relevantShortcuts = (simple ? [] : sources.selectShortcuts(rawShortcutStore, intent, {
             ...query,
             limit: 3
-        }).map((item, index) => parseShortcut(item, `shortcuts[${index}]`));
+        })).map((item, index) => parseShortcut(item, `shortcuts[${index}]`));
         const shortcutItems = relevantShortcuts.map((item) => ({
             id: `shortcut:${item.id}`,
             text: `Atalho local ${item.status} para ${JSON.stringify(item.goal)}: ${item.shortcutSteps.join(' > ')}.`
@@ -431,7 +453,12 @@ export function createBuildTurnContext(sources) {
         const scopedLiveSessions = liveSessions.filter((item) => item.state !== 'closed');
         const liveSession = [...scopedLiveSessions]
             .sort((left, right) => focusFirst(left, right) || Date.parse(right.updatedAt) - Date.parse(left.updatedAt))[0];
-        if (liveSession?.objective && (CONTINUITY_PATTERN.test(intent) || textOverlap(intent, liveSession.objective) > 0)) {
+        // Revisão do PR #85 (B): o turno simples ("ok" logo depois de uma escolha pedida) mantém a missão em foco da
+        // própria sessão quando ela tem decisão pendente registrada; sem pendência, segue enxuto (o objetivo inferido do
+        // próprio "ok" não conta). É contexto, nunca concessão.
+        const simpleKeepsLive = simple && liveSession?.focused === true && liveSession.waiting !== null;
+        const keepsLive = simple ? simpleKeepsLive : CONTINUITY_PATTERN.test(intent) || textOverlap(intent, liveSession?.objective ?? '') > 0;
+        if (liveSession?.objective && keepsLive) {
             // EN5.5c (K16): com a fonte fora, o item local é o último visto, não confirmado; nunca "Objetivo vivo".
             const liveItems = [
                 liveSession.uncertain
@@ -445,7 +472,7 @@ export function createBuildTurnContext(sources) {
             continuity.fast = [...liveItems.slice(0, liveSession.waiting ? 2 : 1), ...continuity.fast];
             continuity.deep = [...liveItems, ...continuity.deep];
         }
-        else if (!liveSession?.objective && !missionSource.uncertain && CONTINUITY_PATTERN.test(intent)) {
+        else if (!simple && !liveSession?.objective && !missionSource.uncertain && CONTINUITY_PATTERN.test(intent)) {
             // G6 (S3): o dono pede continuidade e não há objetivo vivo (sem missão própria em foco, ou o objetivo
             // inferido dela já foi superado): o turno diz que não há, em vez de deixar o modelo presumir um. Com a
             // fonte fora, quem fala é o aviso do incerto (não dá para afirmar que não há).
@@ -454,7 +481,7 @@ export function createBuildTurnContext(sources) {
             continuity.deep = [none, ...continuity.deep];
         }
         // EN5.5c (K16): a fonte das missões não respondeu: o turno diz o que falta antes de qualquer item da missão.
-        if (missionSource.uncertain) {
+        if (missionSource.uncertain && (!simple || simpleKeepsLive)) {
             const notice = { id: 'live:mission-source:uncertain', text: uncertainSourceText(missionSource) };
             continuity.fast = [notice, ...continuity.fast];
             continuity.deep = [notice, ...continuity.deep];
@@ -475,8 +502,8 @@ export function createBuildTurnContext(sources) {
             continuity.fast = afterLive(continuity.fast);
             continuity.deep = afterLive(continuity.deep);
         }
-        const routing = decideRoute(intent, continuity.checkpointId);
-        const deepCapabilities = selectCapabilities(catalog, intent, policy.paths.deep.capabilityLimit);
+        const routing = decideRoute(intent, continuity.checkpointId, simple);
+        const deepCapabilities = simple ? [] : selectCapabilities(catalog, intent, policy.paths.deep.capabilityLimit);
         const fastCapabilityIds = new Set(deepCapabilities.slice(0, policy.paths.fast.capabilityLimit).map((item) => item.id));
         const fastCapabilities = deepCapabilities.filter((item) => fastCapabilityIds.has(item.id));
         const deepMemories = selectedDeep.map(projectedMemory);

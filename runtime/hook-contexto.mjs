@@ -682,31 +682,21 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
   if (turnoNaoInterativo && !automacao?.context) {
     return saidaVazia()
   }
-  let projecao = null
   const rota = contexto?.routing?.selected
-  const rotaDaProjecao = automacao?.context ? 'fast' : rota
-  if (rotaDaProjecao && typeof contexto?.projections?.[rotaDaProjecao]?.text === 'string') {
-    projecao = contexto.projections[rotaDaProjecao].text
-  } else {
-    if (!falhas.some(({ nome }) => nome === 'contexto-memoria')) {
-      falhas.push({
-        nome: 'contexto-memoria',
-        mensagem: 'projeção de contexto indisponível; nenhuma memória adicional foi carregada',
-        classe: 'contexto'
-      })
-    }
-    projecao = avisoDegradacao(falhas) ?? [
-      'ESTADO DE CONTEXTO: DEGRADADO.',
-      'Responda à intenção literal deste turno sem inventar memória, preferência ou estado ausente.'
-    ].join('\n')
-  }
+  const projecaoDaRota = (r) => (r && typeof contexto?.projections?.[r]?.text === 'string' ? contexto.projections[r].text : null)
   // EN5.1: identidade do evento para o registro por turno (lida depois de todos os portões de saída
   // vazia) e os IDs que a rota escolhida aplicou, da mesma fotografia, sem reler a memória.
   const identidadeDoRegistro = contextOnly
     ? null
     : await identidadeDoTurnoOuNada(casa, { evento: 'user-prompt', sessao: input.session_id, idDoEvento: auditoria?.turn?.id ?? null }, env)
-  const injetados = projecao === contexto?.projections?.[rotaDaProjecao]?.text ? memoriasAplicadas(contexto, rotaDaProjecao) : []
-  const montagem = await montarComEntrega(casa, (automation) => buildHookTurnContext({
+  // G6 (bancada T13): o turno simples do dono ("Fez bem.", "ok") nunca carrega o briefing de automação. O
+  // bloco fica de fora e montarComEntrega devolve a entrega como quando ele não cabe (sem confirmar, sem
+  // gastar geração); a remontagem de devolução falha também segue sem ele. Turno não simples e turno de
+  // automação não interativo ficam como estavam.
+  const semAutomacaoNoTurno = !turnoNaoInterativo && contexto?.routing?.reason === 'simple-turn'
+  const montarNaRota = (projecao, injetados) => (automationOferecida) => {
+    const automation = semAutomacaoNoTurno ? null : automationOferecida
+    return buildHookTurnContext({
     persona,
     projection: projecao,
     record: identidadeDoRegistro,
@@ -720,7 +710,36 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
     externalTasks: tarefasExternas,
     degradation: avisoDegradacao(falhas),
     gallerySeed: sementeDaGaleria(input)
-  }), automacao, 'turn:automation', falhas)
+    })
+  }
+  const montarDaRota = (r) => montarNaRota(projecaoDaRota(r), memoriasAplicadas(contexto, r))
+  // Revisão do PR #85 (C): o turno fica na rota do roteador. Antes, qualquer automação pendente forçava a
+  // fast no turno inteiro, mesmo quando o briefing não cabia e saía por orçamento (o turno perdia a rota e
+  // as memórias dela sem ganhar o briefing). Agora a fast só substitui a rota escolhida quando é ela que
+  // faz o briefing caber; senão a rota escolhida fica e o briefing sai e é devolvido como antes (mesma
+  // geração, sem confirmar). As montagens de prova são puras: a entrega só é tocada em montarComEntrega.
+  let rotaDaProjecao = rota
+  const briefingCabe = (r) => montarDaRota(r)(automacao.context).included.includes('turn:automation')
+  if (automacao?.context && !semAutomacaoNoTurno && rota !== 'fast' && projecaoDaRota(rota) !== null &&
+      projecaoDaRota('fast') !== null && !briefingCabe(rota) && briefingCabe('fast')) {
+    rotaDaProjecao = 'fast'
+  }
+  let projecao = projecaoDaRota(rotaDaProjecao)
+  const injetados = projecao === null ? [] : memoriasAplicadas(contexto, rotaDaProjecao)
+  if (projecao === null) {
+    if (!falhas.some(({ nome }) => nome === 'contexto-memoria')) {
+      falhas.push({
+        nome: 'contexto-memoria',
+        mensagem: 'projeção de contexto indisponível; nenhuma memória adicional foi carregada',
+        classe: 'contexto'
+      })
+    }
+    projecao = avisoDegradacao(falhas) ?? [
+      'ESTADO DE CONTEXTO: DEGRADADO.',
+      'Responda à intenção literal deste turno sem inventar memória, preferência ou estado ausente.'
+    ].join('\n')
+  }
+  const montagem = await montarComEntrega(casa, montarNaRota(projecao, injetados), automacao, 'turn:automation', falhas)
   if (!contextOnly) gravarRegistroDoTurno(casa, montagem.registroDoTurno, env)
   return saidaComContexto(
     'UserPromptSubmit',
