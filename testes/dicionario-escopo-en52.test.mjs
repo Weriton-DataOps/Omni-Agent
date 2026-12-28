@@ -224,6 +224,10 @@ test('regressão (critérios 3 e 4 do 01): direção persistente longa no turno 
 // Remedido no CX-03 (27/12): a cota só pelo total da rota põe 7/7 na fast, mas o turno de despacho real
 // perde o briefing (Saíram: turn:automation), porque o procedimento aprendido de Bash e os invariantes 6
 // e 7 custam 189 caracteres e a montagem omite o briefing opcional antes das capacidades compactáveis.
+// Remedido no P5 (28/12): a causa é a própria RULES, não as compactáveis. Na fast destes 3 turnos a cota
+// (1.200) carrega a moldura da projeção (70) + o título "## RULES" (10) + os 7 invariantes (816) + a regra
+// aprendida de correção do dono (306) = 1.202: faltam 2 caracteres, em qualquer ordem de admissão. Só fecha
+// mudando o que a cota mede (ex.: moldura fora dela, +70 efetivos), o texto ou a cota: decisão do dono.
 test.todo('critério 3 do 01 na rota fast: os 7 invariantes entram inteiros, com a regra aprendida ocupando a cota das obrigatórias', () => comCasa(async ({ casa }) => {
   const regras = await invariantes()
   for (const intent of ['Publique a release de teste e me diga o resultado.', 'Como funciona um buraco negro?', 'oi']) {
@@ -269,4 +273,39 @@ test('critério 6 do 01 nas duas rotas: obrigatória cortada pela cota sai com a
   assert.ok(ausentesNoHook.length > 0, 'a rota fast do hook corta invariante hoje')
   const avisadosNoHook = texto.match(AVISO)?.[1].split(', ') ?? []
   for (const id of ausentesNoHook) assert.ok(avisadosNoHook.includes(id), `hook: ${id} saiu sem aviso`)
+}))
+
+// P5 (CX-03): dentro da cota das obrigatórias, a regra genérica de relevância é a menos prioritária. Ela sai
+// inteira, com aviso, antes de qualquer invariante: nenhum invariante fica fora quando tirar a relevância o
+// faria caber. No turno de Bash (dois procedimentos aprendidos) a deep, que cortava o invariante 7, leva os 7.
+test('P5 (CX-03): a regra de relevância sai inteira e com aviso antes de qualquer invariante, nas duas rotas', () => comCasa(async ({ casa }) => {
+  const regras = await invariantes()
+  const RELEVANCIA = 'Concentre nomes, assuntos e componentes no que ajuda o pedido atual.'
+  const AVISO = /^- Saíram \(cota das obrigatórias\): (.+)\.$/mu
+  const custo = (texto) => `\n- ${texto}`.length
+  for (const intent of ['Publique a release de teste e me diga o resultado.', 'Como funciona um buraco negro?', 'oi',
+    'O Bash falhou por permission e por tool-error de novo; verifique.', 'abra a sessão do projeto C:\\projeto-sintetico no VS Code']) {
+    const contexto = await montarContexto(casa, { intent })
+    for (const rota of ['fast', 'deep']) {
+      const projecao = contexto.projections[rota]
+      const aviso = projecao.text.match(AVISO)
+      const avisados = aviso?.[1].split(', ') ?? []
+      if (!projecao.text.includes(RELEVANCIA)) {
+        assert.ok(avisados.includes('relevance'), `${rota} "${intent}": relevância saiu sem aviso`)
+        continue
+      }
+      // A fast é recorte da deep: lá só conta o invariante que a deep levou.
+      const ausentes = regras.filter((linha) => !projecao.text.includes(linha) && (rota === 'deep' || contexto.projections.deep.text.includes(linha)))
+      const cota = projecao.budget.categories.mandatory
+      const usadoSemAviso = cota.used - (aviso ? custo(aviso[0].slice(2)) : 0)
+      const livreSemRelevancia = cota.allocated - (usadoSemAviso - custo(RELEVANCIA))
+      for (const linha of ausentes) {
+        assert.ok(custo(linha) > livreSemRelevancia, `${rota} "${intent}": a relevância ficou e o invariante "${linha.slice(0, 40)}" (${custo(linha)}) caberia no lugar dela (${livreSemRelevancia})`)
+      }
+    }
+  }
+  const bash = (await montarContexto(casa, { intent: 'O Bash falhou por permission e por tool-error de novo; verifique.' })).projections.deep.text
+  assert.match(bash, /Quando Bash falhar por permission/u, 'o procedimento aprendido de Bash continua na deep')
+  const presentes = regras.map((linha, indice) => (bash.includes(linha) ? indice + 1 : null)).filter(Boolean)
+  assert.deepEqual(presentes, [1, 2, 3, 4, 5, 6, 7], `deep do turno de Bash: invariantes ${presentes.join(',')}`)
 }))
