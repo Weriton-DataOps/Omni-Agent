@@ -213,7 +213,18 @@ export function buildHookTurnContext(input) {
             : compactableBlock('turn:automation', input.automation, 99, 16),
         { kind: 'required', id: 'turn:closing', content: CRITICAL_TURN_CLOSING }
     ];
-    const ready = blocks.filter((block) => block !== null);
+    // 0.47.6: no turno não interativo de automação o despacho é a razão do turno. O recuperável (amostra
+    // de voz, memória, continuidade e capacidades da projeção, ajuste do dono, tarefas externas e
+    // auditoria do sistema) sai antes do briefing, sem disputar orçamento com ele nem pagar o aviso de
+    // truncamento: o briefing cita a raiz da instalação e cabia com poucas dezenas de caracteres de folga.
+    // Ficam as obrigatórias (personalidade, auditoria do turno, fronteira, RULES, encerramento) e a
+    // degradação. Se mesmo assim o briefing não couber, ele sai e é devolvido como antes. Turno do dono
+    // (interativo) não passa por aqui.
+    const backgroundDispatch = input.backgroundDispatch === true && dispatchRequired;
+    const ready = blocks
+        .filter((block) => block !== null)
+        .filter((block) => !backgroundDispatch || block.kind === 'required' ||
+        block.id === 'turn:automation' || block.id === 'turn:degradation');
     const placed = assembleTurnBlocks(ready, budget);
     if (!dispatchRequired || !placed.assembly.omitted.includes('turn:automation'))
         return compose(placed, input);
