@@ -771,6 +771,12 @@
         "Metadado de memoria: omniMetadata.memory.applied e appliedIds contam so a memoria que entrou no texto, a mesma lista do registro do turno; o que a rota recuperou vai para retrieved e retrievedIds. No turno de automacao com despacho, applied cai de 4 para 0 com retrieved 4; turnos do dono iguais.",
         "Atalho do arbitro: a assinatura inclui o caminho de cada modulo (outra raiz instalada nao reaproveita a decisao) e o conteudo do recibo de needs-owner (recibo trocado com mesmo tamanho e mtime invalida o atalho). Duvida segue pelo caminho completo."
       ]
+    },
+    {
+      "version": "0.47.8",
+      "changes": [
+        "Captura de preferencia duradoura do dono: o classificador do turno passa a reconhecer uma preferencia minha, vale para todos os meus projetos, daqui em diante e a partir de agora com regra universal, sempre e nunca seguidos de imperativo no inicio da frase e quero que com sempre, nunca, cada ou toda. Essas declaracoes eram descartadas como sem sinal de memoria (bancada G6: 0 de 3 na sessao seguinte) e agora gravam como preferencia confirmada no escopo do dono. Descricoes como o teste sempre falha no CI e daqui em diante o codigo usa a funcao nova seguem descartadas. Sem limiar, escopo, recuperacao ou camada nova."
+      ]
     }
   ]
 }
