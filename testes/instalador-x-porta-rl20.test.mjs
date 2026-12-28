@@ -198,3 +198,50 @@ test('RL-20 · prova isolada: o caminho real não chama a integração; só o ap
     assert.doesNotMatch(readFileSync(join(raiz, arquivo), 'utf8'), importa, `${arquivo} segue fora da porta`)
   }
 })
+
+// Caracterização do descompasso normativo (sem mudar texto nem código): o contrato de compatibilidade diz que
+// o EN4.4 se aplica pelo aplicador da porta (`aplicacao.migracao-so-pela-porta` → migrarPelaPorta), mas quem
+// migra banco existente em produção é o instalar da casa e a importação de pacote, direto por
+// migrarBancosDaCasa. Ligar o instalador à porta (opção a) ou assumir o instalador e podar a porta (opção b)
+// deixa este teste vermelho de propósito: ele marca o estado de hoje, não uma regra.
+test('RL-20 · descompasso EN4.4 fixado: o contrato aponta migrarPelaPorta, mas só instalarCasa e importarCasa migram banco existente em produção, sem a porta; a porta e o aplicador não têm chamador', () => {
+  const raiz = resolve(import.meta.dirname, '..')
+  const contrato = JSON.parse(readFileSync(join(raiz, 'contratos', 'fundacao', 'compatibilidade.json'), 'utf8'))
+  assert.deepEqual(contrato.aplicacao['migracao-so-pela-porta'], { en: 'EN4.4', modulo: 'runtime/casa/migracao-pela-porta.mjs', exportacao: 'migrarPelaPorta' })
+  const chamadores = { migrarBancosDaCasa: [], migrarPelaPorta: [], ativarVersao: [], voltarVersao: [] }
+  const definidos = { migrarBancosDaCasa: 'runtime/casa/banco.mjs', migrarPelaPorta: 'runtime/casa/migracao-pela-porta.mjs', ativarVersao: 'runtime/porta-ativacao.mjs', voltarVersao: 'runtime/porta-ativacao.mjs' }
+  const varrer = (pasta) => {
+    for (const nome of readdirSync(pasta)) {
+      const caminho = join(pasta, nome)
+      if (statSync(caminho).isDirectory()) { if (nome !== 'node_modules') varrer(caminho); continue }
+      if (!/\.(mjs|js|ps1)$/.test(nome)) continue
+      const relativo = caminho.slice(raiz.length + 1).replaceAll('\\', '/')
+      // só código: comentário de linha e de bloco saem antes de procurar a chamada
+      const codigo = readFileSync(caminho, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*(?:\/\/|#).*$/gm, '')
+      for (const funcao of Object.keys(chamadores)) {
+        if (relativo !== definidos[funcao] && new RegExp(`\\b${funcao}\\(`).test(codigo)) chamadores[funcao].push(relativo)
+      }
+      for (const modulo of Object.keys(importam)) {
+        if (new RegExp(`(?:from\\s+|import\\s*\\(\\s*)['"][^'"]*/${modulo}['"]`).test(codigo)) importam[modulo].push(relativo)
+      }
+    }
+  }
+  const importam = { 'porta-ativacao.mjs': [], 'regressao-confirmada.mjs': [], 'migracao-pela-porta.mjs': [] }
+  for (const pasta of ['runtime', 'scripts', 'hooks', 'servicos', 'apps', 'adaptadores']) if (existsSync(join(raiz, pasta))) varrer(join(raiz, pasta))
+  for (const lista of Object.values(chamadores)) lista.sort()
+  assert.deepEqual(chamadores, {
+    // os dois caminhos que migram de verdade, fora da porta
+    migrarBancosDaCasa: ['runtime/casa/instalar-casa.mjs', 'runtime/casa/migracao-pela-porta.mjs', 'runtime/casa/pacote-casa.mjs'],
+    // o aplicador do contrato só é chamado pela integração desligada (ativarPeloInstalador, sem chamador)
+    migrarPelaPorta: [],
+    ativarVersao: ['runtime/casa/migracao-pela-porta.mjs'],
+    // a volta só é chamada pela regressão confirmada (EN5.13), que também não tem chamador de produção
+    voltarVersao: ['runtime/regressao-confirmada.mjs']
+  })
+  for (const lista of Object.values(importam)) lista.sort()
+  assert.deepEqual(importam, {
+    'porta-ativacao.mjs': ['runtime/casa/migracao-pela-porta.mjs', 'runtime/regressao-confirmada.mjs'],
+    'regressao-confirmada.mjs': [],
+    'migracao-pela-porta.mjs': []
+  }, 'a porta só é importada pelo aplicador e pela regressão confirmada; nenhum dos dois é importado por código de produção')
+})
