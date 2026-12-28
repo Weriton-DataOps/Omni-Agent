@@ -1295,9 +1295,10 @@ export function origemDaExecucaoActions(de) {
  * e o carteiro do Actions. `registro` é o comportamento de hoje e o padrão: consulta no despacho,
  * gravada, sem bloquear. `sempre` consulta também imediatamente antes do efeito e não deixa sair
  * nenhuma mutação negada. `risco` faz a mesma consulta e só barra a negada de classe acima de B1 ou
- * com fronteira. Nenhum chamador de produção passa outra política: ligar é decisão do dono, porque
- * hoje nenhuma consulta desses dois caminhos pode dar `permitir` (o comando do dono exige geração de
- * missão e a concessão só vale para a rotina), e `sempre` pararia a ponte e a autocorreção inteiras.
+ * com fronteira. Nenhum chamador de produção passa outra política: ligar é decisão do dono. Desde a
+ * opção (c) o carteiro consulta pela missão e geração da execução, e o comando do dono daquela geração
+ * dá `permitir`; a porta de delegação segue com a geração de despacho (o comando não casa lá e a
+ * concessão só vale para a rotina), e `sempre` pararia a autocorreção que não for rotina com concessão.
  */
 export const POLITICAS_NO_EFEITO = Object.freeze(['registro', 'risco', 'sempre'])
 export const POLITICA_NO_EFEITO_PADRAO = 'registro'

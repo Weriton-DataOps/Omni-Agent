@@ -100,7 +100,7 @@ test('#43 recibo com geração, ponta a ponta: pedido, CLI e servidor com reaber
     assert.match(pedido1, new RegExp(`execucao ${id} --geracao 1 --estado ${estado} `), `o comando de ${estado} leva a geração`)
   }
   assert.equal(c.consultas.length, 1)
-  assert.deepEqual(c.consultas[0].geracao, { tipo: 'despacho', id: `actions-${id}`, geracao: 1 }, 'a consulta do despacho leva a geração real')
+  assert.deepEqual(c.consultas[0].geracao, { tipo: 'missao', id: `actions-${id}`, geracao: 1 }, 'a consulta do despacho leva a missão com a geração real (AU-03 c)')
   assert.equal(c.ler(id).estado, 'enviada')
   assert.equal(c.ler(id).destino?.nome, 'actions-1')
 
@@ -120,7 +120,7 @@ test('#43 recibo com geração, ponta a ponta: pedido, CLI e servidor com reaber
   assert.equal(c.pedidos.length, 2, 'a reaberta é outro pedido')
   const pedido2 = c.pedidos[1]
   assert.match(pedido2, new RegExp(`execucao ${id} --geracao 2 --estado concluida `))
-  assert.deepEqual(c.consultas.at(-1).geracao, { tipo: 'despacho', id: `actions-${id}`, geracao: 2 }, 'a reaberta consulta com a geração 2, não com a 1 fixa')
+  assert.deepEqual(c.consultas.at(-1).geracao, { tipo: 'missao', id: `actions-${id}`, geracao: 2 }, 'a reaberta consulta com a geração 2, não com a 1 fixa')
   assert.equal(c.ler(id).estado, 'enviada')
   assert.equal(c.ler(id).destino?.nome, 'actions-2')
   // o relato do próprio carteiro diz a geração que ele leu: a identidade inteira do destino novo (que o

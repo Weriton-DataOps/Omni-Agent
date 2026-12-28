@@ -247,7 +247,10 @@ test('AU-03 · negativa do avaliador não vira efeito nos quatro modos, nem na g
   const reaberta = await despachar(casa, id, { politica: 'sempre', formato: (pedido) => ({ ...levarMissao(pedido), geracao: { tipo: 'missao', id: `actions-${id}`, geracao: 2 } }) })
   assert.deepEqual([reaberta.entregas, reaberta.estado, reaberta.consultas.at(-1)], [0, 'bloqueada', ['antes-do-efeito', 'negar', 'fora-do-escopo']])
 
-  // O formato de hoje (geração de despacho) com o mesmo comando: o carteiro padrão só registra, sempre nega.
-  const hoje = await despachar(casa, id, { formato: (pedido) => pedido })
-  assert.deepEqual([hoje.consultas, hoje.entregas], [[['despacho', 'negar', 'fora-do-escopo']], 1], 'padrão registro: a negativa é gravada, como hoje')
+  // Desde a (c) o próprio carteiro leva a missão: com o gesto da geração 1, o padrão registro grava `permitir`.
+  const doCarteiro = await despachar(casa, id, { formato: (pedido) => pedido })
+  assert.deepEqual([doCarteiro.consultas, doCarteiro.entregas], [[['despacho', 'permitir', 'dono-direto-verificado']], 1], 'padrão registro: o gesto da geração vale no gravado')
+  // O formato antigo (geração de despacho, refeito só aqui) com o mesmo comando: o padrão só registra, sempre nega.
+  const antigo = await despachar(casa, id, { formato: (pedido) => ({ ...pedido, geracao: { ...pedido.geracao, tipo: 'despacho' } }) })
+  assert.deepEqual([antigo.consultas, antigo.entregas], [[['despacho', 'negar', 'fora-do-escopo']], 1], 'formato antigo: a negativa era gravada mesmo com o gesto')
 })

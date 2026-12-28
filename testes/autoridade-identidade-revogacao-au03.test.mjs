@@ -5,8 +5,8 @@
 //  - o avaliador (consultarAvaliador / decidirAutoridade / executarEfeitoComAutoridade);
 //  - a porta de delegação (criarSolicitacaoDelegacao), nos modos de origem que ela produz hoje
 //    (delegado do turno e rotina da autocorreção permanente) e nas três políticas;
-//  - o carteiro do Actions (criarCarteiro), com a consulta no formato de hoje (geração de despacho) e no
-//    da opção (a) (geração da missão, trocada só na fixture), nas três políticas.
+//  - o carteiro do Actions (criarCarteiro), com a consulta que ele faz desde a opção (c) (geração da
+//    missão) e no formato antigo (geração de despacho, refeito só na fixture), nas três políticas.
 // O que fica provado:
 //  1. comando ou concessão de outra missão, de outra geração, de outra máquina, de outro alvo ou citado
 //     com outra geração não reabre o comando revogado; a geração nova do comando só abre a dela;
@@ -119,11 +119,12 @@ function filaFalsa(execucoes) {
   return { fila, chamar }
 }
 
-// Opção (a): a consulta leva a geração da missão no lugar da do despacho (só na fixture).
-const levarMissao = (pedido) => ({ ...pedido, geracao: { tipo: 'missao', id: pedido.geracao.id, geracao: pedido.geracao.geracao } })
-const formatoDeHoje = (pedido) => pedido
+// AU-03 (c): o próprio carteiro leva a geração da missão. O formato antigo (geração de despacho, até a
+// 0.47.11) é refeito só na fixture, para comparar.
+const doCarteiro = (pedido) => pedido
+const formatoAntigo = (pedido) => ({ ...pedido, geracao: { tipo: 'despacho', id: pedido.geracao.id, geracao: pedido.geracao.geracao } })
 
-async function rodarCarteiro(casa, execucoes, { politica, formato = levarMissao } = {}) {
+async function rodarCarteiro(casa, execucoes, { politica, formato = doCarteiro } = {}) {
   const { fila, chamar } = filaFalsa(execucoes)
   const entregas = []
   const pedidos = []
@@ -139,7 +140,7 @@ async function rodarCarteiro(casa, execucoes, { politica, formato = levarMissao 
     assentarMs: 0,
     consultarAutoridade: async (pedido) => {
       const r = await autoridade.consultarAvaliador(casa, formato(pedido))
-      consultas.push({ momento: pedido.momento, origem: pedido.origem.modo, resultado: r.decisao.resultado, motivo: r.decisao.motivo })
+      consultas.push({ momento: pedido.momento, tipo: pedido.geracao.tipo, origem: pedido.origem.modo, resultado: r.decisao.resultado, motivo: r.decisao.motivo })
       return r
     },
     ...(politica ? { politicaNoEfeito: politica } : {})
@@ -318,9 +319,10 @@ test('AU-03 · carteiro: comentário de agente e texto da ponte não reabrem o r
   const revogado = await comandoDoDono(casa, { missao: { id: `actions-${idPonte}`, geracao: 1 }, alvo: alvoDe(idPonte) })
   await revogar(casa, 'comando', revogado)
 
-  for (const [formato, transformar, motivoDaPonte] of [['missao', levarMissao, 'concessao-revogada'], ['hoje', formatoDeHoje, 'fora-do-escopo']]) {
+  for (const [formato, transformar, motivoDaPonte] of [['missao', doCarteiro, 'concessao-revogada'], ['despacho-antigo', formatoAntigo, 'fora-do-escopo']]) {
     for (const politica of POLITICAS) {
       const r = await rodarCarteiro(casa, [ponte, forjada], { politica, formato: transformar })
+      assert.deepEqual([...new Set(r.consultas.map((c) => c.tipo))], ['missao'], `${formato}/${politica}: o carteiro consulta pela geração da missão (c)`)
       const vistas = r.consultas.map(({ origem, resultado, motivo }) => `${origem}:${resultado}:${motivo}`)
       const esperadas = new Set([`delegado:negar:${motivoDaPonte}`, 'indeterminada:negar:origem-indeterminada'])
       assert.ok(vistas.length > 0 && vistas.every((v) => esperadas.has(v)), `${formato}/${politica}: nenhuma consulta vira permitir nem dono: ${JSON.stringify(vistas)}`)

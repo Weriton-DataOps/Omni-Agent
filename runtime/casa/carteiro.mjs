@@ -3,7 +3,7 @@
 // entrega por um `claude -p` de vida curta. Tudo pelo `chamar`, com o token de visita. Cada execução
 // termina num recibo (assumido, recusado ou falhou) que vira a linha do despacho no omni.db.
 import { aceitaPapel, rotaDeclarada } from './chamar-agente.mjs'
-import { decidirDestino, donoDaExecucao, montarPedido, origemDaExecucao, perguntaDeDestino, referenciaDeSessao } from './pedido-execucao.mjs'
+import { decidirDestino, donoDaExecucao, montarPedido, origemDaExecucao, origemDaResposta, perguntaDeDestino, referenciaDeSessao } from './pedido-execucao.mjs'
 import { atualizacoesPendentes, geracaoDaExecucao, identidadeDoDestino } from '../actions/vinculo-atualizacao.mjs'
 import {
   bloqueiaNoEfeito, exigeConsultaNoEfeito, maquinaAtual, origemDaExecucaoActions, POLITICA_NO_EFEITO_PADRAO, resumoDaConsulta, validarPoliticaNoEfeito
@@ -89,16 +89,19 @@ export function criarCarteiro({
   // (a falha fecha no efeito). A origem sai da procedência provada; comentário de agente nunca é dono.
   // AU-03: com a política do efeito ligada (padrão `registro`: desligada), consulta de novo imediatamente
   // antes da entrega e não entrega a negada; quem decide ligar é o dono.
-  async function consultar(ex, marca) {
+  // `origem` só muda na atualização em voo: lá a procedência é a do comentário (origemDaResposta).
+  async function consultar(ex, marca, origem = origemDaExecucaoActions(origemDaExecucao(ex).de)) {
     if (typeof consultarAutoridade !== 'function') return null
     try {
       return await consultarAutoridade({
         ...marca,
         efeito: { ...EFEITO_DO_ACTIONS, fronteiras: [] },
         alvo: { recurso: `actions:${String(ex.id).replace(/\s+/g, '-')}`, ambiente: 'casa', maquina: maquinaAtual() },
-        origem: origemDaExecucaoActions(origemDaExecucao(ex).de),
-        // a geração real da execução (revisão do #43): a reaberta é outro despacho, com outra consulta
-        geracao: { tipo: 'despacho', id: `actions-${String(ex.id).replace(/\s+/g, '-')}`, geracao: geracaoDaExecucao(ex) }
+        origem,
+        // AU-03 (c), por geração: a consulta leva a MISSÃO da execução com a geração real (revisão do #43).
+        // O comando do dono vale só para a geração em que foi dado; revogado, nega `concessao-revogada`; a
+        // reaberta (geração nova) é outro despacho e pede gesto novo. Em `registro` isso muda só o gravado.
+        geracao: { tipo: 'missao', id: `actions-${String(ex.id).replace(/\s+/g, '-')}`, geracao: geracaoDaExecucao(ex) }
       })
     } catch {
       return null

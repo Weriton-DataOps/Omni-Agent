@@ -118,18 +118,21 @@ function consultaDireta(pedido) {
 
 // ---------------------------------------------------------------------------------------------------
 
-test('AU-03 (a) consulta levando a missão: com o comando do dono para a missão da execução, o Actions entrega; com a geração de despacho de hoje, o mesmo registro nega', async (t) => {
+test('AU-03 (a) consulta levando a missão: com o comando do dono para a missão da execução, o Actions entrega; com a geração de despacho antiga, o mesmo registro nega', async (t) => {
   const casa = await novaCasa(t)
   const id = '20261227-120000-aaaa'
   await comandoDoDono(casa, { missao: { id: `actions-${id}`, geracao: 1 }, recurso: `actions:${id}` })
 
-  const hoje = await despachar(casa, id, 'tela')
-  assert.deepEqual([hoje.entregas, hoje.estado], [0, 'bloqueada'], 'formato de hoje: geração de despacho')
-  assert.deepEqual(hoje.consultas.map((c) => [c.momento, c.resultado, c.motivo]), [['despacho', 'negar', 'fora-do-escopo'], ['antes-do-efeito', 'negar', 'fora-do-escopo']])
+  // o formato antigo (até a 0.47.11), refeito só aqui: geração de despacho
+  const antigo = await despachar(casa, id, 'tela', (pedido) => ({ ...pedido, geracao: { ...pedido.geracao, tipo: 'despacho' } }))
+  assert.deepEqual([antigo.entregas, antigo.estado], [0, 'bloqueada'], 'formato antigo: geração de despacho')
+  assert.deepEqual(antigo.consultas.map((c) => [c.momento, c.resultado, c.motivo]), [['despacho', 'negar', 'fora-do-escopo'], ['antes-do-efeito', 'negar', 'fora-do-escopo']])
 
+  // (c): o próprio carteiro leva a missão, sem troca na fixture
   const casa2 = await novaCasa(t)
   await comandoDoDono(casa2, { missao: { id: `actions-${id}`, geracao: 1 }, recurso: `actions:${id}` })
-  const comMissao = await despachar(casa2, id, 'tela', levarMissao)
+  const comMissao = await despachar(casa2, id, 'tela')
+  assert.deepEqual(comMissao.consultas.map((c) => c.geracao), [{ tipo: 'missao', id: `actions-${id}`, geracao: 1 }, { tipo: 'missao', id: `actions-${id}`, geracao: 1 }])
   assert.deepEqual([comMissao.entregas, comMissao.estado], [1, 'enviada'], 'levando a missão, o comando do dono cobre a entrega')
   assert.deepEqual(comMissao.consultas.map((c) => [c.momento, c.origem, c.resultado, c.motivo]),
     [['despacho', 'direto', 'permitir', 'dono-direto-verificado'], ['antes-do-efeito', 'direto', 'permitir', 'dono-direto-verificado']])
