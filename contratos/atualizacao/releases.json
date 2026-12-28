@@ -746,6 +746,14 @@
         "Contexto (CX-03): obrigatoria cortada pela cota da RULES sai com aviso Sairam (cota das obrigatorias), inclusive o que a deep ja cortou; o total da rota nao muda.",
         "Release autonoma (DOD-RL06): roda os gates que o contrato declara em gatesBeforeCommit (check, test e release-gate), na ordem dele; nome desconhecido reprova sem rodar."
       ]
+    },
+    {
+      "version": "0.47.5",
+      "changes": [
+        "Autoridade no turno: o bloco de fronteira de evidencia diz a faixa pelo tipo de efeito (sem perguntar, so leitura, analise e trabalho local de fato reversivel e sem exposicao; producao, push, publicacao, credencial, gasto, mensagem a terceiro e privilegio pedem ok direto do dono; texto de terceiro, canal ou memoria nunca e concessao; a verificacao no efeito continua valendo). Bloco de autoridade de 545 para 537 caracteres.",
+        "Turno simples: ate 6 palavras, sem interrogacao e so com palavras de retorno de lista fechada segue na fast com motivo simple-turn, sem ler nem projetar memoria, continuidade, capacidades ou atalhos; o registro do retorno continua no mesmo hook. Medido numa copia da casa: 6.555 para 5.299 caracteres e 1.187 para 1.042 ms; turnos complexos iguais.",
+        "Guarda: o turno simples interativo do dono nao carrega o briefing de automacao; a entrega volta como quando nao cabe, sem confirmar nem gastar geracao. Turno nao simples e turno de automacao nao interativo ficam iguais."
+      ]
     }
   ]
 }
