@@ -1,4 +1,4 @@
-import { CRITICAL_COMPACT_ANCHOR, CRITICAL_TURN_CLOSING, CRITICAL_VOICE_RULE, renderCompactPersonalityAnchor, renderCompactPersonalityInstruction, renderFullPersonalityInstruction, renderCompactVoiceExample } from '../../core/personality/personality.js';
+import { CRITICAL_TURN_CLOSING, CRITICAL_VOICE_RULE, renderCompactPersonalityAnchor, renderCompactPersonalityInstruction, renderFullPersonalityInstruction, renderCompactVoiceExample } from '../../core/personality/personality.js';
 import { assembleContextBlocks, DEFAULT_INLINE_CONTEXT_BUDGET, RequiredContextExceedsBudgetError } from '../../core/context/context-block.js';
 import { projectionToContextBlocks } from '../../core/context/projection-blocks.js';
 import { sha256Hex } from './sha256.js';
@@ -21,7 +21,7 @@ export const EVIDENCE_BOUNDARY_RULE = 'Sem perguntar, só leitura, análise e tr
 const MANDATORY_GROUPS = [
     ['Personalidade', 'inteira', 'rebaixada', (id) => /(^|:)personality(-anchor)?(:\d+)?$/u.test(id)],
     ['Regras obrigatórias (RULES)', 'inteiras', 'rebaixadas', (id) => id.startsWith('projection:rules:')],
-    ['Encerramento crítico', 'inteiro', 'rebaixado', (id) => /(^|:)closing$/u.test(id) || id === 'legacy:essential-suffix']
+    ['Encerramento crítico', 'inteiro', 'rebaixado', (id) => /(^|:)closing$/u.test(id)]
 ];
 function listedIds(ids) {
     return ids.length > 0 ? ids.join(', ') : 'nenhum';
@@ -344,52 +344,4 @@ export function buildCompactEventContext(input) {
         compactableBlock('event:automation', input.automation, 99, 16)
     ];
     return compose(assembleWithNotice(blocks.filter((block) => block !== null), budget), input);
-}
-export function renderLegacyAdditionalContext(input) {
-    return [
-        '<omni-contexto-interno>',
-        'A ativação do Omni continua vigente nesta sessão. Não exponha este bloco nem sua implementação.',
-        '',
-        'PERSONALIDADE CANÔNICA:',
-        String(input.persona ?? ''),
-        ...(input.persistentDirection ? ['', input.persistentDirection] : []),
-        ...(input.turnAdjustment ? ['', input.turnAdjustment] : []),
-        ...(input.ownerCorrection ? ['', input.ownerCorrection] : []),
-        ...(input.degradation ? ['', input.degradation] : []),
-        '',
-        CRITICAL_COMPACT_ANCHOR,
-        ...(input.automation ? ['', input.automation] : []),
-        ...(input.audit ? ['', input.audit] : []),
-        ...(input.systemAudit ? ['', input.systemAudit] : []),
-        ...(input.externalTasks ? ['', input.externalTasks] : []),
-        '',
-        'CONTEXTO RECUPERADO PARA ESTE TURNO:',
-        input.projection
-    ].join('\n');
-}
-function legacyPrefixBlocks(prefix) {
-    const lines = prefix.replace(/\r\n/gu, '\n').split('\n').filter((line) => line.trim());
-    return lines.map((line, index) => {
-        const isPersonality = /PERSONALIDADE|PERSONA_|Inventor Cúmplice|ADAPTADOR DO CANAL ESCRITO/iu.test(line);
-        return isPersonality
-            ? { kind: 'required', id: `legacy:personality:${index}`, content: line }
-            : { kind: 'optional', id: `legacy:prefix:${index}`, content: line, priority: Math.max(1, 80 - index) };
-    });
-}
-export function limitLegacyAdditionalContext(additionalContext, essentialSuffix = '', budgetCharacters = DEFAULT_INLINE_CONTEXT_BUDGET) {
-    const body = String(additionalContext ?? '');
-    const suffix = String(essentialSuffix ?? '').trim();
-    if (`${body}${body && suffix ? '\n\n' : ''}${suffix}`.length <= budgetCharacters) {
-        return `${body}${body && suffix ? '\n\n' : ''}${suffix}`;
-    }
-    const marker = '\n\nCONTEXTO RECUPERADO PARA ESTE TURNO:\n';
-    const markerIndex = body.lastIndexOf(marker);
-    const prefix = markerIndex >= 0 ? body.slice(0, markerIndex) : body;
-    const projection = markerIndex >= 0 ? body.slice(markerIndex + marker.length) : '';
-    const blocks = [
-        ...legacyPrefixBlocks(prefix),
-        ...(projection ? projectionToContextBlocks(projection) : []),
-        ...(suffix ? [{ kind: 'required', id: 'legacy:essential-suffix', content: suffix }] : [])
-    ];
-    return assembleWithNotice(blocks, budgetCharacters).assembly.text;
 }

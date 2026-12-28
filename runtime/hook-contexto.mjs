@@ -11,9 +11,7 @@ import {
   buildActivationContext,
   buildCompactEventContext,
   buildHookTurnContext,
-  EVIDENCE_BOUNDARY_RULE,
-  limitLegacyAdditionalContext,
-  renderLegacyAdditionalContext
+  EVIDENCE_BOUNDARY_RULE
 } from '../dist/application/build-turn-context/build-hook-context.js'
 import { DEFAULT_INLINE_CONTEXT_BUDGET } from '../dist/core/context/context-block.js'
 import {
@@ -75,9 +73,7 @@ const raiz = dirname(dirname(fileURLToPath(import.meta.url)))
 
 export {
   avisoDegradacao as avisoDeDegradacao,
-  saidaDaParada,
-  limitLegacyAdditionalContext as limitarContextoAdicional,
-  renderLegacyAdditionalContext as contextoAdicional
+  saidaDaParada
 }
 
 function saidaVazia() {
