@@ -28,7 +28,7 @@ import {
   registrarLicoesDasEntidades
 } from './registro-entidades.mjs'
 import { verificarIntegridadeRelease } from './integridade-release.mjs'
-import { criarSolicitacaoDelegacao } from './porta-delegacao.mjs'
+import { ADIAMENTO_NEGADA_NO_EFEITO, criarSolicitacaoDelegacao, ERRO_DELEGACAO_NEGADA_NO_EFEITO } from './porta-delegacao.mjs'
 import { cancelamentosSemLeituraDeVolta } from './leitura-delegacoes.mjs'
 import { aprenderMelhoria, enunciadoDaLicao, referenciaDaLicao, VALIDADE_DA_LICAO_MS } from './aprendizado-resultados.mjs'
 import { confirmarAprendizadoComRecibo, retirarAprendizadoAtribuido } from './memoria.mjs'
@@ -898,6 +898,32 @@ function promptExecucao(candidate, marker) {
   ].join('\n')
 }
 
+// AU-03: com a política do efeito ligada, a porta nega imediatamente antes do efeito (code estável) e a
+// delegação segue preparada, sem efeito. O erro não sobe ao hook: vira adiamento registrado no job, como o
+// do baseline recusado (motivo e retryAt; sem rodar git status a cada hook até lá). O job segue `queued`
+// e a próxima tentativa, depois do retryAt, consulta de novo.
+async function adiarNegadaNoEfeito(casa, job, error, policy, at) {
+  const motivo = error.autoridade?.antesDoEfeito?.motivo ?? 'sem-consulta-legivel'
+  const adiado = await alterar(casa, (latest) => {
+    const current = latest.jobs.find((item) => item.id === job.id)
+    if (current && current.state === 'queued' && current.generation === job.generation) {
+      current.reasonFingerprint = hash(`${ADIAMENTO_NEGADA_NO_EFEITO}:${motivo}`)
+      current.retryAt = new Date(Date.parse(agora(at)) + policy.retry.baseSeconds * 1000).toISOString()
+      current.updatedAt = agora(at)
+    }
+    return current
+  })
+  return {
+    result: 'deferred',
+    reason: ADIAMENTO_NEGADA_NO_EFEITO,
+    job: adiado ?? null,
+    request: null,
+    prompt: null,
+    delegationId: error.delegationId ?? null,
+    authority: error.autoridade ?? null
+  }
+}
+
 export async function prepararDespachoAutomaticoMelhoria(casa, {
   sessionId = 'session-unknown'
 } = {}, { at } = {}) {
@@ -989,7 +1015,11 @@ export async function prepararDespachoAutomaticoMelhoria(casa, {
       data: 'project',
       mode: 'proceed'
     }
-  }, { at })
+  }, { at }).catch((error) => {
+    if (error?.code !== ERRO_DELEGACAO_NEGADA_NO_EFEITO) throw error
+    return { negadaNoEfeito: error }
+  })
+  if (dispatch.negadaNoEfeito) return adiarNegadaNoEfeito(casa, job, dispatch.negadaNoEfeito, policy, at)
   const lease = await renovarLeaseDelegacaoPendente(casa, dispatch.request.delegationId, { at })
   if (
     lease.result === 'not-found' ||

@@ -5,7 +5,9 @@ import { fileURLToPath } from 'node:url'
 
 import { geracaoPadraoFalha, lerFalhas } from './falhas.mjs'
 import { pareceConterSegredo } from './memoria.mjs'
-import { criarSolicitacaoDelegacao, ERRO_DELEGACAO_SEM_TURNO_AUDITADO } from './porta-delegacao.mjs'
+import {
+  ADIAMENTO_NEGADA_NO_EFEITO, criarSolicitacaoDelegacao, ERRO_DELEGACAO_NEGADA_NO_EFEITO, ERRO_DELEGACAO_SEM_TURNO_AUDITADO
+} from './porta-delegacao.mjs'
 import {
   atualizarDelegacao,
   lerCicloOperacional,
@@ -936,6 +938,26 @@ function recusaSemTurnoAuditado(error) {
   return error?.code === ERRO_DELEGACAO_SEM_TURNO_AUDITADO
 }
 
+// AU-03: com a política do efeito ligada, a porta nega imediatamente antes do efeito com outro code
+// estável. Vira adiamento como o do turno: a candidata fica como estava, a delegação segue preparada
+// (sem efeito) e a próxima tentativa consulta de novo. O adiamento leva as consultas da porta.
+function recusaNoEfeito(error) {
+  return error?.code === ERRO_DELEGACAO_NEGADA_NO_EFEITO
+}
+
+function adiadoNegadaNoEfeito(job, error) {
+  return {
+    result: 'deferred',
+    reason: ADIAMENTO_NEGADA_NO_EFEITO,
+    job,
+    prompt: null,
+    request: null,
+    delegation: null,
+    delegationId: error.delegationId ?? null,
+    authority: error.autoridade ?? null
+  }
+}
+
 // aposConsultaDeTurno: costura de teste, inerte em produção (nenhum chamador a passa). Roda entre a
 // consulta prévia do turno e a leitura da porta, para intercalar as duas leituras sem relógio.
 export async function prepararDespachoAutomaticoFalha(casa, input, { at, aposConsultaDeTurno } = {}) {
@@ -1002,6 +1024,10 @@ export async function prepararDespachoAutomaticoFalha(casa, input, { at, aposCon
               { at: timestamp }
             )
           } catch (error) {
+            if (recusaNoEfeito(error)) {
+              await save(casa, store)
+              return adiadoNegadaNoEfeito(pending, error)
+            }
             if (!recusaSemTurnoAuditado(error)) throw error
             await save(casa, store)
             return adiadoSemTurnoAuditado(pending)
@@ -1094,12 +1120,12 @@ export async function prepararDespachoAutomaticoFalha(casa, input, { at, aposCon
           { at: timestamp }
         )
       } catch (error) {
-        if (!recusaSemTurnoAuditado(error)) throw error
+        if (!recusaSemTurnoAuditado(error) && !recusaNoEfeito(error)) throw error
         // Adiar deixa a candidata como estava: a geração não avança por causa da recusa.
         job.dispatchGeneration = geracaoAntes
         job.dispatchBriefings = briefingsAntes
         await save(casa, store)
-        return adiadoSemTurnoAuditado(job)
+        return recusaNoEfeito(error) ? adiadoNegadaNoEfeito(job, error) : adiadoSemTurnoAuditado(job)
       }
       if (delegacaoViva(neutral.delegation)) break
       if (guard >= 8) throw new Error('Despacho de falha sem geracao livre para delegacao nova.')

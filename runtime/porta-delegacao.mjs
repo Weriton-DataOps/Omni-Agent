@@ -30,6 +30,9 @@ export const ERRO_DELEGACAO_SEM_TURNO_AUDITADO = 'OMNI_DELEGACAO_SEM_TURNO_AUDIT
 // AU-03: code estável da negação imediatamente antes do efeito, com a política ligada. A delegação fica
 // preparada (sem efeito) e a próxima tentativa consulta de novo.
 export const ERRO_DELEGACAO_NEGADA_NO_EFEITO = 'OMNI_DELEGACAO_NEGADA_NO_EFEITO'
+// O adiamento que as automações (falhas e melhorias) registram por esse code, em vez de deixar o erro
+// escapar do contexto do hook.
+export const ADIAMENTO_NEGADA_NO_EFEITO = 'authority-denied-at-effect'
 
 const HASH_SHA256 = /^[a-f0-9]{64}$/
 const EFFECT_CLASSES = new Set([

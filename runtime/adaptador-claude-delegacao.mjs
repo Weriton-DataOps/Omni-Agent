@@ -24,6 +24,7 @@ import {
 } from './automacao-melhorias.mjs'
 import { confirmarTerminacaoDelegacao, lerCicloOperacional, lerCicloOperacionalSemGravar, observarEvento } from './ciclo-operacional.mjs'
 import {
+  ADIAMENTO_NEGADA_NO_EFEITO,
   CONTRATO_PORTA_DELEGACAO,
   receberEventoDelegacao
 } from './porta-delegacao.mjs'
@@ -157,9 +158,10 @@ async function prepararContextoFalhasClaude(
     { at }
   )
   // N1: sem turno auditado o despacho foi adiado antes da porta; o árbitro precisa saber que há
-  // candidata esperando, para não ocupar a vez dela com outra automação.
-  if (dispatch.result === 'deferred' && dispatch.reason === ADIAMENTO_SEM_TURNO_AUDITADO) {
-    return { context: null, entrega: null, adiamento: ADIAMENTO_SEM_TURNO_AUDITADO }
+  // candidata esperando, para não ocupar a vez dela com outra automação. AU-03: a negada imediatamente
+  // antes do efeito (política ligada) é o mesmo tipo de adiamento, com o próprio motivo.
+  if (dispatch.result === 'deferred' && [ADIAMENTO_SEM_TURNO_AUDITADO, ADIAMENTO_NEGADA_NO_EFEITO].includes(dispatch.reason)) {
+    return { context: null, entrega: null, adiamento: dispatch.reason }
   }
   if (dispatch.result !== 'dispatch-required') return null
   const context = [
@@ -205,6 +207,10 @@ async function prepararContextoMelhoriasClaude(
   { sessionId = 'session-unknown', hookEventName = 'UserPromptSubmit', at } = {}
 ) {
   const dispatch = await prepararDespachoAutomaticoMelhoria(casa, { sessionId }, { at })
+  // AU-03: negada imediatamente antes do efeito (política ligada): adiamento registrado no job, sem briefing.
+  if (dispatch.result === 'deferred' && dispatch.reason === ADIAMENTO_NEGADA_NO_EFEITO) {
+    return { context: null, entrega: null, adiamento: dispatch.reason }
+  }
   if (dispatch.result !== 'dispatch-required') return null
   const context = [
     `[implementation-dispatch-required] AUTOCORRECAO OPERACIONAL: o trabalho ${dispatch.job.id} permanece aberto ate patch, testes, recibo auditado e release instalada.`,
@@ -402,11 +408,13 @@ async function arbitrarAutomacaoCompleta(
   }
   const failure = await contextoFalha({ sessionId, hookEventName, at, ownerAddressedOnly })
   if (failure.context) return { kind: 'failure', ...failure }
-  // Falha adiada por falta de turno auditado segue primeira da fila: a melhoria não passa na frente.
-  if (failure.adiamento) return { kind: 'deferred-audited-turn-required', context: null }
+  // Falha adiada (sem turno auditado, ou negada antes do efeito) segue primeira da fila: a melhoria não
+  // passa na frente. O `kind` diz qual adiamento (deferred-audited-turn-required, como antes).
+  if (failure.adiamento) return { kind: `deferred-${failure.adiamento}`, context: null }
   if (portaoInterativo) return { kind: 'deferred-interactive-session', context: null }
   const improvement = await contextoMelhoria({ sessionId, hookEventName, at })
-  return improvement.context ? { kind: 'improvement', ...improvement } : { kind: null, context: null }
+  if (improvement.context) return { kind: 'improvement', ...improvement }
+  return improvement.adiamento ? { kind: `deferred-${improvement.adiamento}`, context: null } : { kind: null, context: null }
 }
 
 function idDoHost(value) {
