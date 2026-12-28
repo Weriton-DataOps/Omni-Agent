@@ -101,8 +101,8 @@ test('pasta do banco: variavel manda, casa de producao vai para o Local, as outr
   assert.equal(pastaDoBanco(resolve('C:/outra/casa-do-omni'), env), join(resolve('C:/outra/casa-do-omni'), 'casa'))
   assert.equal(pastaDoBanco(join(appdata, 'omni'), { APPDATA: appdata }), join(appdata, 'omni', 'casa'))
   assert.equal(
-    pastaDoBanco(join(appdata, 'omni'), { ...env, OMNI_CASA_BANCO: 'C:/banco/aqui' }),
-    resolve('C:/banco/aqui')
+    pastaDoBanco(join(appdata, 'omni'), { ...env, OMNI_CASA_BANCO: join(tmpdir(), 'banco-aqui') }),
+    resolve(tmpdir(), 'banco-aqui') // sob teste, a guarda (G6 P10) só aceita a pasta dentro da temporária
   )
 })
 

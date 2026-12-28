@@ -10,6 +10,12 @@
 //   sem D, nos demais    memory/ sem nenhum .md, ou o banco andou depois: projeta B.
 // Projeto apagado inteiro fica como está; item que não é arquivo de texto UTF-8 legível fica
 // intocado; a F1 nunca apaga arquivo do disco. Roda na varredura diária, depois do estado dela salvo.
+// Cerca (G6 P6, 27/12: uma bancada criou pastas em ~/.claude/projects e 320 cópias de memória entraram
+// no omni.db vivo): só entra na reconciliação a pasta cujo nome é o slug do Claude Code de um caminho
+// desta máquina no registro de projetos da casa (percepcao/projetos.json, o mesmo que dá o projeto do
+// turno). Pasta fora do registro (bancada, projeto alheio) é tratada como projeto ausente: nada ingerido,
+// nenhuma lápide, nenhuma projeção, e o que o banco já tem dela fica como está; o nome vai em ignoradas
+// e na degradação documentos.fora-da-cerca. Sem registro legível, nenhuma pasta entra (recusa por padrão).
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -39,6 +45,8 @@ import {
   segmentoValido
 } from './casa/loja-documentos.mjs'
 import { escreverAtomico, lerSeExistir } from './casa/projecao.mjs'
+import { maquinaDoContrato } from './percepcao/normalizar.mjs'
+import { lerRegistroProjetos } from './percepcao/projetos.mjs'
 
 // Uma reconciliação por casa de cada vez; a segunda desiste rápido e a próxima varredura refaz.
 const TRAVA = {
@@ -65,6 +73,35 @@ export function pastaDeProjetosDoClaude(casa, env = process.env) {
   return join(absoluta, 'claude', 'projects')
 }
 
+// O Claude Code nomeia a pasta do projeto pelo cwd: todo caractere fora de [a-zA-Z0-9] vira '-'
+// (C:\x\Omni -> C--x-Omni). Separador no fim não conta.
+export function pastaDoClaudeParaCaminho(caminho) {
+  if (typeof caminho !== 'string') return null
+  const limpo = caminho.trim().replace(/[\\/]+$/, '')
+  return limpo ? limpo.replace(/[^a-zA-Z0-9]/g, '-') : null
+}
+
+// Caminho de Windows (unidade ou UNC) não distingue caixa, e o Claude grava a unidade como veio
+// (c-- ou C--); caminho POSIX compara exato.
+const caminhoDoWindows = (caminho) => /^(?:[a-zA-Z]:|[\\/]{2})/.test(caminho.trim())
+
+// A cerca: os nomes de pasta legítimos são os slugs dos caminhos desta máquina no registro. Só o
+// nome exato vale (sem prefixo: "Omni-wt-x" não é subpasta de "Omni", e o slug não diz a diferença).
+export function cercaDoRegistro(registro, maquina = maquinaDoContrato()) {
+  const exatos = new Set()
+  const semCaixa = new Set()
+  for (const projeto of Array.isArray(registro?.projetos) ? registro.projetos : []) {
+    for (const apelido of Array.isArray(projeto?.caminhos) ? projeto.caminhos : []) {
+      if (apelido?.maquina !== maquina) continue
+      const pasta = pastaDoClaudeParaCaminho(apelido.caminho)
+      if (!pasta) continue
+      if (caminhoDoWindows(apelido.caminho)) semCaixa.add(pasta.toLowerCase())
+      else exatos.add(pasta)
+    }
+  }
+  return (nome) => exatos.has(nome) || semCaixa.has(nome.toLowerCase())
+}
+
 function ehPasta(caminho) {
   try {
     return statSync(caminho).isDirectory()
@@ -76,13 +113,19 @@ function ehPasta(caminho) {
 // Fotografia do disco. projetos: nome -> { temMd }, ou null quando memory/ não pôde ser lida
 // (projeto intocado). arquivos: id -> { conteudo, sha, bytes }. intocados: ids com nome .md que
 // existem mas não são arquivo de texto UTF-8 legível — nem ingeridos, nem lápide, nem projetados.
-function lerDisco(raiz, casa, env) {
+// ignoradas: pastas de projeto fora da cerca, que nem chegam a ser lidas.
+function lerDisco(raiz, casa, env, legitima) {
   const projetos = new Map()
   const arquivos = new Map()
   const intocados = new Set()
+  const ignoradas = []
   for (const entrada of readdirSync(raiz, { withFileTypes: true })) {
     if (!entrada.isDirectory() || !segmentoValido(entrada.name)) continue
     const projeto = entrada.name
+    if (!legitima(projeto)) {
+      ignoradas.push(projeto)
+      continue
+    }
     const pasta = join(raiz, projeto, 'memory')
     let itens
     try {
@@ -125,7 +168,17 @@ function lerDisco(raiz, casa, env) {
     }
     projetos.set(projeto, { temMd })
   }
-  return { projetos, arquivos, intocados }
+  return { projetos, arquivos, intocados, ignoradas: ignoradas.sort() }
+}
+
+// Uma linha por passada que deixou pasta de fora, com a contagem e os primeiros nomes.
+function anotarForaDaCerca(casa, ignoradas, env) {
+  if (ignoradas.length === 0) return
+  const nomes = ignoradas.slice(0, 5).join(', ') + (ignoradas.length > 5 ? ', ...' : '')
+  registrarDegradacao(casa, 'documentos.fora-da-cerca', Object.assign(
+    new Error(`${ignoradas.length} pasta(s) de projeto fora do registro de projetos da casa, sem reconciliar: ${nomes}`),
+    { code: 'OMNI_DOCUMENTOS_FORA_DA_CERCA' }
+  ), env)
 }
 
 // Roda dentro da transação; as contagens só valem para quem chama depois do commit.
@@ -216,13 +269,23 @@ export async function reconciliarDocumentosMd(casa, { projectsRoot, env = proces
     throw erro
   }
   try {
+    // A cerca sai do registro de projetos da casa; registro ilegível não abre a cerca: nada entra.
+    let legitima
+    try {
+      legitima = cercaDoRegistro(await lerRegistroProjetos(casa))
+    } catch (erro) {
+      registrarDegradacao(casa, 'documentos.cerca', erro, env)
+      return { resultado: 'degradada', contagens }
+    }
     let disco
     try {
-      disco = lerDisco(raiz, casa, env)
+      disco = lerDisco(raiz, casa, env, legitima)
     } catch (erro) {
       registrarDegradacao(casa, 'documentos.ler', erro, env)
       return { resultado: 'degradada', contagens }
     }
+    anotarForaDaCerca(casa, disco.ignoradas, env)
+    const fora = disco.ignoradas.length > 0 ? { ignoradas: disco.ignoradas } : {}
     contagens.lidos = disco.arquivos.size
     contagens.pulados = disco.intocados.size
     try {
@@ -241,9 +304,9 @@ export async function reconciliarDocumentosMd(casa, { projectsRoot, env = proces
       }, env)
     } catch (erro) {
       registrarDegradacao(casa, 'documentos.banco', erro, env)
-      return { resultado: 'degradada', contagens }
+      return { resultado: 'degradada', contagens, ...fora }
     }
-    return { resultado: 'concluida', contagens }
+    return { resultado: 'concluida', contagens, ...fora }
   } finally {
     await trava.release()
   }
