@@ -328,7 +328,11 @@ test('sem concessão a conferência antes recusa a ativação: nada é escrito, 
   assert.equal(existsSync(join(base, 'versoes', '.volta')), false)
 })
 
-test('V19 · nada posterior se perde: o banco de depois da ativação fica guardado e a N+1 continua em versoes como volta', async (t) => {
+// P1 (revisão da volta) · Este teste fixava a volta que tirava do banco vivo o gravado depois de aplicado
+// (ficava só em depois-da-ativacao-*, com o banco vivo no backup). A norma é "preserva ou recusa sem efeito,
+// com o motivo": com escrita depois da ativação, a volta recusa gravado-depois-da-ativacao antes de mover
+// qualquer coisa. "Nada posterior se perde" continua sendo o que se prova, agora no banco vivo.
+test('V19 · nada posterior se perde: com escrita depois da ativação a volta recusa sem efeito, o gravado segue vivo e a N+1 continua em versoes', async (t) => {
   const { base, casa, raizN, pastaBanco } = await instalacao(t)
   await concederAoDono(casa)
   const plugin = pluginFalso(raizN, VERSAO_N)
@@ -336,18 +340,22 @@ test('V19 · nada posterior se perde: o banco de depois da ativação fica guard
   assert.equal(ativacao.estado, 'aplicado')
   usarBanco(join(pastaBanco, 'omni.db'), (db) => db.prepare('INSERT INTO t VALUES (?)').run('posterior'))
   const depois = hashDoArquivo(join(pastaBanco, 'omni.db'))
+  const atualAntes = readFileSync(join(base, 'versoes', 'atual.json'), 'utf8')
+  const chamadasDoPlugin = plugin.chamadas.length
 
   const volta = await voltarVersao({ base, casa, env: ENV, plugin, autoridade: AUTORIDADE })
-  assert.equal(volta.estado, 'degradado', 'sem foto da trava a volta preserva, mas não restaura (gate da PR #52)')
-  assert.deepEqual([volta.voltou, volta.recuperacaoNecessaria, volta.preservado], [false, true, volta.banco.preservado])
-  assert.ok(volta.banco.preservado && existsSync(join(volta.banco.preservado, 'omni.db')), JSON.stringify(volta.banco))
-  assert.equal(hashDoArquivo(join(volta.banco.preservado, 'omni.db')), depois, 'o banco de depois fica inteiro, byte a byte')
-  const linhas = usarBanco(join(volta.banco.preservado, 'omni.db'), (db) => db.prepare('SELECT v FROM t ORDER BY rowid').all().map((l) => l.v))
-  assert.deepEqual(linhas, ['antes', 'posterior'])
+  assert.deepEqual([volta.recusado, volta.motivo, volta.bancos], [true, 'gravado-depois-da-ativacao', ['omni.db']], JSON.stringify(volta))
+  assert.match(volta.detalhe, /nada foi movido/)
+  assert.deepEqual(volta.passos, [], 'nenhum passo da volta')
+  assert.equal(hashDoArquivo(join(pastaBanco, 'omni.db')), depois, 'o banco vivo ficou byte a byte igual')
   const vivas = usarBanco(join(pastaBanco, 'omni.db'), (db) => db.prepare('SELECT v FROM t ORDER BY rowid').all().map((l) => l.v))
-  assert.deepEqual(vivas, ['antes'], 'o banco vivo é o do backup')
-  assert.ok(readdirSync(join(base, 'versoes')).includes(SHA_N1), 'a N+1 não é apagada pela volta')
-  assert.equal(lerAtual(base).anterior, SHA_N1, 'a N+1 vira a anterior: a poda não a apaga')
+  assert.deepEqual(vivas, ['antes', 'posterior'], 'o gravado depois da ativação segue no banco vivo')
+  assert.deepEqual(readdirSync(pastaBanco).filter((nome) => nome.startsWith('depois-da-ativacao-')), [])
+  assert.equal(readFileSync(join(base, 'versoes', 'atual.json'), 'utf8'), atualAntes, 'o ponteiro não andou')
+  assert.equal(plugin.chamadas.length, chamadasDoPlugin, 'o plugin não foi tocado')
+  assert.equal((await lerEstadoDaAtivacao(base)).item.estado, 'aplicado', 'recusa sem efeito: o item segue aplicado')
+  assert.equal(existsSync(caminhoDaContencao(base)), false, 'recusa sem efeito não contém')
+  assert.ok(readdirSync(join(base, 'versoes')).includes(SHA_N1), 'a N+1 continua em versoes')
 })
 
 // EN4.6 · Gate da PR #52: sem foto da trava, a volta restaura pela cópia do preparo e o commit feito entre o
@@ -358,10 +366,15 @@ test('EN4.6 · volta sem foto da trava: degradado com recuperação necessária,
   const { base, casa, raizN, pastaBanco } = await instalacao(t)
   await concederAoDono(casa)
   const plugin = pluginFalso(raizN, VERSAO_N)
-  const ativacao = await ativarVersao({ base, casa, env: ENV, sha: SHA_N1, plugin, autoridade: AUTORIDADE, migrar: migrarCriandoTabela })
+  // P1 · O commit pós-preparo entra na janela entre o preparo (volta guardada) e o DDL, dentro da ativação.
+  // Gravado depois de aplicado, a volta agora recusa antes de mexer (gravado-depois-da-ativacao; ver o V19).
+  const migrarComCommitPosPreparo = (pedido) => {
+    usarBanco(join(pedido.pastaBanco, 'omni.db'), (db) => db.prepare('INSERT INTO t VALUES (?)').run('pos-preparo'))
+    return migrarCriandoTabela(pedido)
+  }
+  const ativacao = await ativarVersao({ base, casa, env: ENV, sha: SHA_N1, plugin, autoridade: AUTORIDADE, migrar: migrarComCommitPosPreparo })
   assert.equal(ativacao.estado, 'aplicado', JSON.stringify(ativacao.passos ?? ativacao))
   assert.equal(existsSync(join(base, 'versoes', '.volta', SHA_N, 'trava.json')), false, 'aplicador sem foto: não há trava.json')
-  usarBanco(join(pastaBanco, 'omni.db'), (db) => db.prepare('INSERT INTO t VALUES (?)').run('pos-preparo'))
 
   const volta = await voltarVersao({ base, casa, env: ENV, plugin, autoridade: AUTORIDADE })
   assert.notEqual(volta.estado, 'preparado', `sem foto a volta não é sucesso: ${JSON.stringify({ estado: volta.estado, voltou: volta.voltou })}`)
@@ -436,7 +449,10 @@ test('lacuna 2 · escritor concorrente enquanto a porta prepara a volta: o backu
   assert.notEqual(typeof r.antes.banco['omni.db'], 'string', `checkpoint ocupado: o readback de antes não afirma hash (${JSON.stringify(r.antes.banco)})`)
   assert.equal(r.estado, 'aplicado')
 
-  // Com o escritor solto, a volta restaura o snapshot e o banco de depois fica guardado inteiro (V19).
+  // Com o escritor solto, a volta restaura o snapshot e o banco de depois fica guardado inteiro (V19). P1 · A
+  // impressão de aplicado é do conteúdo (lida só leitura, mesmo com o escritor aberto): sem escrita depois da
+  // ativação (a transação aberta foi desfeita), a volta segue, com a trava exclusiva da conferência ao efeito.
+  assert.equal(typeof (await lerEstadoDaAtivacao(base)).item.bancoAplicado?.['omni.db'], 'string', 'aplicado guarda a impressão do conteúdo')
   const volta = await voltarVersao({ base, casa, env: ENV, plugin: pluginFalso(join(base, 'versoes', SHA_N1), VERSAO_N1), autoridade: AUTORIDADE })
   assert.equal(volta.estado, 'degradado', `sem foto da trava, nunca preparado: ${JSON.stringify(volta.passos)}`)
   assert.equal(volta.recuperacaoNecessaria, true)

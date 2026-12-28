@@ -10,7 +10,16 @@
 //   sem D, nos demais    memory/ sem nenhum .md, ou o banco andou depois: projeta B.
 // Projeto apagado inteiro fica como está; item que não é arquivo de texto UTF-8 legível fica
 // intocado; a F1 nunca apaga arquivo do disco. Roda na varredura diária, depois do estado dela salvo.
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+// Cerca (G6 P6, 27/12: uma bancada criou pastas em ~/.claude/projects e 320 cópias de memória entraram
+// no omni.db vivo): só entra na reconciliação a pasta cujo nome é o slug do Claude Code de um caminho
+// desta máquina no registro de projetos da casa (percepcao/projetos.json, o mesmo que dá o projeto do
+// turno). Pasta fora do registro (bancada, projeto alheio) é tratada como projeto ausente: nada ingerido,
+// nenhuma lápide, nenhuma projeção, e o que o banco já tem dela fica como está; o nome vai em ignoradas
+// e na degradação documentos.fora-da-cerca. Slug ambíguo (o slug não é injetivo) fica de fora com motivo
+// próprio (ambiguas, documentos.ambigua). Sem caminho desta máquina no registro, a reconciliação e a
+// projeção ficam desativadas e dizem isso (resultado desativada, documentos.desativada); registro
+// ilegível degrada. Nos dois casos nada entra e nada do banco sai.
+import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -39,6 +48,8 @@ import {
   segmentoValido
 } from './casa/loja-documentos.mjs'
 import { escreverAtomico, lerSeExistir } from './casa/projecao.mjs'
+import { maquinaDoContrato } from './percepcao/normalizar.mjs'
+import { lerRegistroProjetos, normalizarCaminho } from './percepcao/projetos.mjs'
 
 // Uma reconciliação por casa de cada vez; a segunda desiste rápido e a próxima varredura refaz.
 const TRAVA = {
@@ -65,6 +76,98 @@ export function pastaDeProjetosDoClaude(casa, env = process.env) {
   return join(absoluta, 'claude', 'projects')
 }
 
+// O Claude Code nomeia a pasta do projeto pelo cwd: todo caractere fora de [a-zA-Z0-9] vira '-'
+// (C:\x\Omni -> C--x-Omni). Separador no fim não conta.
+export function pastaDoClaudeParaCaminho(caminho) {
+  if (typeof caminho !== 'string') return null
+  const limpo = caminho.trim().replace(/[\\/]+$/, '')
+  return limpo ? limpo.replace(/[^a-zA-Z0-9]/g, '-') : null
+}
+
+// Caminho de Windows (unidade ou UNC) não distingue caixa, e o Claude grava a unidade como veio
+// (c-- ou C--); caminho POSIX compara exato.
+const caminhoDoWindows = (caminho) => /^(?:[a-zA-Z]:|[\\/]{2})/.test(caminho.trim())
+
+// Sem nenhum caminho desta máquina no registro, a reconciliação e a projeção ficam DESATIVADAS, e o
+// resultado e a degradação dizem isso (nunca uma passada calada que só não faz nada).
+export const MOTIVO_DESATIVADA = 'desativada: sem registro de projetos legítimo'
+export const ALTERNATIVA_NATIVA = 'a auto-memória do Claude Code segue na pasta nativa dela (<projeto>/memory/), ' +
+  'sem cópia no omni.db e sem projeção; o que o banco já tem fica como está'
+
+// A chave da cerca: o slug, sem caixa quando o caminho é de Windows.
+function chaveDaPasta(nome, windows) {
+  return windows ? `w:${nome.toLowerCase()}` : `p:${nome}`
+}
+
+// A cerca: os nomes de pasta legítimos são os slugs dos caminhos desta máquina no registro. Só o
+// nome exato vale (sem prefixo: "Omni-wt-x" não é subpasta de "Omni", e o slug não diz a diferença).
+// O slug não é injetivo (C:/a_b, C:/a.b e C:/a-b viram todos C--a-b): slug que vem de mais de um
+// caminho do registro é ambíguo e fica de fora. classificar(nome) -> { estado: 'legitima', caminho }
+// | { estado: 'ambigua' } | { estado: 'fora' }; ativa = há ao menos um caminho desta máquina.
+export function cercaDoRegistro(registro, maquina = maquinaDoContrato()) {
+  const caminhos = new Map()
+  for (const projeto of Array.isArray(registro?.projetos) ? registro.projetos : []) {
+    for (const apelido of Array.isArray(projeto?.caminhos) ? projeto.caminhos : []) {
+      if (apelido?.maquina !== maquina) continue
+      const pasta = pastaDoClaudeParaCaminho(apelido.caminho)
+      const normal = normalizarCaminho(apelido.caminho)
+      if (!pasta || !normal) continue
+      const chave = chaveDaPasta(pasta, caminhoDoWindows(apelido.caminho))
+      if (!caminhos.has(chave)) caminhos.set(chave, new Set())
+      caminhos.get(chave).add(normal)
+    }
+  }
+  const classificar = (nome) => {
+    const achados = [chaveDaPasta(nome, false), chaveDaPasta(nome, true)].flatMap((chave) => [...(caminhos.get(chave) ?? [])])
+    if (achados.length === 0) return { estado: 'fora' }
+    if (achados.length > 1) return { estado: 'ambigua' }
+    return { estado: 'legitima', caminho: achados[0] }
+  }
+  return { ativa: caminhos.size > 0, classificar }
+}
+
+// O caminho que de fato gerou a pasta está nas transcrições dela (*.jsonl na raiz do projeto): o cwd
+// do primeiro registro que o traz. Só o cwd é lido, nos primeiros LIMITE_CWD bytes de cada arquivo;
+// nada da conversa sai daqui. Devolve os cwds normalizados.
+const LIMITE_CWD = 64 * 1024
+
+function primeiroCwd(arquivo) {
+  const fd = openSync(arquivo, 'r')
+  try {
+    const buffer = Buffer.alloc(LIMITE_CWD)
+    const lidos = readSync(fd, buffer, 0, LIMITE_CWD, 0)
+    const linhas = buffer.subarray(0, lidos).toString('utf8').split('\n')
+    if (lidos === LIMITE_CWD) linhas.pop()
+    for (const linha of linhas) {
+      if (!linha.includes('"cwd"')) continue
+      try {
+        const registro = JSON.parse(linha)
+        if (typeof registro?.cwd === 'string' && registro.cwd) return registro.cwd
+      } catch {
+        // Linha que não é JSON não diz o cwd.
+      }
+    }
+    return null
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function cwdsDaPasta(pasta, casa, env) {
+  const cwds = new Set()
+  for (const item of readdirSync(pasta, { withFileTypes: true })) {
+    if (!item.isFile() || !item.name.endsWith('.jsonl')) continue
+    try {
+      const cwd = primeiroCwd(join(pasta, item.name))
+      const normal = cwd === null ? null : normalizarCaminho(cwd)
+      if (normal) cwds.add(normal)
+    } catch (erro) {
+      registrarDegradacao(casa, 'documentos.ler', erro, env)
+    }
+  }
+  return cwds
+}
+
 function ehPasta(caminho) {
   try {
     return statSync(caminho).isDirectory()
@@ -76,13 +179,27 @@ function ehPasta(caminho) {
 // Fotografia do disco. projetos: nome -> { temMd }, ou null quando memory/ não pôde ser lida
 // (projeto intocado). arquivos: id -> { conteudo, sha, bytes }. intocados: ids com nome .md que
 // existem mas não são arquivo de texto UTF-8 legível — nem ingeridos, nem lápide, nem projetados.
-function lerDisco(raiz, casa, env) {
+// ignoradas: pastas de projeto fora da cerca, que nem chegam a ser lidas. ambiguas: pastas cujo slug
+// vem de mais de um caminho do registro, ou cujas transcrições mostram um cwd diferente do caminho
+// registrado (outro caminho que gera o mesmo slug); também ficam de fora, com motivo próprio.
+function lerDisco(raiz, casa, env, cerca) {
   const projetos = new Map()
   const arquivos = new Map()
   const intocados = new Set()
+  const ignoradas = []
+  const ambiguas = []
   for (const entrada of readdirSync(raiz, { withFileTypes: true })) {
     if (!entrada.isDirectory() || !segmentoValido(entrada.name)) continue
     const projeto = entrada.name
+    const classe = cerca.classificar(projeto)
+    if (classe.estado === 'fora') {
+      ignoradas.push(projeto)
+      continue
+    }
+    if (classe.estado === 'ambigua' || [...cwdsDaPasta(join(raiz, projeto), casa, env)].some((cwd) => cwd !== classe.caminho)) {
+      ambiguas.push(projeto)
+      continue
+    }
     const pasta = join(raiz, projeto, 'memory')
     let itens
     try {
@@ -125,7 +242,26 @@ function lerDisco(raiz, casa, env) {
     }
     projetos.set(projeto, { temMd })
   }
-  return { projetos, arquivos, intocados }
+  return { projetos, arquivos, intocados, ignoradas: ignoradas.sort(), ambiguas: ambiguas.sort() }
+}
+
+function anotarAmbiguas(casa, ambiguas, env) {
+  if (ambiguas.length === 0) return
+  const nomes = ambiguas.slice(0, 5).join(', ') + (ambiguas.length > 5 ? ', ...' : '')
+  registrarDegradacao(casa, 'documentos.ambigua', Object.assign(
+    new Error(`${ambiguas.length} pasta(s) de projeto com slug ambíguo (mais de um caminho gera o mesmo nome), sem reconciliar: ${nomes}`),
+    { code: 'OMNI_DOCUMENTOS_PASTA_AMBIGUA' }
+  ), env)
+}
+
+// Uma linha por passada que deixou pasta de fora, com a contagem e os primeiros nomes.
+function anotarForaDaCerca(casa, ignoradas, env) {
+  if (ignoradas.length === 0) return
+  const nomes = ignoradas.slice(0, 5).join(', ') + (ignoradas.length > 5 ? ', ...' : '')
+  registrarDegradacao(casa, 'documentos.fora-da-cerca', Object.assign(
+    new Error(`${ignoradas.length} pasta(s) de projeto fora do registro de projetos da casa, sem reconciliar: ${nomes}`),
+    { code: 'OMNI_DOCUMENTOS_FORA_DA_CERCA' }
+  ), env)
 }
 
 // Roda dentro da transação; as contagens só valem para quem chama depois do commit.
@@ -216,12 +352,34 @@ export async function reconciliarDocumentosMd(casa, { projectsRoot, env = proces
     throw erro
   }
   try {
+    // A cerca sai do registro de projetos da casa; registro ilegível não abre a cerca: nada entra.
+    let cerca
+    try {
+      cerca = cercaDoRegistro(await lerRegistroProjetos(casa))
+    } catch (erro) {
+      registrarDegradacao(casa, 'documentos.cerca', erro, env)
+      return { resultado: 'degradada', contagens }
+    }
+    // Sem caminho legítimo desta máquina: desativada, dito no resultado e na degradação. Nem o disco
+    // nem o banco são abertos, então nada do que o banco já tem some.
+    if (!cerca.ativa) {
+      registrarDegradacao(casa, 'documentos.desativada', Object.assign(
+        new Error(`${MOTIVO_DESATIVADA}; ${ALTERNATIVA_NATIVA}`), { code: 'OMNI_DOCUMENTOS_DESATIVADA' }
+      ), env)
+      return { resultado: 'desativada', motivo: MOTIVO_DESATIVADA, alternativa: ALTERNATIVA_NATIVA, contagens }
+    }
     let disco
     try {
-      disco = lerDisco(raiz, casa, env)
+      disco = lerDisco(raiz, casa, env, cerca)
     } catch (erro) {
       registrarDegradacao(casa, 'documentos.ler', erro, env)
       return { resultado: 'degradada', contagens }
+    }
+    anotarForaDaCerca(casa, disco.ignoradas, env)
+    anotarAmbiguas(casa, disco.ambiguas, env)
+    const fora = {
+      ...(disco.ignoradas.length > 0 ? { ignoradas: disco.ignoradas } : {}),
+      ...(disco.ambiguas.length > 0 ? { ambiguas: disco.ambiguas } : {})
     }
     contagens.lidos = disco.arquivos.size
     contagens.pulados = disco.intocados.size
@@ -241,9 +399,9 @@ export async function reconciliarDocumentosMd(casa, { projectsRoot, env = proces
       }, env)
     } catch (erro) {
       registrarDegradacao(casa, 'documentos.banco', erro, env)
-      return { resultado: 'degradada', contagens }
+      return { resultado: 'degradada', contagens, ...fora }
     }
-    return { resultado: 'concluida', contagens }
+    return { resultado: 'concluida', contagens, ...fora }
   } finally {
     await trava.release()
   }

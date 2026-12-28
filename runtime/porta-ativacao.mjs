@@ -30,14 +30,14 @@
 //
 // Casa e base são obrigatórias: esta porta nunca adivinha a casa real.
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs'
+import { closeSync, constants as fsConstants, copyFileSync, existsSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeSync } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
 import { withLocalFileLock } from '../dist/adapters/local-json/node-local-json-store.js'
 import { consultarAvaliador, maquinaAtual } from './autoridade-efeito.mjs'
-import { carregarSqlite, mesmoCaminho, pastaDoBanco } from './casa/banco.mjs'
+import { carregarSqlite, impressaoDoConteudo, mesmoCaminho, pastaDoBanco, tomarBancoComTravaExclusiva } from './casa/banco.mjs'
 import { BANCOS } from './casa/esquemas.mjs'
 import { CONTRATO_TRANSICAO, decidirTransicao, validarRegistroTransicao } from './fundacao/estados.mjs'
 import { verificarIntegridadeRelease } from './integridade-release.mjs'
@@ -533,7 +533,95 @@ function comTrava(base, trabalho) {
 // ---------------------------------------------------------------------------------------------------
 // Volta (com a trava na mão).
 
-async function voltarComTrava({ base, casa, env, plugin, autoridade, agora }) {
+// O que a volta faria no banco, sem fazer: os bancos presentes, os que ela restaura (e de onde) e os que ela
+// moveria para depois-da-ativacao-*. Foto da trava que diverge do registro lança, sem mover nada.
+function planoDaVolta({ base, casa, env, volta, fotos }) {
+  const presentes = arquivosDoBanco(casa, env).filter(({ caminho }) => existsSync(caminho))
+  if (!fotos) {
+    const aRestaurar = Object.entries(volta.banco).map(([nome, hash]) => ({ nome, origem: join(pastaDaVolta(base, volta.sha), 'banco', nome), hash, doPreparo: true }))
+    return { presentes, aRestaurar, mover: presentes }
+  }
+  const aRestaurar = []
+  for (const { nome, caminho } of presentes) {
+    const foto = fotos.fotos[nome]
+    const arquivoDaFoto = join(pastaDaTrava(base, volta.sha), nome)
+    if (!foto || !existsSync(arquivoDaFoto)) {
+      // Sem foto mas com o esquema acima do da volta do preparo: migrou sem foto. Nunca fica na versão
+      // nova calado; volta pela volta do preparo, como antes.
+      const doPreparo = join(pastaDaVolta(base, volta.sha), 'banco', nome)
+      if (nome in volta.banco && existsSync(doPreparo) && versaoDoEsquema(caminho) > versaoDoEsquema(doPreparo)) {
+        aRestaurar.push({ nome, origem: doPreparo, hash: volta.banco[nome], doPreparo: true })
+      }
+      continue
+    }
+    if (hashDoArquivo(arquivoDaFoto) !== foto.hash) throw new Error(`a foto da trava de ${nome} diverge do registro: nada foi movido`)
+    if (versaoDoEsquema(caminho) > foto.esquema) aRestaurar.push({ nome, origem: arquivoDaFoto, hash: foto.hash })
+  }
+  return { presentes, aRestaurar, mover: presentes.filter(({ nome }) => aRestaurar.some((r) => r.nome === nome)) }
+}
+
+// P1 · A impressão do conteúdo de cada banco presente, por conexão só leitura (a de aplicado). Banco que não
+// abre fica sem impressão, e a volta a partir de aplicado não tem com o que comparar (recusa).
+function impressoesDoBanco(casa, env) {
+  const impressoes = {}
+  for (const { nome, caminho } of arquivosDoBanco(casa, env)) {
+    if (!existsSync(caminho)) continue
+    let db = null
+    try {
+      db = new (carregarSqlite().DatabaseSync)(caminho, { readOnly: true })
+      impressoes[nome] = impressaoDoConteudo(db)
+    } catch (error) {
+      impressoes[nome] = { erro: textoCurto(error?.message ?? error) }
+    } finally {
+      try { db?.close() } catch { /* não abriu */ }
+    }
+  }
+  return impressoes
+}
+
+// P1 · Trava exclusiva contínua em cada banco que a volta vai mudar, da conferência ao efeito: toma todos ou
+// nenhum. Só no Windows a volta muda o banco com a trava na mão (a conexão da trava fica aberta e o arquivo é
+// reescrito por outro descritor; a trava do Windows é por região e por descritor). No POSIX, fechar outro
+// descritor do mesmo arquivo solta as travas fcntl do processo inteiro: lá não há trava contínua e a volta
+// recusa. Devolve { ok, travas: Map(nome → conexão) } ou { ok: false, motivo, bancos }.
+function tomarParaVolta(mover, env) {
+  if (process.platform !== 'win32') {
+    return { ok: false, motivo: 'sem-trava-continua', bancos: mover.map(({ nome }) => nome), detalhe: `sem trava exclusiva contínua em ${process.platform}: a volta não muda banco sem ela` }
+  }
+  const travas = new Map()
+  for (const { nome, caminho } of mover) {
+    try {
+      travas.set(nome, tomarBancoComTravaExclusiva(caminho, env))
+    } catch (error) {
+      soltarTravas(travas)
+      return { ok: false, motivo: 'banco-em-uso', bancos: [nome], detalhe: textoCurto(error?.message ?? error) }
+    }
+  }
+  return { ok: true, travas }
+}
+
+function soltarTravas(travas) {
+  for (const db of travas.values()) {
+    try { db.close() } catch { /* já fechada */ }
+  }
+  travas.clear()
+}
+
+// Reescreve o banco vivo com os bytes da foto, com a trava exclusiva na mão (ninguém lê nem grava até ela
+// soltar; a conexão da trava não lê mais nada e fecha em seguida).
+function reescreverSobATrava(origem, destino) {
+  const bytes = readFileSync(origem)
+  const fd = openSync(destino, 'r+')
+  try {
+    writeSync(fd, bytes, 0, bytes.length, 0)
+    ftruncateSync(fd, bytes.length)
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+async function voltarComTrava({ base, casa, env, plugin, autoridade, agora, ganchos = {} }) {
   const doc = await lerEstado(base)
   const item = doc.item
   if (!item || !COM_VOLTA.includes(item.estado)) return recusa('estado-sem-volta', { estado: item?.estado ?? null })
@@ -569,77 +657,108 @@ async function voltarComTrava({ base, casa, env, plugin, autoridade, agora }) {
 
   const pastaBanco = pastaDoBanco(casa, env)
   const raizVolta = raizDaVersao(base, volta.sha)
+  // EN4.6 · Com trava.json (ativação pelo aplicador que fotografa na trava), só volta o banco que a
+  // ativação migrou, e volta pela foto da trava; o resto fica como está. Sem ele, a regra antiga.
+  const fotos = lerFotosDaTrava(base, volta.sha)
+
+  // P1 · Quiescência contínua da conferência ao efeito: cada banco que a volta vai mudar é tomado com a trava
+  // exclusiva (prova de que nenhuma conexão o segura, no mesmo passo) e fica com ela até ser reescrito. Quem
+  // chega no meio recebe BUSY; nada grava entre a conferência e o efeito.
+  // - De aplicado, com a trava na mão: o conteúdo tem de ser o mesmo de aplicado (impressão do conteúdo, que
+  //   o modo de diário e o checkpoint não mudam). Diferente, ou sem impressão de aplicado, é escrita depois da
+  //   ativação, que a volta tiraria do banco vivo: recusa sem efeito (gravado-depois-da-ativacao), item segue
+  //   aplicado. Banco em uso (ou sem trava contínua nesta plataforma): recusa sem efeito (banco-em-uso).
+  // - Da ativação incerta, sem trava: o passo do banco falha sem efeito, pelo mesmo motivo.
+  // Liberar a volta com descarte explícito é decisão do dono e não existe aqui.
+  let plano = null
+  let falhaDoPlano = null
+  try {
+    plano = planoDaVolta({ base, casa, env, volta, fotos })
+  } catch (error) {
+    falhaDoPlano = error
+  }
   let preservado = null
   let mexeuNoBanco = false
   const naHora = { antesDoEfeito: concessaoNoEfeito(casa, autoridade, OPERACAO_VOLTA, volta.sha) }
   const passos = []
-  // EN4.6 · Com trava.json (ativação pelo aplicador que fotografa na trava), só volta o banco que a
-  // ativação migrou, e volta pela foto da trava; o resto fica como está. Sem ele, a regra antiga.
-  const fotos = lerFotosDaTrava(base, volta.sha)
   let bancoEsperado = volta.banco
   // EN4.6 · Bancos que voltaram pela cópia do preparo (sem foto da trava) depois de o banco de agora ir para
   // depois-da-ativacao-*: o que foi gravado entre o preparo e a volta ficou só lá, sem ser reaplicado.
   let semFoto = []
-  passos.push(await passo('banco', async () => mexeuNoBanco, async () => {
-    const presentes = arquivosDoBanco(casa, env).filter(({ caminho }) => existsSync(caminho))
-    let aRestaurar
-    let mover = presentes
-    if (fotos) {
-      aRestaurar = []
-      for (const { nome, caminho } of presentes) {
-        const foto = fotos.fotos[nome]
-        const arquivoDaFoto = join(pastaDaTrava(base, volta.sha), nome)
-        if (!foto || !existsSync(arquivoDaFoto)) {
-          // Sem foto mas com o esquema acima do da volta do preparo: migrou sem foto. Nunca fica na versão
-          // nova calado; volta pela volta do preparo, como antes.
-          const doPreparo = join(pastaDaVolta(base, volta.sha), 'banco', nome)
-          if (nome in volta.banco && existsSync(doPreparo) && versaoDoEsquema(caminho) > versaoDoEsquema(doPreparo)) {
-            aRestaurar.push({ nome, origem: doPreparo, hash: volta.banco[nome], doPreparo: true })
+  const esvaziados = []
+  const travas = new Map()
+  try {
+    let falhaDaTrava = null
+    if (plano && plano.mover.length > 0) {
+      const tomada = tomarParaVolta(plano.mover, env)
+      if (!tomada.ok && item.estado === 'aplicado') {
+        return { ...recusa(tomada.motivo, { estado: item.estado, bancos: tomada.bancos, detalhe: `${tomada.detalhe}; nada foi movido` }), ...resultado }
+      }
+      if (!tomada.ok) falhaDaTrava = `${tomada.motivo}: ${tomada.detalhe}`
+      else for (const [nome, db] of tomada.travas) travas.set(nome, db)
+      if (item.estado === 'aplicado') {
+        const divergentes = [...travas].filter(([nome, db]) => {
+          const registrado = item.bancoAplicado?.[nome]
+          return typeof registrado !== 'string' || impressaoDoConteudo(db) !== registrado
+        }).map(([nome]) => nome)
+        if (divergentes.length > 0) {
+          return {
+            ...recusa('gravado-depois-da-ativacao', {
+              estado: item.estado,
+              bancos: divergentes,
+              detalhe: `${divergentes.join(', ')} mudou depois da ativação (ou não tem impressão de aplicado); a volta tiraria isso do banco vivo, e nada foi movido`
+            }),
+            ...resultado
           }
-          continue
         }
-        if (hashDoArquivo(arquivoDaFoto) !== foto.hash) throw new Error(`a foto da trava de ${nome} diverge do registro: nada foi movido`)
-        if (versaoDoEsquema(caminho) > foto.esquema) aRestaurar.push({ nome, origem: arquivoDaFoto, hash: foto.hash })
-      }
-      mover = presentes.filter(({ nome }) => aRestaurar.some((r) => r.nome === nome))
-    } else {
-      aRestaurar = Object.entries(volta.banco).map(([nome, hash]) => ({ nome, origem: join(pastaDaVolta(base, volta.sha), 'banco', nome), hash, doPreparo: true }))
-    }
-    // V19: o banco de depois (com o que foi gravado após a ativação) fica inteiro numa pasta datada. Só
-    // se move banco assentado: com escritor aberto ou WAL sem assentar, recusa antes de mexer em nada.
-    for (const { nome, caminho } of mover) {
-      const assento = assentarBanco(caminho)
-      if (!assento.assentado) {
-        throw new Error(`banco ${nome} não assentou (busy ${assento.busy}, log ${assento.log}, checkpointed ${assento.checkpointed}${assento.erro ? `, ${assento.erro}` : ''}): nada foi movido`)
       }
     }
-    if (mover.length > 0) {
-      preservado = join(pastaBanco, `depois-da-ativacao-${agora().toISOString().replace(/[:.]/g, '-')}`)
-      mkdirSync(preservado, { recursive: true })
-      for (const { nome, caminho } of mover) {
+    if (typeof ganchos?.entreConferenciaEEfeito === 'function') await ganchos.entreConferenciaEEfeito({ travadas: [...travas.keys()] })
+
+    passos.push(await passo('banco', async () => mexeuNoBanco, async () => {
+      if (falhaDoPlano) throw falhaDoPlano
+      if (falhaDaTrava) throw new Error(`${falhaDaTrava}; nada foi movido`)
+      const { presentes, aRestaurar, mover } = plano
+      // V19: o banco de depois (com o que foi gravado após a ativação) fica inteiro numa pasta datada. A cópia
+      // sai com a trava exclusiva na mão e fora do WAL: o arquivo principal é o banco inteiro.
+      if (mover.length > 0) {
+        preservado = join(pastaBanco, `depois-da-ativacao-${agora().toISOString().replace(/[:.]/g, '-')}`)
+        mkdirSync(preservado, { recursive: true })
+        for (const { nome, caminho } of mover) copyFileSync(caminho, join(preservado, nome), fsConstants.COPYFILE_EXCL)
+      }
+      semFoto = aRestaurar.filter((r) => r.doPreparo && mover.some(({ nome }) => nome === r.nome)).map(({ nome }) => nome)
+      for (const { nome, origem, hash } of aRestaurar) {
         mexeuNoBanco = true
-        renameSync(caminho, join(preservado, nome))
-        for (const sufixo of ['-wal', '-shm']) {
-          if (existsSync(`${caminho}${sufixo}`)) renameSync(`${caminho}${sufixo}`, join(preservado, `${nome}${sufixo}`))
+        if (travas.has(nome)) reescreverSobATrava(origem, join(pastaBanco, nome))
+        else copyFileSync(origem, join(pastaBanco, nome))
+        if (hashDoArquivo(join(pastaBanco, nome)) !== hash) throw new Error(`banco ${nome} restaurado com hash diferente do backup`)
+      }
+      // Banco que existe agora e não existia na volta guardada: fica guardado em preservado e sai do lugar.
+      // Com a trava, ele é esvaziado; depois de soltar, o arquivo vazio é removido (se seguir vazio).
+      for (const { nome, caminho } of mover) {
+        if (aRestaurar.some((r) => r.nome === nome)) continue
+        mexeuNoBanco = true
+        const fd = openSync(caminho, 'r+')
+        try { ftruncateSync(fd, 0) } finally { closeSync(fd) }
+        esvaziados.push(caminho)
+      }
+      soltarTravas(travas)
+      for (const caminho of esvaziados) {
+        if (existsSync(caminho) && statSync(caminho).size === 0) rmSync(caminho, { force: true })
+      }
+      if (fotos) {
+        // O esperado do readback: a foto para o que voltou; o próprio arquivo, assentado, para o que ficou.
+        bancoEsperado = Object.fromEntries(aRestaurar.map(({ nome, hash }) => [nome, hash]))
+        for (const { nome, caminho } of presentes) {
+          if (nome in bancoEsperado) continue
+          const assento = assentarBanco(caminho)
+          bancoEsperado[nome] = assento.assentado ? hashDoArquivo(caminho) : { ...assento }
         }
       }
-    }
-    semFoto = aRestaurar.filter((r) => r.doPreparo && mover.some(({ nome }) => nome === r.nome)).map(({ nome }) => nome)
-    for (const { nome, origem, hash } of aRestaurar) {
-      mexeuNoBanco = true
-      copyFileSync(origem, join(pastaBanco, nome))
-      if (hashDoArquivo(join(pastaBanco, nome)) !== hash) throw new Error(`banco ${nome} restaurado com hash diferente do backup`)
-    }
-    if (fotos) {
-      // O esperado do readback: a foto para o que voltou; o próprio arquivo, assentado, para o que ficou.
-      bancoEsperado = Object.fromEntries(aRestaurar.map(({ nome, hash }) => [nome, hash]))
-      for (const { nome, caminho } of presentes) {
-        if (nome in bancoEsperado) continue
-        const assento = assentarBanco(caminho)
-        bancoEsperado[nome] = assento.assentado ? hashDoArquivo(caminho) : { ...assento }
-      }
-    }
-  }, naHora))
+    }, naHora))
+  } finally {
+    soltarTravas(travas)
+  }
   if (!passos.at(-1).falhou) {
     const pluginAntes = await lerPlugin(plugin)
     passos.push(await passo('plugin', async () => !mesmoPlugin(await lerPlugin(plugin), pluginAntes), async () => {
@@ -722,7 +841,7 @@ async function voltarComTrava({ base, casa, env, plugin, autoridade, agora }) {
  * Modo de volta: da versão corrente para a versão anterior guardada pela última ativação (item em
  * aplicado ou em ativação incerta). Conferência antes → volta → readback por raiz → estado.
  */
-export async function voltarVersao({ base, casa, env = process.env, plugin = null, autoridade = null, esperado = null, agora = () => new Date() } = {}) {
+export async function voltarVersao({ base, casa, env = process.env, plugin = null, autoridade = null, esperado = null, agora = () => new Date(), ganchos = {} } = {}) {
   exigirAbsoluto(base, 'base')
   exigirAbsoluto(casa, 'casa')
   return comTrava(base, async () => {
@@ -743,7 +862,7 @@ export async function voltarVersao({ base, casa, env = process.env, plugin = nul
         })
       }
     }
-    return voltarComTrava({ base, casa, env, plugin, autoridade, agora })
+    return voltarComTrava({ base, casa, env, plugin, autoridade, agora, ganchos })
   })
 }
 
@@ -820,8 +939,11 @@ export async function ativarVersao({
     conferencia.voltaTestada = guardada.ok ? { ok: true, arquivos: guardada.arquivos } : { ok: false, motivo: guardada.motivo }
     if (!guardada.ok) return recusa('voltaTestada', { conferencia: naOrdem(conferencia), passos: [] })
 
+    // O banco assentado de uma aplicação anterior não vale para esta: sai, e volta só se esta chegar a aplicado.
+    const itemPreparado = { ...(doc.item ?? {}) }
+    delete itemPreparado.bancoAplicado
     doc.item = doc.item?.id === id && doc.item.estado === 'preparado'
-      ? { ...doc.item, voltaPara: atual.sha }
+      ? { ...itemPreparado, voltaPara: atual.sha }
       : { id, geracao: 1, estado: 'preparado', versaoBase: 0, para: sha, voltaPara: atual.sha }
     transitar(doc, { para: 'em-execucao', gatilho: 'ativacao', origem: 'omni', autorizacao: conferencia.concessao.consultaId }, agora())
     await gravarJson(caminhoDoEstadoDaAtivacao(base), doc)
@@ -848,7 +970,9 @@ export async function ativarVersao({
       try {
         await migrar({ pastaBanco, raiz: raizNova, versao: nova.versao, ...(comFoto ? { fotoEm: pastaDaTrava(base, atual.sha) } : {}) })
       } catch (erro) {
-        ocupadoSemEfeito = erro?.code === 'OMNI_BANCO_OCUPADO' && erro.semEfeito === true
+        // P1 · A migração diz se ficou sem efeito (nenhum banco migrado, o que falhou desfez a transação):
+        // a prova da quiescência muda o cabeçalho do arquivo sem mudar o conteúdo, então o hash não decide.
+        ocupadoSemEfeito = erro?.semEfeito === true
         throw erro
       }
       return { efeito: await bancoMudou() }
@@ -878,6 +1002,10 @@ export async function ativarVersao({
     }
 
     const evento = eventoDaAtivacao(passos, doc.item.geracao)
+    // P1 · Em aplicado fica a impressão do conteúdo de cada banco: a volta a partir de aplicado, com a trava
+    // exclusiva na mão, só muda banco cujo conteúdo ainda é esse; mudou, houve escrita depois da ativação e
+    // ela recusa sem efeito.
+    if (evento.para === 'aplicado') doc.item = { ...doc.item, bancoAplicado: impressoesDoBanco(casa, env) }
     transitar(doc, evento, agora())
     await gravarJson(caminhoDoEstadoDaAtivacao(base), doc)
     const resultado = { estado: evento.para, item: id, conferencia: naOrdem(conferencia), antes, passos, readback: depois }

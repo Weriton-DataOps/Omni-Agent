@@ -1,7 +1,7 @@
 // EN5.4 rodada 2 · complexo 04 (memória): escopo de projeto na escrita pelo registro (M5), memória só da
 // sessão (M6), memórias pelo nome mapeadas ao ID (M7), resumo seguro (M13), reversão intencional e volta
 // de versão arquivada (M4, M23), correção depois de retomada e compactação (M3), projeção derivada e MD
-// canônico (M17), contrato do eval A/B (M14) e classificação dos objetivos (M24).
+// canônico (M17) e contrato do eval A/B (M14). A classificação dos objetivos (M24) saiu no G6 (P12, sem chamador).
 // Casas descartáveis em diretório temporário e fixtures fictícias: os projetos Aurora, Boreal e Atlas, as
 // pessoas Ana e Bia, o telefone de DDD 00 e o e-mail de exemplo.com são inventados.
 import assert from 'node:assert/strict'
@@ -13,7 +13,6 @@ import test from 'node:test'
 import { comBancoDaCasa, pastaDoBanco, sha256 } from '../runtime/casa/banco.mjs'
 import { shaDaMemoriaNoBanco } from '../runtime/casa/loja-memoria.mjs'
 import { montarContexto } from '../runtime/contexto.mjs'
-import { classificarObjetivos } from '../runtime/classificar-objetivos.mjs'
 import { avaliarEvalAbDaMemoria, lerContratoEvalAb } from '../runtime/eval-memoria-ab.mjs'
 import { tratarHook } from '../runtime/hook-contexto.mjs'
 import {
@@ -472,35 +471,4 @@ test('M14: com repeticoes insuficientes nada se afirma; diferenca dentro do ruid
   assert.equal(semErro.erro.observados, 0)
   assert.equal(semErro.erro.limiteSuperior95, 3 / 15)
   assert.equal(semErro.erro.ausenciaAfirmada, false)
-})
-
-// --- 04·M24: classificação dos objetivos, sem migrar e sem cópia dupla -----------------------------
-
-test('M24: objetivo ligado a missao e estado vivo; declarado pelo dono e meta duravel; o resto fica com o dono; texto igual nao decide', () => {
-  const objetivo = (id, text, kind) => ({ id, type: 'objective', text, evidence: [{ kind, recordedAt: AT }] })
-  const memorias = [
-    objetivo('mem-a', 'Publicar o painel de vendas do Aurora.', 'observed-user-signal'),
-    objetivo('mem-b', 'Aprender a modelar dados em estrela.', 'explicit-request'),
-    objetivo('mem-c', 'Migrar as planilhas do Boreal.', 'observed-user-signal'),
-    objetivo('mem-d', 'Revisar o funil do trimestre.', 'observed-user-signal'),
-    { id: 'mem-e', type: 'preference', text: 'Prefiro gráficos de barras.', evidence: [] }
-  ]
-  const missoes = [
-    { id: 'mis-1', objective: 'Painel de vendas', payload: { memoryId: 'mem-a' } },
-    { id: 'mis-2', objective: 'migrar as planilhas do boreal.', payload: {} }
-  ]
-  const copia = structuredClone(memorias)
-  const r = classificarObjetivos(memorias, missoes)
-  assert.deepEqual(memorias, copia, 'classificar não muda a memória')
-  assert.equal(r.migracao, 'nenhuma-antes-do-05')
-  assert.equal(r.total, 4, 'só objetivos, cada um uma vez')
-  const por = Object.fromEntries(r.itens.map((item) => [item.id, item]))
-  assert.equal(por['mem-a'].classe, 'estado-vivo')
-  assert.deepEqual(por['mem-a'].evidencia.missoes, ['mis-1'])
-  assert.equal(por['mem-b'].classe, 'meta-duravel')
-  assert.equal(por['mem-c'].classe, 'pendente-decisao-do-dono', 'texto idêntico não decide sozinho')
-  assert.equal(por['mem-c'].evidencia.sugestao, 'estado-vivo')
-  assert.equal(por['mem-d'].classe, 'pendente-decisao-do-dono')
-  assert.equal(new Set(r.itens.map((item) => item.id)).size, r.itens.length, '0 cópia em duplicidade no plano')
-  assert.equal(r.itens.filter((item) => item.copiaEmDuplicidade).every((item) => item.acao === 'retirar-da-memoria-depois-do-05'), true)
 })

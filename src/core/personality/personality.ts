@@ -249,31 +249,6 @@ function rotationOffset(seed: string, total: number): number {
   return Math.abs(hash) % total
 }
 
-/**
- * A galeria é a única parte da personalidade que ensina a voz por demonstração.
- * O núcleo completo só cabe na ativação, então cada turno recebe uma janela
- * rotativa de exemplos: o custo fica constante e a voz volta a ser concreta.
- */
-export function renderRotatingGallery(
-  value: unknown,
-  seed: string,
-  count = 3
-): string | null {
-  const { gallery } = parsePersonalitySnapshot(value)
-  if (gallery.length === 0 || count <= 0) return null
-  const size = Math.min(count, gallery.length)
-  const offset = rotationOffset(seed, gallery.length)
-  const selected = Array.from(
-    { length: size },
-    (_, index) => gallery[(offset + index) % gallery.length] as PersonalityVoiceExample
-  )
-  return [
-    'AMOSTRA DE VOZ (demonstração, não roteiro; nunca cite nem reuse estas frases literalmente):',
-    ...selected.map((item) => `- ${item.situation} → ${item.line}`),
-    'Escreva com esta densidade e esta liberdade, sobre o assunto do turno atual.'
-  ].join('\n')
-}
-
 /** A whole, bounded demonstration survives tool-heavy turns without a full gallery. */
 export function renderCompactVoiceExample(value: unknown, seed = ''): string | null {
   const candidates = parsePersonalitySnapshot(value).gallery.filter(item => item.situation.length + item.line.length <= 320)

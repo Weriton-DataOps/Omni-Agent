@@ -22,6 +22,12 @@ import {
   varrerAtividadesDoDia
 } from '../runtime/varredura-diaria.mjs'
 import { comBancoDaCasa, pastaDoBanco } from '../runtime/casa/banco.mjs'
+import { maquinaDoContrato } from '../runtime/percepcao/normalizar.mjs'
+import { registrarProjeto } from '../runtime/percepcao/projetos.mjs'
+
+// Cerca dos .md (G6 P6): só reconcilia a pasta que é o slug de um caminho desta máquina no registro da casa.
+const PROJ_A = 'C--fixture-proj-a'
+const CASA_REGISTRADA = { nome: 'proj-a', caminhos: [{ maquina: maquinaDoContrato(), caminho: 'C:/fixture/proj-a' }] }
 
 function inicializarGit(repo) {
   for (const args of [
@@ -500,9 +506,10 @@ test('varredura concluida reconcilia os .md da memoria da casa, nao os da origem
   const root = await mkdtemp(join(tmpdir(), 'omni-daily-documentos-'))
   const home = join(root, 'home')
   const projects = join(root, 'projects')
-  const memoriaDaCasa = join(home, 'claude', 'projects', 'proj-a', 'memory')
+  const memoriaDaCasa = join(home, 'claude', 'projects', PROJ_A, 'memory')
   try {
     await mkdir(memoriaDaCasa, { recursive: true })
+    await registrarProjeto(home, CASA_REGISTRADA)
     await writeFile(join(memoriaDaCasa, 'a.md'), '# memoria da casa\n', 'utf8')
     await mkdir(join(projects, 'proj-z', 'memory'), { recursive: true })
     await writeFile(join(projects, 'proj-z', 'memory', 'z.md'), '# fora da casa\n', 'utf8')
@@ -515,7 +522,7 @@ test('varredura concluida reconcilia os .md da memoria da casa, nao os da origem
     assert.equal(result.documentos.resultado, 'concluida')
     assert.equal(result.documentos.contagens.ingeridos, 1)
     const ids = comBancoDaCasa(home, 'omni', (db) => db.prepare('SELECT id FROM documentos ORDER BY id').all().map((linha) => linha.id))
-    assert.deepEqual(ids, ['claude-projects/proj-a/memory/a.md'])
+    assert.deepEqual(ids, [`claude-projects/${PROJ_A}/memory/a.md`])
     assert.equal((await lerEstadoVarredura(home)).scans.at(-1).documentos, undefined)
   } finally {
     await rm(root, { recursive: true, force: true })
@@ -526,10 +533,11 @@ test('varredura automatica fora do horario nao reconcilia os .md', async () => {
   const root = await mkdtemp(join(tmpdir(), 'omni-daily-documentos-due-'))
   const home = join(root, 'home')
   const projects = join(root, 'projects')
-  const memoriaDaCasa = join(home, 'claude', 'projects', 'proj-a', 'memory')
+  const memoriaDaCasa = join(home, 'claude', 'projects', PROJ_A, 'memory')
   try {
     await mkdir(projects, { recursive: true })
     await mkdir(memoriaDaCasa, { recursive: true })
+    await registrarProjeto(home, CASA_REGISTRADA)
     await writeFile(join(memoriaDaCasa, 'a.md'), 'a\n', 'utf8')
     const primeira = await varrerAtividadesDoDia(home, {
       date: '2026-08-28',
@@ -549,7 +557,7 @@ test('varredura automatica fora do horario nao reconcilia os .md', async () => {
     assert.equal(segunda.result, 'not-due')
     assert.equal(segunda.documentos, undefined)
     const ids = comBancoDaCasa(home, 'omni', (db) => db.prepare('SELECT id FROM documentos ORDER BY id').all().map((linha) => linha.id))
-    assert.deepEqual(ids, ['claude-projects/proj-a/memory/a.md'])
+    assert.deepEqual(ids, [`claude-projects/${PROJ_A}/memory/a.md`])
   } finally {
     await rm(root, { recursive: true, force: true })
   }

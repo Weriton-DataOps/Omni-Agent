@@ -1577,8 +1577,8 @@ export async function varrerAtividadesDoDia(casa, {
     const floorMs = Date.parse(store.coverage.floor)
     const before = await contadores(casa, now)
     // EN5.15 (Q24): o auditor do Desktop saiu do caminho ativo. O Desktop foi aposentado na 0.36.0 e a
-    // fonte está parada; runtime/auditoria-desktop.mjs fica como legado e os candidatos já gravados
-    // (sourceRef desktop-audit) continuam legíveis no ciclo, sem regravação.
+    // fonte está parada; o módulo legado do auditor saiu no G6 (P12, sem chamador) e os candidatos já
+    // gravados (sourceRef desktop-audit) continuam legíveis no ciclo, sem regravação.
     const cycle = await lerCicloOperacional(casa)
     const activated = new Set([
       ...store.activatedSessionFingerprints,
