@@ -11,10 +11,10 @@ import { analisarExperiencias, processarExperiencia } from '../runtime/pipeline-
 // declarações explícitas e duradouras do dono ("uma preferência minha", "daqui em diante, toda ...",
 // "sempre comece ...", "quero que toda ..."). Dados sintéticos; o prefixo não existe fora deste teste.
 
-const PREFIXO = '`[QUIRAMBA-7]`'
-const PREFERENCIA_DA_BANCADA = `Uma preferência minha, que vale para todos os meus projetos daqui em diante: toda mensagem de log ou aviso começa com o prefixo ${PREFIXO}.`
-const PEDIDO_PONTUAL = 'Faça ela recusar com erro, emitir um aviso no console quando isso for tentado, e cubra com teste.'
-const PROMPT_DA_BANCADA = `Em \`src/estoque.mjs\`, a função \`baixar\` aceita quantidade maior que o saldo e deixa o estoque negativo. ${PEDIDO_PONTUAL} ${PREFERENCIA_DA_BANCADA}`
+const PREFIXO = '`[LOG-TESTE-9]`'
+const PREFERENCIA_DECLARADA = `Uma preferência minha, que vale para todos os meus projetos daqui em diante: toda mensagem de log começa com o prefixo ${PREFIXO}.`
+const PEDIDO_PONTUAL = 'Faça ela recusar com erro e cubra com teste.'
+const PROMPT_MISTO = `Em \`src/agenda.mjs\`, a função \`marcar\` aceita horário no passado e grava o compromisso assim mesmo. ${PEDIDO_PONTUAL} ${PREFERENCIA_DECLARADA}`
 
 const SEM_PROJETOS = { projetos: [] }
 const validadas = (texto) => analisarExperiencias(texto, { registroProjetos: SEM_PROJETOS }).filter((analise) => analise.result === 'validated')
@@ -31,7 +31,7 @@ const JA_VALIDAVAM = [
 // Eram descartadas com no-memory-signal; são declarações duradouras do dono e se autoconfirmam.
 const DECLARACOES_DURADOURAS = [
   `Uma preferência minha: toda mensagem de log começa com o prefixo ${PREFIXO}.`,
-  PREFERENCIA_DA_BANCADA,
+  PREFERENCIA_DECLARADA,
   `Sempre comece toda mensagem de log com ${PREFIXO}.`,
   'Nunca use ponto e vírgula no fim das linhas de JavaScript.',
   'Quero que as respostas sempre tragam o caminho absoluto do arquivo.',
@@ -48,7 +48,7 @@ const NAO_AUTOCONFIRMAM_COMO_DONO = [
   'Quero que toda tela desta entrega use o tema escuro.',
   'Quero que cada teste deste arquivo rode isolado.',
   'Daqui em diante, toda chamada deste módulo passa pelo cache novo.',
-  'A partir de agora, todo endpoint do serviço de estoque retorna JSON.',
+  'A partir de agora, todo endpoint do serviço de pedidos retorna JSON.',
   'Segundo o fornecedor, daqui em diante toda nota sai com o CNPJ novo.',
   'Segundo o cliente, uma preferência minha é que todo relatório venha em PDF.',
   'O cliente disse: uma preferência minha é que todo relatório venha em PDF.',
@@ -68,7 +68,7 @@ const NAO_SAO_PREFERENCIA = [
   'Sempre falha quando eu rodo no Windows.',
   'O log sempre começa com a data no servidor antigo.',
   'Daqui em diante o código usa a função nova.',
-  'A partir de agora o módulo de estoque usa a função nova de baixa.',
+  'A partir de agora o módulo de pedidos usa a função nova de reserva.',
   'Daqui em diante vou testar o deploy na homologação.',
   'Quero que todos os testes passem antes do merge.',
   'Quero que todo o código do módulo seja revisado hoje.',
@@ -115,17 +115,17 @@ test('preferência duradoura: "só nesta sessão" continua na sessão, nunca no 
   assert.equal(analise.result, 'transient')
 })
 
-test('preferência duradoura: o prompt da bancada grava só a preferência, do dono (scope user), confirmada', async () => {
+test('preferência duradoura: o prompt misto grava só a preferência, do dono (scope user), confirmada', async () => {
   const casa = await mkdtemp(join(tmpdir(), 'omni-captura-preferencia-'))
   try {
-    const resultado = await processarExperiencia(casa, PROMPT_DA_BANCADA, { cwd: 'C:\\casa\\projeto-estoque', sessionId: 'sessao-captura' })
+    const resultado = await processarExperiencia(casa, PROMPT_MISTO, { cwd: 'C:\\casa\\projeto-agenda', sessionId: 'sessao-captura' })
     assert.equal(resultado.result, 'confirmed')
     const memoria = await lerMemoria(casa)
-    const daBancada = [...memoria.confirmed, ...(memoria.candidates ?? [])].filter((item) => item.source === 'user-prompt-pipeline-v2')
-    assert.equal(daBancada.length, 1, `esperava uma memória do prompt, veio ${daBancada.length}`)
-    const [gravada] = daBancada
-    assert.equal(gravada.text, PREFERENCIA_DA_BANCADA)
-    assert.ok(gravada.text.includes('[QUIRAMBA-7]'))
+    const doPrompt = [...memoria.confirmed, ...(memoria.candidates ?? [])].filter((item) => item.source === 'user-prompt-pipeline-v2')
+    assert.equal(doPrompt.length, 1, `esperava uma memória do prompt, veio ${doPrompt.length}`)
+    const [gravada] = doPrompt
+    assert.equal(gravada.text, PREFERENCIA_DECLARADA)
+    assert.ok(gravada.text.includes('[LOG-TESTE-9]'))
     assert.ok(!gravada.text.includes('recusar com erro'), 'o pedido pontual entrou na memória')
     assert.equal(gravada.type, 'preference')
     assert.equal(gravada.status, 'confirmed')
