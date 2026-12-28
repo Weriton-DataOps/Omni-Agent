@@ -143,6 +143,7 @@ function compose(placed, input) {
     const { assembly } = placed;
     const contextHash = sha256Hex(assembly.text);
     const identity = input.record ?? null;
+    const injetados = injectedRecord(placed, input.injected ?? []);
     const registroDoTurno = identity
         ? {
             schemaVersion: 1,
@@ -159,12 +160,12 @@ function compose(placed, input) {
                 omitidos: [...assembly.omitted],
                 truncado: assembly.truncated
             },
-            injetados: injectedRecord(placed, input.injected ?? []),
+            injetados,
             produtor: 'compositor',
             gravadoEm: identity.recordedAt
         }
         : null;
-    return { ...assembly, contextHash, blockHashes: blockHashesOf(placed), registroDoTurno };
+    return { ...assembly, contextHash, blockHashes: blockHashesOf(placed), registroDoTurno, injetados };
 }
 export function buildHookTurnContext(input) {
     const budget = input.budgetCharacters ?? DEFAULT_INLINE_CONTEXT_BUDGET;

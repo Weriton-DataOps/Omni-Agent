@@ -745,6 +745,15 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
   }
   const montagem = await montarComEntrega(casa, montarNaRota(projecao, injetados), automacao, 'turn:automation', falhas)
   if (!contextOnly) gravarRegistroDoTurno(casa, montagem.registroDoTurno, env)
+  // 0.47.7: `applied` conta só a memória que entrou inteira no texto final, pela mesma lista do registro
+  // do turno (natureza contexto-entregue); o que a rota recuperou e o corte compactou ou tirou (ou o
+  // turno de automação não ofereceu) fica em `retrieved`, sem inflar a medida de memória aplicada.
+  const recuperadas = rotaDaProjecao
+    ? (contexto?.retrieval?.applied?.[rotaDaProjecao] ?? []).map(item => typeof item === 'string' ? item : item.id).filter(Boolean)
+    : []
+  const entregues = (montagem.injetados ?? [])
+    .filter((item) => item.tipo === 'memoria' && item.natureza === 'contexto-entregue')
+    .map((item) => item.id)
   return saidaComContexto(
     'UserPromptSubmit',
     montagem.text,
@@ -753,8 +762,10 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
       memory: {
         considered: contexto?.retrieval?.considered ?? 0,
         eligible: contexto?.retrieval?.eligible ?? 0,
-        applied: rotaDaProjecao ? (contexto?.retrieval?.applied?.[rotaDaProjecao]?.length ?? 0) : 0,
-        appliedIds: rotaDaProjecao ? (contexto?.retrieval?.applied?.[rotaDaProjecao] ?? []).map(item => typeof item === 'string' ? item : item.id).filter(Boolean) : [],
+        applied: entregues.length,
+        appliedIds: entregues,
+        retrieved: recuperadas.length,
+        retrievedIds: recuperadas,
         route: rotaDaProjecao ?? null
       },
       degraded: falhas.length > 0
