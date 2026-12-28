@@ -38,7 +38,6 @@ import {
   registrarDelegacaoAuditoria
 } from '../runtime/auditoria-autocorrecao.mjs'
 import { classificarAchadoTurnoAuditoria } from '../runtime/auditoria-sistema.mjs'
-import { achadosDesktop } from '../runtime/auditoria-desktop.mjs'
 import {
   bloquearAutomacaoFalha,
   confirmarInicioAutomacaoFalha,
@@ -583,14 +582,15 @@ test('Q16: orçamento de estratégias por job; a falha que o esgota deixa o job 
   assert.ok(diagnostico.pending.some((item) => item.disposition === 'strategy-budget-exhausted'), 'terminal visível no diagnóstico')
 }))
 
-test('Q24: a varredura diária não chama mais o auditor do Desktop; o legado segue legível à mão', () => comRaiz(async (raiz) => {
+// G6 P12 (S08.5): o módulo legado (runtime/auditoria-desktop.mjs) saiu; nada o chamava. A fixture tem um
+// despacho falho, o que o auditor antigo transformaria em candidato; a varredura não transforma.
+test('Q24: a varredura diária não audita o Desktop; o arquivo de conversas da casa não vira candidato', () => comRaiz(async (raiz) => {
   const casa = join(raiz, 'home')
   const projetos = join(raiz, 'projects')
   await mkdir(join(casa, 'desktop'), { recursive: true })
   await mkdir(projetos, { recursive: true })
   const conversas = [{ id: 'conversa-ficticia', coordinationTurns: [{ id: 'turno-ficticio', state: 'failed' }], editorRequests: [] }]
   await writeFile(join(casa, 'desktop', 'conversations.json'), JSON.stringify({ version: 1, conversations: conversas }), 'utf8')
-  assert.equal(achadosDesktop(conversas).length, 1, 'controle: o legado ainda acharia algo nesta fixture')
   const resultado = await varrerAtividadesDoDia(casa, { date: '2026-08-26', projectsRoot: projetos, now: new Date('2026-08-26T22:00:00-03:00') })
   assert.equal(Object.hasOwn(resultado.scan, 'desktopAudit'), false)
   const ciclo = await lerCicloOperacional(casa)

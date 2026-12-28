@@ -7,11 +7,7 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
 import { caminhoDaAutomacaoFalhas } from '../runtime/automacao-falhas.mjs'
-import {
-  contextoAdicional,
-  limitarContextoAdicional,
-  tratarHook
-} from '../runtime/hook-contexto.mjs'
+import { tratarHook } from '../runtime/hook-contexto.mjs'
 import { lembrarExplicitamente, lerMemoria } from '../runtime/memoria.mjs'
 import { caminhoDaCoberturaAoVivo } from '../runtime/varredura-diaria.mjs'
 import { registrarFalha } from '../runtime/falhas.mjs'
@@ -28,40 +24,6 @@ import {
 import { briefingDoContexto, gravarTranscritoSubagente } from './fixtures/transcrito-subagente.mjs'
 
 const hookCli = fileURLToPath(new URL('../runtime/hook-contexto.mjs', import.meta.url))
-
-test('contexto adicional preserva todos os blocos nomeados na ordem sem coercao de objeto', () => {
-  const sentinels = {
-    persona: 'SENTINEL_PERSONA',
-    projection: 'SENTINEL_PROJECTION',
-    persistentDirection: 'SENTINEL_PERSISTENT_DIRECTION',
-    turnAdjustment: 'SENTINEL_TURN_ADJUSTMENT',
-    ownerCorrection: 'SENTINEL_OWNER_CORRECTION',
-    automation: 'SENTINEL_AUTOMATION',
-    audit: 'SENTINEL_AUDIT',
-    systemAudit: 'SENTINEL_SYSTEM_AUDIT',
-    degradation: 'SENTINEL_DEGRADATION'
-  }
-  const context = contextoAdicional(sentinels)
-  const expectedOrder = [
-    sentinels.persona,
-    sentinels.persistentDirection,
-    sentinels.turnAdjustment,
-    sentinels.ownerCorrection,
-    sentinels.degradation,
-    sentinels.automation,
-    sentinels.audit,
-    sentinels.systemAudit,
-    sentinels.projection
-  ]
-  let previous = -1
-  for (const sentinel of expectedOrder) {
-    const index = context.indexOf(sentinel)
-    assert.ok(index > previous, `${sentinel} precisa preservar a ordem do contrato`)
-    assert.equal(context.indexOf(sentinel, index + 1), -1)
-    previous = index
-  }
-  assert.doesNotMatch(context, /\[object Object\]/)
-})
 
 function executarCli(input, env) {
   const execucao = spawnSync(process.execPath, [hookCli], {
@@ -202,46 +164,14 @@ test('hook não afeta sessão nunca ativada e preserva o estado da sessão ao fe
   }
 })
 
-test('limite inline preserva projeção recuperada mesmo quando blocos anteriores estouram o orçamento', () => {
-  const projection = [
-    '# OMNI CONTEXT V1 - DEEP',
-    '## RULES',
-    '- SENTINEL_REGRA_RECUPERADA',
-    '## RELEVANT CONFIRMED MEMORY',
-    '- SENTINEL_MEMORIA_RECUPERADA'
-  ].join('\n')
-  const contexto = contextoAdicional({
-    persona: `PERSONA_${'p'.repeat(7_000)}`,
-    audit: `AUDITORIA_${'a'.repeat(5_000)}`,
-    systemAudit: `SISTEMA_${'s'.repeat(3_000)}`,
-    projection
-  })
-  const limitado = limitarContextoAdicional(contexto, 'SENTINEL_ENCERRAMENTO_CRITICO')
-
-  assert.ok(limitado.length <= 9_900)
-  assert.match(limitado, /CONTEXTO AUXILIAR TRUNCADO/)
-  assert.match(limitado, /PERSONA_p{100}/)
-  assert.match(limitado, /CONTEXTO RECUPERADO PARA ESTE TURNO/)
-  assert.match(limitado, /SENTINEL_REGRA_RECUPERADA/)
-  assert.match(limitado, /SENTINEL_MEMORIA_RECUPERADA/)
-  assert.doesNotMatch(limitado, /AUDITORIA_|SISTEMA_/)
-  assert.ok(limitado.endsWith('SENTINEL_ENCERRAMENTO_CRITICO'))
-})
-
+// G6 P12 (C35): o renderizador e o limitador do contexto legado saíram (só este arquivo os chamava; o turno
+// real monta pelo buildHookTurnContext). O teto do orçamento continua fixado aqui.
 test('orçamento inline usa 9.900 caracteres, abaixo do corte de 10.000 do host', async () => {
   // O Claude Code troca additionalContext acima de 10.000 caracteres (contados em String.length)
   // por uma prévia em arquivo: a v3 vira resumo (AUD-177). 9.900 deixa 100 de margem.
   const { DEFAULT_INLINE_CONTEXT_BUDGET } = await import('../dist/core/context/context-block.js')
   assert.equal(DEFAULT_INLINE_CONTEXT_BUDGET, 9_900)
   assert.ok(DEFAULT_INLINE_CONTEXT_BUDGET < 10_000)
-  const contexto = contextoAdicional({
-    persona: `PERSONA_${'p'.repeat(9_300)}`,
-    audit: `AUDITORIA_${'a'.repeat(2_000)}`
-  })
-  const limitado = limitarContextoAdicional(contexto, 'SENTINEL_ENCERRAMENTO_CRITICO')
-  assert.ok(limitado.length > 9_500, `usou só ${limitado.length} caracteres`)
-  assert.ok(limitado.length <= 9_900)
-  assert.match(limitado, /PERSONA_p{9300}/)
 })
 
 test('ativação persiste por cwd apenas para sessões principais do mesmo escopo', async () => {
