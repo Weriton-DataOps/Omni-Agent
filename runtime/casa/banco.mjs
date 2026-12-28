@@ -102,24 +102,38 @@ export function mesmoCaminho(a, b) {
 // omni.db de uma sessão por um arquivo de 2.800 bytes). Só age dentro do executor de testes do Node
 // (NODE_TEST_CONTEXT, que ele põe em cada arquivo de teste, ou --test no próprio processo); fora dele a
 // função devolve o caminho como veio, e a produção não muda. Sob teste, OMNI_CASA_BANCO fora da pasta
-// temporária do sistema é recusado antes de qualquer banco ser aberto ou criado.
+// temporária do sistema, pelo caminho real (junction e symlink resolvidos), é recusado antes de qualquer
+// banco ser aberto ou criado.
 export const ERRO_TESTE_BANCO_FORA_DO_TEMP = 'OMNI_TESTE_BANCO_FORA_DO_TEMP'
 
 function sobTesteDoNode() {
   return typeof process.env.NODE_TEST_CONTEXT === 'string' || process.execArgv.includes('--test')
 }
 
-function dentroDoTemporario(caminho) {
-  const raizes = [resolve(tmpdir())]
-  try {
-    raizes.push(realpathSync.native(tmpdir()))
-  } catch {
-    // Sem o caminho real, vale o resolvido.
+// O caminho real, não o léxico: junction ou symlink dentro do temporário que aponta para fora não passa.
+// O caminho ainda não existe por inteiro (o banco nasce depois): resolve o maior ancestral que existe e
+// junta o resto. Sem nenhum ancestral resolvível, devolve null (recusa).
+function caminhoReal(caminho) {
+  let atual = resolve(caminho)
+  const resto = []
+  for (;;) {
+    try {
+      return join(realpathSync.native(atual), ...resto)
+    } catch (erro) {
+      const pai = dirname(atual)
+      if (!['ENOENT', 'ENOTDIR'].includes(erro?.code) || pai === atual) return null
+      resto.unshift(basename(atual))
+      atual = pai
+    }
   }
-  return raizes.some((raiz) => {
-    const dentro = relative(raiz, caminho)
-    return dentro !== '' && !isAbsolute(dentro) && dentro.split(sep)[0] !== '..'
-  })
+}
+
+function dentroDoTemporario(caminho) {
+  const raiz = caminhoReal(tmpdir())
+  const real = caminhoReal(caminho)
+  if (!raiz || !real) return false
+  const dentro = relative(raiz, real)
+  return dentro !== '' && !isAbsolute(dentro) && dentro.split(sep)[0] !== '..'
 }
 
 function guardaDeTeste(caminho) {
