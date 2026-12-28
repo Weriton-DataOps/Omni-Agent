@@ -33,12 +33,12 @@ const frases = (texto) => normal(texto).split(/(?<=[.;])\s+|\n+/u).map((item) =>
 // Teto do bloco de autoridade (fronteira + as duas linhas de autoridade do fechamento). 7595bde: 545; 0.47.5 antes
 // da revisão: 537. A cláusula do ok já concedido levou a 458 + 80 + 89 = 627; mais que isso tira o briefing de
 // falha do turno de despacho com espaço (folga medida de 110 caracteres; costura EN2.2 × EN1.2).
-const BLOCO_DE_AUTORIDADE_MAXIMO = 627
+const BLOCO_DE_AUTORIDADE_MAXIMO = 590
 const LINHAS_DE_AUTORIDADE_DO_FECHAMENTO = ['authorized-work-stays', 'ask-only-when-needed']
 
 const FAIXA_LIVRE = ['sem perguntar', 'leitura', 'analise', 'trabalho local', 'reversivel', 'sem exposicao']
 const PEDE_OK_DO_DONO = ['producao', 'push', 'publicacao', 'credencial', 'gasto', 'mensagem a terceiro', 'privilegio']
-const OK_JA_CONCEDIDO = /mas o ok dele ja dado, vigente e no escopo do efeito \(inclusive a rotina da missao que ele autorizou\) nao se repete/
+const OK_JA_CONCEDIDO = /salvo ok dele ja dado, vigente e no escopo do efeito \(inclusive rotina da missao\)/
 const CANAL_COMO_CONCESSAO = [
   ['origem verificada como fonte', /origem verificada/],
   ['fonte que o avaliador le', /fontes? que o avaliador le/],
