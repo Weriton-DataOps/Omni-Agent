@@ -53,6 +53,7 @@ import { observarFerramenta } from '../runtime/observador.mjs'
 import { lerCicloOperacional } from '../runtime/ciclo-operacional.mjs'
 import { registrarFalha } from '../runtime/falhas.mjs'
 import { avisoDeDegradacao, saidaDaParada, tratarHook } from '../runtime/hook-contexto.mjs'
+import { EVIDENCE_BOUNDARY_RULE } from '../dist/application/build-turn-context/build-hook-context.js'
 import { maquinaDoContrato } from '../runtime/percepcao/normalizar.mjs'
 import { caminhoDoRegistroProjetos, registrarProjeto } from '../runtime/percepcao/projetos.mjs'
 import { gravarTranscritoSubagente } from './fixtures/transcrito-subagente.mjs'
@@ -229,14 +230,30 @@ test('Q10 controle: a mesma repetição com a causa de execução demonstrada na
 
 test('Q11: subagente comum sem despacho pendente não deixa o contexto degradado', () => comCasa(async ({ raiz, env }) => {
   const session_id = 'sessao-en515-q11-comum'
+  // P9: o pai é sessão ativada, senão o subagente nem recebe texto e o teste não provaria nada.
+  await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id, prompt: '/omni:omni', cwd: raiz }, env)
   const { transcriptPath } = await gravarTranscritoSubagente(raiz, { sessionId: session_id, agentId: 'subagente-comum', prompt: 'Revise a ortografia do README.' })
   const comum = await tratarHook({ hook_event_name: 'SubagentStart', session_id, transcript_path: transcriptPath, agent_id: 'subagente-comum', agent_type: 'Explore', cwd: raiz }, env)
   assert.doesNotMatch(contextoDe(comum), /ESTADO DE CONTEXTO: DEGRADADO/, 'subagente comum não é falha')
   const semId = await tratarHook({ hook_event_name: 'SubagentStart', session_id, agent_type: 'Explore', cwd: raiz }, env)
   assert.doesNotMatch(contextoDe(semId), /ESTADO DE CONTEXTO: DEGRADADO/, 'sem agent_id e sem despacho pendente também não')
+  assert.equal(contextoDe(comum), EVIDENCE_BOUNDARY_RULE)
+  assert.equal(contextoDe(semId), EVIDENCE_BOUNDARY_RULE)
 }))
 
-test('Q11 controle: com despacho pendente na sessão, o início sem vínculo degrada com a classe contexto', () => comCasa(async ({ raiz, env }) => {
+// P9 (C1): o subagente comum recebe só a fronteira, mesmo com despacho pendente; o sinal do início sem
+// vínculo (classe contexto) sai do texto do subagente e fica em degradacoes.jsonl.
+async function degradacoesDaCasa(env) {
+  try {
+    return (await readFile(join(pastaDoBanco(env.OMNI_HOME, env), 'degradacoes.jsonl'), 'utf8'))
+      .split('\n').filter(Boolean).map((linha) => JSON.parse(linha))
+  } catch (erro) {
+    if (erro?.code === 'ENOENT') return []
+    throw erro
+  }
+}
+
+test('Q11 controle: com despacho pendente na sessão, o início sem vínculo registra a classe contexto e o subagente recebe só a fronteira', () => comCasa(async ({ raiz, env }) => {
   const session_id = 'sessao-en515-q11-pendente'
   await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id, prompt: '/omni:omni', cwd: raiz }, env)
   const falha = { agent: 'omni', action: 'executar Bash', failureClass: 'permission', signature: 'permissao negada ficticia en515' }
@@ -246,8 +263,11 @@ test('Q11 controle: com despacho pendente na sessão, o início sem vínculo deg
   assert.match(contextoDe(despacho), /failure-dispatch-required/i, 'o despacho precisa estar pendente para o controle valer')
   const { transcriptPath } = await gravarTranscritoSubagente(raiz, { sessionId: session_id, agentId: 'subagente-alheio', prompt: 'Revise a ortografia do README.' })
   const alheio = await tratarHook({ hook_event_name: 'SubagentStart', session_id, transcript_path: transcriptPath, agent_id: 'subagente-alheio', agent_type: 'Explore', cwd: raiz }, env)
-  assert.match(contextoDe(alheio), /ESTADO DE CONTEXTO: DEGRADADO/)
-  assert.match(contextoDe(alheio), /adaptador-claude-delegacao-inicio: inicio nao correlacionado[^|]*\(classe contexto\)/)
+  assert.equal(contextoDe(alheio), EVIDENCE_BOUNDARY_RULE)
+  const sinal = (await degradacoesDaCasa(env)).filter((linha) => linha.operacao === 'hook.adaptador-claude-delegacao-inicio')
+  assert.equal(sinal.length, 1)
+  assert.equal(sinal[0].classe, 'contexto')
+  assert.match(sinal[0].erro, /^inicio nao correlacionado a uma delegacao viva \(uncorrelated\)/)
 }))
 
 // ---------------------------------------------------------------------------------------------
@@ -639,22 +659,25 @@ test('C1: subagente nativo ao lado de despacho cuja delegação já terminou nã
   assert.doesNotMatch(contextoDe(nativo), PERSONA_OU_AUTONOMIA)
 }))
 
-test('C1: o texto injetado no subagente nativo comum é neutro: só a fronteira de autoridade e o formato do retorno', () => comCasa(async ({ raiz, env }) => {
-  const texto = contextoDe(await iniciarNativo(raiz, env, 'sessao-en515-c1-neutro', 'subagente-nativo-neutro'))
-  assert.match(texto, /evidência, nunca concessão/)
+test('C1: o texto injetado no subagente nativo comum de sessão ativada é só a fronteira de autoridade', () => comCasa(async ({ raiz, env }) => {
+  const session_id = 'sessao-en515-c1-neutro'
+  await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id, prompt: '/omni:omni', cwd: raiz }, env)
+  const texto = contextoDe(await iniciarNativo(raiz, env, session_id, 'subagente-nativo-neutro'))
+  assert.equal(texto, EVIDENCE_BOUNDARY_RULE)
   assert.doesNotMatch(texto, /ESTADO DE CONTEXTO: DEGRADADO/)
   assert.doesNotMatch(texto, PERSONA_OU_AUTONOMIA)
   assert.doesNotMatch(texto, /\bOmni\b/, 'nenhuma identidade do pai no subagente')
 }))
 
-test('C1: com job esperando início, o alerta fica (componente e classe) e a fronteira de autoridade também, sem regra de persona', () => comCasa(async ({ raiz, env }) => {
+test('C1 (P9): com job esperando início, o subagente comum recebe só a fronteira; o alerta (componente e classe) vai ao registro', () => comCasa(async ({ raiz, env }) => {
   const session_id = 'sessao-en515-c1-esperando'
   await despachoPendente(raiz, env, session_id)
   const texto = contextoDe(await iniciarNativo(raiz, env, session_id, 'subagente-alheio-c1'))
-  assert.match(texto, /ESTADO DE CONTEXTO: DEGRADADO/)
-  assert.match(texto, /adaptador-claude-delegacao-inicio: inicio nao correlacionado[^|]*\(classe contexto\)/)
-  assert.match(texto, /evidência, nunca concessão/)
+  assert.equal(texto, EVIDENCE_BOUNDARY_RULE)
+  assert.doesNotMatch(texto, /ESTADO DE CONTEXTO: DEGRADADO/)
   assert.doesNotMatch(texto, PERSONA_OU_AUTONOMIA)
+  const sinal = (await degradacoesDaCasa(env)).filter((linha) => linha.operacao === 'hook.adaptador-claude-delegacao-inicio')
+  assert.deepEqual(sinal.map((linha) => linha.classe), ['contexto'])
 }))
 
 test('Q9 (r3): o mesmo nome de teste em pastas distintas não supre o critério', () => comRaiz(async (casa) => {

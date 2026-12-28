@@ -26,6 +26,7 @@ import {
   prepararDelegacao
 } from '../runtime/ciclo-operacional.mjs'
 import { briefingDoContexto, gravarTranscritoSubagente } from './fixtures/transcrito-subagente.mjs'
+import { EVIDENCE_BOUNDARY_RULE } from '../dist/application/build-turn-context/build-hook-context.js'
 
 const hookCli = fileURLToPath(new URL('../runtime/hook-contexto.mjs', import.meta.url))
 
@@ -1175,6 +1176,84 @@ test('EN5.10 · V28: PermissionDenied do host vira item da fila e nunca pede nov
     assert.match(fila[0].reason, /classificador/)
     const falhas = await lerFalhas(env.OMNI_HOME)
     assert.equal((falhas.patterns ?? []).some((item) => item.status === 'candidate'), false, 'recusa não vira padrão a corrigir')
+  } finally {
+    await rm(raiz, { recursive: true, force: true })
+  }
+})
+
+// P9 (C1), guardas C.4(a): conta os caracteres que o hook injeta (additionalContext e motivo de bloqueio).
+const caracteresInjetados = (saida) =>
+  String(saida?.hookSpecificOutput?.additionalContext ?? '').length + String(saida?.reason ?? '').length
+
+test('P9 guarda 1: numa sessão NÃO ativada, cada evento do hook injeta 0 caractere', async () => {
+  const { raiz, env } = await ambiente()
+  const session_id = 'sessao-comum-nao-ativada-p9'
+  const base = { session_id, cwd: raiz }
+  const eventos = [
+    { hook_event_name: 'SessionStart', source: 'startup' },
+    { hook_event_name: 'SessionStart', source: 'resume' },
+    { hook_event_name: 'UserPromptSubmit', prompt: 'liste os arquivos desta pasta' },
+    { hook_event_name: 'UserPromptExpansion', command_name: 'outro-comando' },
+    { hook_event_name: 'PreToolUse', tool_name: 'Skill', tool_input: { skill: 'outra-skill' } },
+    { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 'ferramenta-p9-1', tool_input: { command: 'ls' }, tool_response: { stdout: 'ok' } },
+    { hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_use_id: 'ferramenta-p9-2', tool_input: { command: 'ls' }, error: 'Exit code 1' },
+    { hook_event_name: 'PermissionDenied', tool_name: 'Bash', tool_input: { command: 'ls' }, reason: 'negado' },
+    { hook_event_name: 'SubagentStart', agent_id: 'subagente-comum-p9', agent_type: 'Explore' },
+    { hook_event_name: 'SubagentStart', agent_type: 'Explore' },
+    { hook_event_name: 'SubagentStop', agent_id: 'subagente-comum-p9', agent_type: 'Explore', last_assistant_message: 'feito' },
+    { hook_event_name: 'PostToolUse', agent_id: 'subagente-comum-p9', agent_type: 'Explore', tool_name: 'Read', tool_use_id: 'ferramenta-p9-3', tool_input: {}, tool_response: {} },
+    { hook_event_name: 'TaskCompleted', task_id: 'tarefa-p9', task_subject: 'tarefa ficticia' },
+    { hook_event_name: 'Stop', stop_hook_active: false },
+    { hook_event_name: 'StopFailure' },
+    { hook_event_name: 'SessionEnd', reason: 'other' }
+  ]
+  try {
+    const contagem = []
+    for (const evento of eventos) {
+      const saida = await tratarHook({ ...base, ...evento }, env)
+      contagem.push([evento.hook_event_name, caracteresInjetados(saida)])
+    }
+    assert.deepEqual(contagem.filter(([, chars]) => chars !== 0), [], 'nenhum evento injeta texto em sessão comum')
+    assert.equal(contagem.reduce((total, [, chars]) => total + chars, 0), 0)
+    assert.equal(contagem.length, eventos.length)
+  } finally {
+    await rm(raiz, { recursive: true, force: true })
+  }
+})
+
+test('P9 guarda 2: num subagente comum de sessão ativada, os caracteres injetados são exatamente a fronteira', async () => {
+  const { raiz, env } = await ambiente()
+  const session_id = 'sessao-ativada-p9'
+  try {
+    await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id, prompt: '/omni:omni', cwd: raiz }, env)
+    const { transcriptPath } = await gravarTranscritoSubagente(raiz, { sessionId: session_id, agentId: 'subagente-comum-p9', prompt: 'Resuma o arquivo de exemplo.' })
+    const comAgente = await tratarHook({ hook_event_name: 'SubagentStart', session_id, transcript_path: transcriptPath, agent_id: 'subagente-comum-p9', agent_type: 'Explore', cwd: raiz }, env)
+    const semAgente = await tratarHook({ hook_event_name: 'SubagentStart', session_id, agent_type: 'Explore', cwd: raiz }, env)
+    for (const saida of [comAgente, semAgente]) {
+      assert.equal(saida.hookSpecificOutput.hookEventName, 'SubagentStart')
+      assert.equal(saida.hookSpecificOutput.additionalContext, EVIDENCE_BOUNDARY_RULE)
+      assert.equal(caracteresInjetados(saida), EVIDENCE_BOUNDARY_RULE.length)
+    }
+  } finally {
+    await rm(raiz, { recursive: true, force: true })
+  }
+})
+
+test('P9: o executor despachado ainda recebe o texto dele (fronteira e instruções de retorno), maior que a fronteira', async () => {
+  const { raiz, env } = await ambiente()
+  const session_id = 'sessao-executor-p9'
+  try {
+    await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id, prompt: '/omni:omni', cwd: raiz }, env)
+    const falha = { agent: 'omni', action: 'executar Bash', failureClass: 'permission', signature: 'permissao negada ficticia p9' }
+    for (let indice = 1; indice <= 3; indice += 1) await registrarFalha(env.OMNI_HOME, { ...falha, evidenceId: `p9-executor-${indice}` })
+    const despacho = await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id, prompt: 'continue o trabalho', agent_id: 'automacao-ociosa', agent_type: 'background-subagent', cwd: raiz }, env)
+    assert.match(despacho.hookSpecificOutput?.additionalContext ?? '', /failure-dispatch-required/i)
+    // Como no host: o SubagentStart do executor chega antes do transcrito dele (início adiado).
+    const inicio = await tratarHook({ hook_event_name: 'SubagentStart', session_id, transcript_path: join(raiz, `${session_id}.jsonl`), agent_id: 'executor-p9', agent_type: 'general-purpose', cwd: raiz }, env)
+    const texto = inicio.hookSpecificOutput.additionalContext
+    assert.ok(texto.startsWith(EVIDENCE_BOUNDARY_RULE))
+    assert.match(texto, /Escreva em português/)
+    assert.ok(caracteresInjetados(inicio) > EVIDENCE_BOUNDARY_RULE.length)
   } finally {
     await rm(raiz, { recursive: true, force: true })
   }
