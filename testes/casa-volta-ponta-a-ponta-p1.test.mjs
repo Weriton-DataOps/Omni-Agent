@@ -9,19 +9,18 @@
 //     quatro bancos ficam byte a byte iguais e no esquema da N+1, e o gravado depois da migração continua
 //     vivo. Cumpre o critério, pela recusa. O modo importar do .ps1 não repassa --substituir e recusa
 //     casa-existente, sem mudar nada.
-//  2. exportar antes e `executor importar --substituir` depois (manual, pelo executor): restaura a foto e
-//     o que a N+1 gravou depois da migração sai do banco vivo, calado (fica só no backup antes-de-importar).
-//     Não cumpre: fixado como `todo` com a asserção exata.
-//  3. voltarVersao da porta de ativação (sem chamador hoje; é a que o RL-20 liga): restaura a foto da trava,
-//     diz voltou/preparado sem recuperação necessária, e o gravado depois da migração fica só em
-//     depois-da-ativacao-*. Não cumpre: `todo` com a asserção exata.
-//  4. Quiescência: uma conexão de escrita aberta pela versão antiga antes da migração. Durante: ociosa, ela
-//     não segura a migração; com transação aberta, a migração recusa ocupada, sem efeito. Depois: a conexão
-//     antiga continua achando o banco em dia e grava no banco migrado (só conexão nova abre só leitura).
-//     A segunda parte é `todo` com a asserção exata.
+//  2. exportar antes e `executor importar --substituir` depois (manual, pelo executor): com o banco da casa
+//     numa migração que a N não conhece, recusa casa-mais-nova (saída 3) antes de mover qualquer coisa; o
+//     gravado pela N+1 segue vivo. Cumpre, pela recusa.
+//  3. voltarVersao da porta de ativação (sem chamador hoje; é a que o RL-20 liga): a partir de aplicado, com
+//     o banco diferente do assentado em aplicado, recusa gravado-depois-da-ativacao sem mover nada; sem
+//     escrita depois da ativação, volta pela foto da trava. Cumpre, pela recusa.
+//  4. Quiescência: uma conexão de escrita aberta pela versão antiga antes da migração, em transação ou
+//     ociosa, faz a migração recusar ocupada (conexão aberta), sem efeito; fechada, a retomada migra. A
+//     conexão antiga nunca fica "em dia" num banco migrado.
 //
-// Casa, base, origem, APPDATA e LOCALAPPDATA temporários; nenhum OMNI_* do ambiente real passa. Nenhum
-// mecanismo novo: as menores mudanças estão no relatório da prova.
+// Casa, base, origem, APPDATA e LOCALAPPDATA temporários; nenhum OMNI_* do ambiente real passa. Os
+// gestos de descarte (voltar perdendo de propósito o gravado pela N+1) não existem: são decisão do dono.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -37,7 +36,7 @@ import { registrarDespacho } from '../runtime/casa/loja-despachos.mjs'
 import { listarInstalados } from '../runtime/casa/loja-nucleo.mjs'
 import { migrarPelaPorta } from '../runtime/casa/migracao-pela-porta.mjs'
 import { rodarExecutor } from '../runtime/executor.mjs'
-import { ativarVersao, voltarVersao } from '../runtime/porta-ativacao.mjs'
+import { ativarVersao, caminhoDaContencao, lerEstadoDaAtivacao, voltarVersao } from '../runtime/porta-ativacao.mjs'
 import { criarOrigem } from './fixtures/origem-selada.mjs'
 import { AUTORIDADE_DO_DONO, ENV, SHA_N, SHA_N1, instalacaoDaPorta, versoesELinhas } from './fixtures/porta-versao-falsa.mjs'
 
@@ -223,9 +222,7 @@ function versaoNovaMigraEGrava(env, pasta) {
   return r
 }
 
-test('P1 · volta por exportar e importar --substituir: preserva o gravado pela N+1 depois da migração, ou recusa sem mudar nada', {
-  todo: 'P1: a importação com --substituir restaura a foto e tira calada do banco vivo o que a N+1 gravou depois da migração (fica só no backup antes-de-importar-*); menor mudança no relatório p1-volta-au03-rl20.md'
-}, async (t) => {
+test('P1 · volta por exportar e importar --substituir: preserva o gravado pela N+1 depois da migração, ou recusa sem mudar nada', async (t) => {
   const { casa, env, pasta, arquivo } = casaIsolada(t)
   assert.equal((await executor(['instalar'], env)).codigo, 0)
   gravarDespacho(casa, env, 'legitimo-em-N')
@@ -240,6 +237,14 @@ test('P1 · volta por exportar e importar --substituir: preserva o gravado pela 
   const recusou = importado.codigo !== 0 && hash(arquivo) === hashAntes && estadoDoBanco(arquivo, MIGRACOES_OMNI, env).estado === MAIS_NOVO
   assert.ok(preservou || recusou,
     `volta com perda calada: saída ${importado.codigo}, despachos vivos ${JSON.stringify(vivos)}; o gravado depois da migração ficou só em ${importado.json?.backup}`)
+  if (recusou) {
+    // A recusa diz o motivo e não deixa backup nem pasta nova: nada foi movido.
+    assert.equal(importado.codigo, 3)
+    assert.equal(importado.json?.codigo, 'casa-mais-nova')
+    assert.match(importado.json?.erro ?? '', /omni\.db.*nada mudou/)
+    assert.deepEqual(readdirSync(pasta).filter((nome) => nome.startsWith('antes-de-importar-')), [])
+    assert.deepEqual(linhasFuturas(arquivo), ['gravado pela N+1'])
+  }
 })
 
 // --- 3. a volta da porta de ativação ---------------------------------------------------------------
@@ -248,9 +253,7 @@ const V1 = Object.freeze({ versao: 1, nome: 'notas', sql: 'CREATE TABLE notas (i
 const V2 = Object.freeze({ versao: 2, nome: 'etiqueta', sql: 'ALTER TABLE notas ADD COLUMN etiqueta TEXT' })
 const soOmni = (migracoes) => ({ omni: { arquivo: 'omni.db', migracoes } })
 
-test('P1 · volta pela porta de ativação depois de aplicado: preserva o gravado pela N+1 depois da migração, ou recusa sem mudar nada', {
-  todo: 'P1: voltarVersao restaura a foto da trava e diz voltou/preparado sem recuperação necessária; o gravado depois da migração sai do banco vivo e fica só em depois-da-ativacao-*; menor mudança no relatório p1-volta-au03-rl20.md'
-}, async (t) => {
+test('P1 · volta pela porta de ativação depois de aplicado: preserva o gravado pela N+1 depois da migração, ou recusa sem mudar nada', async (t) => {
   const { base, casa, pastaBanco } = await instalacaoDaPorta(t, { velha: soOmni([V1]), nova: soOmni([V1, V2]) })
   const arquivo = join(pastaBanco, 'omni.db')
   comBanco(arquivo, [V1], (db) => db.prepare("INSERT INTO notas (texto) VALUES ('em-N')").run(), ENV)
@@ -266,6 +269,31 @@ test('P1 · volta pela porta de ativação depois de aplicado: preserva o gravad
   assert.ok(preservou || recusou,
     `volta com perda calada: voltou ${volta.voltou}, estado ${volta.estado}, recuperação necessária ${volta.recuperacaoNecessaria}; notas vivas ${JSON.stringify(vivas)}; o gravado depois da migração ficou só em ${volta.banco?.preservado}`)
   assert.ok(existsSync(join(base, 'versoes', SHA_N)))
+  if (recusou) {
+    // A recusa diz o motivo e não mexe em nada: item em aplicado, ponteiro na N+1, sem contenção e sem
+    // depois-da-ativacao-*.
+    assert.deepEqual([volta.recusado, volta.motivo, volta.bancos], [true, 'gravado-depois-da-ativacao', ['omni.db']])
+    assert.deepEqual(volta.passos, [])
+    assert.equal((await lerEstadoDaAtivacao(base)).item.estado, 'aplicado')
+    assert.equal(JSON.parse(readFileSync(join(base, 'versoes', 'atual.json'), 'utf8')).sha, SHA_N1)
+    assert.equal(existsSync(caminhoDaContencao(base)), false)
+    assert.deepEqual(readdirSync(pastaBanco).filter((nome) => nome.startsWith('depois-da-ativacao-')), [])
+  }
+})
+
+test('P1 · volta pela porta de ativação depois de aplicado, sem escrita depois da ativação: volta pela foto da trava (a guarda não barra a volta limpa)', async (t) => {
+  const { base, casa, pastaBanco } = await instalacaoDaPorta(t, { velha: soOmni([V1]), nova: soOmni([V1, V2]) })
+  const arquivo = join(pastaBanco, 'omni.db')
+  comBanco(arquivo, [V1], (db) => db.prepare("INSERT INTO notas (texto) VALUES ('em-N')").run(), ENV)
+  const ativada = await ativarVersao({ base, casa, env: ENV, sha: SHA_N1, autoridade: AUTORIDADE_DO_DONO, migrar: migrarPelaPorta })
+  assert.equal(ativada.estado, 'aplicado', JSON.stringify(ativada.passos ?? ativada))
+  assert.equal(typeof (await lerEstadoDaAtivacao(base)).item.bancoAplicado?.['omni.db'], 'string', 'aplicado guarda o hash assentado')
+  // Só leitura pela N+1 depois da ativação: não é escrita.
+  assert.deepEqual(versoesELinhas(arquivo, 'notas', 'texto').linhas, ['em-N'])
+
+  const volta = await voltarVersao({ base, casa, env: ENV, autoridade: AUTORIDADE_DO_DONO })
+  assert.deepEqual([volta.voltou, volta.estado, volta.recuperacaoNecessaria], [true, 'preparado', false], JSON.stringify(volta))
+  assert.deepEqual(versoesELinhas(arquivo, 'notas', 'texto').linhas, ['em-N'])
 })
 
 // --- 4. quiescência: a conexão de escrita da versão antiga, aberta antes da migração ---------------
@@ -274,7 +302,7 @@ function fechar(db) {
   try { db.close() } catch { /* já fechada */ }
 }
 
-test('P1 · quiescência durante a migração: a conexão de escrita da versão antiga ociosa não segura a migração; com transação aberta, a migração recusa ocupada sem efeito e a retomada migra', (t) => {
+test('P1 · quiescência durante a migração: a conexão de escrita da versão antiga, em transação ou ociosa, faz a migração recusar ocupada sem efeito; fechada ela, a retomada migra', (t) => {
   const { casa, env, pasta, arquivo } = casaIsolada(t)
   migrarBancosDaCasa({ pastaBanco: pasta, env })
   gravarDespacho(casa, env, 'legitimo-em-N')
@@ -286,18 +314,45 @@ test('P1 · quiescência durante a migração: a conexão de escrita da versão 
   }
 })
 
+// A recusa prova conteúdo igual, não bytes iguais: a prova da quiescência que passa (sair do WAL e voltar)
+// muda o cabeçalho do arquivo sem mudar o que ele guarda. Esquema e linhas de cada tabela, só leitura.
+function conteudoDoBanco(arquivo) {
+  const { DatabaseSync } = banco.carregarSqlite()
+  const db = new DatabaseSync(arquivo, { readOnly: true })
+  try {
+    const objetos = db.prepare('SELECT type, name, sql FROM sqlite_master ORDER BY type, name').all()
+    const linhas = objetos.filter((o) => o.type === 'table')
+      .map((o) => [o.name, db.prepare(`SELECT * FROM "${o.name}" ORDER BY rowid`).all()])
+    return JSON.stringify({ esquema: objetos.map((o) => [o.type, o.name, o.sql]), linhas })
+  } finally {
+    db.close()
+  }
+}
+
+const ocupadoSemEfeito = (erro) => erro?.code === 'OMNI_BANCO_OCUPADO' && erro.semEfeito === true
+
 function quiescenciaDurante({ casa, env, pasta, arquivo, antiga }) {
   assert.equal(situacaoDoEsquema(antiga).estado, banco.ESQUEMA_EM_DIA, 'a versão antiga abriu para escrita')
+  const conteudoAntes = conteudoDoBanco(arquivo)
+  const semFoto = () => readdirSync(pasta).filter((nome) => nome.startsWith('antes-da-migracao-'))
 
-  // Escrita em curso na conexão antiga: a migração espera o prazo da trava e recusa, sem mudar nenhum banco.
+  // Escrita em curso na conexão antiga: a migração recusa ocupada, sem mudar nenhum banco.
   antiga.exec('BEGIN IMMEDIATE')
-  assert.throws(() => migrarBancosDaCasa({ pastaBanco: pasta, bancos: DA_VERSAO_NOVA, env, agora: '2026-12-27T10:00:00.000Z' }),
-    (erro) => erro.code === 'OMNI_BANCO_OCUPADO' && erro.semEfeito === true)
+  assert.throws(() => migrarBancosDaCasa({ pastaBanco: pasta, bancos: DA_VERSAO_NOVA, env, agora: '2026-12-27T10:00:00.000Z' }), ocupadoSemEfeito)
   antiga.exec('COMMIT')
   assert.equal(estadoDoBanco(arquivo, MIGRACOES_OMNI, env).estado, banco.ESQUEMA_EM_DIA, 'nada migrou')
-  assert.deepEqual(readdirSync(pasta).filter((nome) => nome.startsWith('antes-da-migracao-')), [], 'sem trava, sem foto')
+  assert.deepEqual(semFoto(), [], 'sem trava, sem foto')
 
-  // Ociosa (aberta, fora de transação): a migração não pergunta por ela e passa, com a foto antes do DDL.
+  // Ociosa (aberta, fora de transação): também segura. Seguir com ela aberta seria deixá-la "em dia" num
+  // banco migrado; a migração recusa com o motivo, sem foto e sem mudar o conteúdo.
+  assert.throws(() => migrarBancosDaCasa({ pastaBanco: pasta, bancos: DA_VERSAO_NOVA, env, agora: '2026-12-27T10:00:30.000Z' }),
+    (erro) => ocupadoSemEfeito(erro) && erro.motivo === 'conexao-aberta' && /Feche o Omni/.test(erro.message))
+  assert.equal(estadoDoBanco(arquivo, MIGRACOES_OMNI, env).estado, banco.ESQUEMA_EM_DIA, 'nada migrou com a ociosa')
+  assert.equal(conteudoDoBanco(arquivo), conteudoAntes, 'as recusas não mudaram o conteúdo')
+  assert.deepEqual(semFoto(), [], 'sem prova, sem foto')
+
+  // A versão antiga fecha a conexão: a retomada migra, com a foto antes do DDL.
+  fechar(antiga)
   const migrou = migrarBancosDaCasa({ pastaBanco: pasta, bancos: DA_VERSAO_NOVA, env, agora: '2026-12-27T10:01:00.000Z' })
   assert.deepEqual(migrou.bancos.omni.aplicadas, [FUTURA.versao])
   assert.ok(existsSync(join(migrou.backup, 'omni.db')))
@@ -306,9 +361,7 @@ function quiescenciaDurante({ casa, env, pasta, arquivo, antiga }) {
   assert.throws(() => gravarDespacho(casa, env, 'conexao-nova-da-versao-antiga'), /readonly/i)
 }
 
-test('P1 · quiescência depois da migração: a conexão de escrita aberta pela versão antiga antes da migração não grava no banco migrado (ou a migração recusa por conexão aberta)', {
-  todo: 'P1: a migração não exige quiescência (exigirQuiescencia só é chamada pela importação) e a conexão antiga, conferida só na abertura, segue em-dia e grava no banco da N+1; menor mudança no relatório p1-volta-au03-rl20.md'
-}, (t) => {
+test('P1 · quiescência depois da migração: a conexão de escrita aberta pela versão antiga antes da migração não grava no banco migrado (ou a migração recusa por conexão aberta)', (t) => {
   const { casa, env, pasta, arquivo } = casaIsolada(t)
   migrarBancosDaCasa({ pastaBanco: pasta, env })
   gravarDespacho(casa, env, 'legitimo-em-N')
@@ -328,8 +381,11 @@ function quiescenciaDepois({ casa, env, pasta, arquivo, antiga }) {
     migracao = erro
   }
   if (migracao instanceof Error) {
-    assert.equal(migracao.code, 'OMNI_BANCO_COM_CONEXAO', `a migração recusou por outro motivo: ${migracao.message}`)
+    assert.ok(ocupadoSemEfeito(migracao) && migracao.motivo === 'conexao-aberta', `a migração recusou por outro motivo: ${migracao.code} ${migracao.message}`)
     assert.equal(estadoDoBanco(arquivo, MIGRACOES_OMNI, env).estado, banco.ESQUEMA_EM_DIA, 'recusa sem efeito')
+    assert.deepEqual(readdirSync(pasta).filter((nome) => nome.startsWith('antes-da-migracao-')), [], 'sem foto')
+    // A conexão antiga segue na versão dela, num banco da versão dela: gravar ali é legítimo.
+    registrarDespacho(antiga, { agente: 'agente-sintetico', execucao: 'pela-conexao-antiga-no-banco-dela' }, { maquina: 'maquina-sintetica' })
     return
   }
   let escrita
@@ -342,3 +398,36 @@ function quiescenciaDepois({ casa, env, pasta, arquivo, antiga }) {
   assert.ok(escrita instanceof Error && /readonly|OMNI_BANCO_MAIS_NOVO/i.test(`${escrita.code} ${escrita.message}`),
     `a conexão antiga (situação ${situacaoDoEsquema(antiga)?.estado}) ${escrita === 'gravou' ? 'gravou' : `falhou por outro motivo: ${escrita?.message}`} no banco na migração ${FUTURA.versao}; despachos ${JSON.stringify(despachos(casa, env))}`)
 }
+
+// --- 5. o passo casa do instalador com o Omni em uso --------------------------------------------------
+
+// O instalador (omni-instalar.ps1, passo casa) chama `executor instalar` da versão nova. Com uma conexão da
+// versão em uso aberta no banco que vai migrar, o executor recusa com o motivo no JSON (saída 3, que o passo
+// casa mostra antes do ponteiro), sem matar processo, sem gravar degradação e sem mudar o conteúdo.
+test('P1 · instalador com o Omni em uso: o executor instalar recusa a migração com conexão viva (saída 3, motivo no JSON), sem matar nada nem mudar o banco', async (t) => {
+  const { casa, env, pasta, arquivo } = casaIsolada(t)
+  const anteriores = MIGRACOES_OMNI.slice(0, -1)
+  comBanco(arquivo, anteriores, (db) => registrarDespacho(db, { agente: 'agente-sintetico', execucao: 'da-versao-em-uso' }, { maquina: 'maquina-sintetica' }), env)
+  const emUso = banco.abrirBanco(arquivo, anteriores, env) // a versão em uso: em dia para ela, aberta para escrita
+  try {
+    assert.equal(situacaoDoEsquema(emUso).estado, banco.ESQUEMA_EM_DIA)
+    const conteudoAntes = conteudoDoBanco(arquivo)
+    const recusa = await executor(['instalar'], env)
+    assert.equal(recusa.codigo, 3, recusa.erro)
+    assert.deepEqual([recusa.json?.ok, recusa.json?.codigo, recusa.json?.motivo, recusa.json?.semEfeito], [false, 'OMNI_BANCO_OCUPADO', 'conexao-aberta', true])
+    assert.match(recusa.json?.erro ?? '', /Outra conexão está aberta em omni\.db .*Feche o Omni e tente de novo/)
+    assert.equal(estadoDoBanco(arquivo, MIGRACOES_OMNI, env).estado, banco.MIGRACAO_PENDENTE, 'nada migrou')
+    assert.equal(conteudoDoBanco(arquivo), conteudoAntes, 'o conteúdo é o mesmo')
+    assert.equal(existsSync(join(pasta, 'degradacoes.jsonl')), false, 'recusa, não falha inesperada')
+    assert.deepEqual(readdirSync(pasta).filter((nome) => nome.startsWith('antes-da-migracao-')), [], 'sem foto')
+    // Ninguém foi morto: a conexão em uso segue viva e grava no banco da versão dela.
+    registrarDespacho(emUso, { agente: 'agente-sintetico', execucao: 'depois-da-recusa' }, { maquina: 'maquina-sintetica' })
+  } finally {
+    fechar(emUso)
+  }
+  // Fechado o Omni, o mesmo passo migra.
+  const migrou = await executor(['instalar'], env)
+  assert.equal(migrou.codigo, 0, migrou.erro)
+  assert.deepEqual(migrou.json.bancos.omni.aplicadas, [ULTIMA])
+  assert.deepEqual(despachos(casa, env), ['da-versao-em-uso', 'depois-da-recusa'])
+})

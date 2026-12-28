@@ -494,6 +494,10 @@ export function migrarBanco(arquivo, migracoes, env = process.env, { backupEm = 
     const desconhecidas = versoesDesconhecidas(db, migracoes)
     if (desconhecidas.length > 0) throw new BancoMaisNovoError(arquivo, desconhecidas, migracoes)
     if (migracoesPendentes(db, migracoes).length > 0) {
+      // P1 · Quiescência antes de migrar banco com dado: a conexão de escrita que a versão antiga abriu
+      // antes da migração foi conferida só na abertura e seguiria "em dia", gravando no esquema novo (fura
+      // o PV-12). Sem prova de que nenhuma outra conexão está aberta, recusa sem efeito (BancoOcupadoError).
+      if (!vazio) provarQuiescenciaNaConexao(db, arquivo)
       prepararConexao(db)
       // EN4.6 · Foto do backup com a trava de escrita na mão: o que ela tem é exatamente o que a migração
       // recebe; escritor que chegar depois espera o commit e grava já no esquema novo. Banco vazio não tem
@@ -509,6 +513,7 @@ export function migrarBanco(arquivo, migracoes, env = process.env, { backupEm = 
     }
     return { migracao: ultimaRegistrada(db), aplicadas, criado: vazio && aplicadas.length > 0, backup }
   } catch (erro) {
+    if (erro?.code === CONEXAO_ABERTA) throw new BancoOcupadoError(arquivo, erro, { motivo: 'conexao-aberta' })
     if ((erro?.errcode & 0xff) === SQLITE_BUSY) throw new BancoOcupadoError(arquivo, erro)
     throw erro
   } finally {
@@ -516,16 +521,65 @@ export function migrarBanco(arquivo, migracoes, env = process.env, { backupEm = 
   }
 }
 
+const CONEXAO_ABERTA = 'OMNI_BANCO_COM_CONEXAO'
+const ESPERA_QUIESCENCIA_MS = 500
+const modoDoDiario = (linha) => String(Object.values(linha ?? {})[0] ?? '').toLowerCase()
+
+// P1 · A prova da quiescência na própria conexão da migração (a de exigirQuiescencia, sem abrir outra):
+// sair do WAL só passa sem outra conexão aberta no arquivo, nem ociosa; recusado, nada mudou. Passou, o
+// -wal foi assentado no arquivo principal (o conteúdo fica, os bytes do cabeçalho mudam) e a migração põe o
+// banco de volta em WAL. Fora do WAL não há o que provar e nada a presumir: toda conexão de escrita do Omni
+// põe o banco em WAL ao abrir (prepararConexao), e só se sai do WAL sem outra conexão aberta; então banco
+// fora do WAL não tem conexão de escrita do Omni aberta (a cópia do pacote e a foto VACUUM INTO chegam assim).
+function provarQuiescenciaNaConexao(db, arquivo) {
+  if (modoDoDiario(db.prepare('PRAGMA journal_mode').get()) !== 'wal') return
+  db.exec(`PRAGMA busy_timeout = ${ESPERA_QUIESCENCIA_MS}`)
+  try {
+    const modo = modoDoDiario(db.prepare('PRAGMA journal_mode = DELETE').get())
+    if (modo !== 'delete') throw new Error(`o banco ficou em ${modo || 'modo desconhecido'}`)
+  } catch (erro) {
+    const falha = new Error(`Outra conexão ainda está aberta em ${basename(arquivo)}: ${erro?.message ?? erro}`, { cause: erro })
+    falha.code = CONEXAO_ABERTA
+    throw falha
+  } finally {
+    db.exec(`PRAGMA busy_timeout = ${ESPERA_OCUPADO_MS}`)
+  }
+}
+
+// P1 · A prova de quiescência de um banco existente, com dado e com migração pendente, sem migrar: sai do
+// WAL e volta. Banco ausente, vazio, em dia ou à frente do código não é provado aqui (a migração dele decide).
+function provarAntesDeMigrar(arquivo, migracoes, env) {
+  if (!existsSync(arquivo)) return
+  const db = abrirComEspera(carregarSqlite(env).DatabaseSync, arquivo)
+  try {
+    const { pendentes, vazio, desconhecidas } = fotografiaDoEsquema(db, migracoes)
+    if (vazio || pendentes.length === 0 || desconhecidas.length > 0) return
+    provarQuiescenciaNaConexao(db, arquivo)
+    prepararConexao(db)
+  } catch (erro) {
+    if (erro?.code === CONEXAO_ABERTA) throw new BancoOcupadoError(arquivo, erro, { motivo: 'conexao-aberta' })
+    if ((erro?.errcode & 0xff) === SQLITE_BUSY) throw new BancoOcupadoError(arquivo, erro)
+    throw erro
+  } finally {
+    fecharSemLancar(db)
+  }
+}
+
 /**
  * EN4.6 · Outro processo segurou a escrita do banco além do prazo da espera. A migração não mata trabalho
  * vivo nem força a trava: recusa, sem mudar nada (a transação nem começou), e quem chamou pode tentar de
  * novo quando o escritor soltar. Na porta de ativação isso é falha sem efeito: o item volta a preparado.
+ * P1 · `motivo: 'conexao-aberta'`: uma conexão (mesmo ociosa) segura o banco e a migração não prova a
+ * quiescência; é a mesma recusa sem efeito, com o motivo e o que fazer (fechar o Omni e tentar de novo).
  */
 export class BancoOcupadoError extends Error {
-  constructor(arquivo, causa) {
-    super(`Outro processo está gravando em ${basename(arquivo)} e não soltou a trava a tempo; a migração não mudou nada e pode ser tentada de novo.`, { cause: causa })
+  constructor(arquivo, causa, { motivo = 'trava-ocupada' } = {}) {
+    super(motivo === 'conexao-aberta'
+      ? `Outra conexão está aberta em ${basename(arquivo)} (um Omni em uso: servir, ilha ou sessão) e a migração exige o banco quieto; nada mudou. Feche o Omni e tente de novo.`
+      : `Outro processo está gravando em ${basename(arquivo)} e não soltou a trava a tempo; a migração não mudou nada e pode ser tentada de novo.`, { cause: causa })
     this.name = 'BancoOcupadoError'
     this.code = 'OMNI_BANCO_OCUPADO'
+    this.motivo = motivo
   }
 }
 
@@ -545,18 +599,33 @@ export function migrarBancosDaCasa({
   if (typeof pastaBanco !== 'string' || pastaBanco === '') throw new Error('A migração da casa exige a pasta do banco.')
   const pasta = resolve(pastaBanco)
   const pastaDoBackup = fotoEm ? resolve(fotoEm) : join(pasta, `antes-da-migracao-${String(agora).replace(/[:.]/g, '-')}`)
+  // P1 · Antes de criar ou migrar qualquer banco, a quiescência de todos os que vão migrar: conexão viva em
+  // qualquer um recusa a casa inteira sem efeito, em vez de deixar os bancos de antes já migrados. Cada
+  // migrarBanco prova de novo na própria conexão (quem abriu no intervalo também é pego).
+  for (const { arquivo, migracoes } of Object.values(bancos)) {
+    try {
+      provarAntesDeMigrar(join(pasta, arquivo), migracoes, env)
+    } catch (erro) {
+      if (erro && typeof erro === 'object') erro.semEfeito = true // nenhum banco criado nem migrado ainda
+      throw erro
+    }
+  }
   const resultado = {}
   for (const [nome, { arquivo, migracoes }] of Object.entries(bancos)) {
+    const existia = existsSync(join(pasta, arquivo))
     try {
       resultado[nome] = migrarBanco(join(pasta, arquivo), migracoes, env, {
         backupEm: backup ? join(pastaDoBackup, arquivo) : null,
         aposFoto
       })
     } catch (erro) {
-      // Banco ocupado sem nenhum banco anterior migrado nesta chamada: a casa saiu como entrou. Com algum
-      // já migrado (uma transação por banco), a recusa não é sem efeito e quem chama não pode dizer que é.
-      if (erro instanceof BancoOcupadoError) {
-        erro.semEfeito = Object.values(resultado).every((item) => item.aplicadas.length === 0)
+      // Falha sem nenhum banco anterior migrado nesta chamada: a casa saiu como entrou em conteúdo (o banco
+      // que falhou desfez a transação dele). Com algum já migrado (uma transação por banco), ou com o banco
+      // que falhou criado agora, a recusa não é sem efeito e quem chama não pode dizer que é. P1 · Vale para
+      // toda falha, não só a ocupada: a prova da quiescência muda os bytes do cabeçalho sem mudar o conteúdo,
+      // e quem chama (a porta) pergunta aqui em vez de inferir pelo hash do arquivo.
+      if (erro && typeof erro === 'object') {
+        erro.semEfeito = existia && Object.values(resultado).every((item) => item.aplicadas.length === 0)
       }
       throw erro
     }
