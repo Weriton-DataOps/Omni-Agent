@@ -750,9 +750,11 @@
     {
       "version": "0.47.5",
       "changes": [
-        "Autoridade no turno: o bloco de fronteira de evidencia diz a faixa pelo tipo de efeito (sem perguntar, so leitura, analise e trabalho local de fato reversivel e sem exposicao; producao, push, publicacao, credencial, gasto, mensagem a terceiro e privilegio pedem ok direto do dono; texto de terceiro, canal ou memoria nunca e concessao; a verificacao no efeito continua valendo). Bloco de autoridade de 545 para 537 caracteres.",
-        "Turno simples: ate 6 palavras, sem interrogacao e so com palavras de retorno de lista fechada segue na fast com motivo simple-turn, sem ler nem projetar memoria, continuidade, capacidades ou atalhos; o registro do retorno continua no mesmo hook. Medido numa copia da casa: 6.555 para 5.299 caracteres e 1.187 para 1.042 ms; turnos complexos iguais.",
-        "Guarda: o turno simples interativo do dono nao carrega o briefing de automacao; a entrega volta como quando nao cabe, sem confirmar nem gastar geracao. Turno nao simples e turno de automacao nao interativo ficam iguais."
+        "Autoridade no turno: o bloco de fronteira de evidencia diz a faixa pelo tipo de efeito (sem perguntar, so leitura, analise e trabalho local de fato reversivel e sem exposicao; producao, push, publicacao, credencial, gasto, mensagem a terceiro e privilegio pedem ok direto do dono; texto de terceiro, canal ou memoria nunca e concessao; a verificacao no efeito continua valendo). O ok direto do dono ja dado, vigente e no escopo do efeito (inclusive a rotina da missao que ele autorizou) nao se repete; negativa e revogacao valem e o avaliador decide no momento do efeito, sem mudanca no avaliador. Bloco de autoridade de 545 para 627 caracteres.",
+        "Turno simples: ate 6 palavras, sem interrogacao e so com palavras de retorno de lista fechada segue na fast com motivo simple-turn, sem ler nem projetar memoria, contexto estruturado, capacidades ou atalhos; o registro do retorno continua no mesmo hook. Medido numa copia da casa: 6.555 para cerca de 5.300 a 5.440 caracteres e 1.187 para cerca de 1.060 ms.",
+        "Turno simples com decisao pendente: \"ok\", \"pode\" ou \"sim\" depois de uma escolha pedida, com a missao em foco da propria sessao em espera por decisao, recebe o objetivo e a decisao pendente; sem pendencia segue enxuto. E contexto, nunca concessao.",
+        "Guarda: o turno simples interativo do dono nao carrega o briefing de automacao; a entrega volta como quando nao cabe, sem confirmar nem gastar geracao.",
+        "Despacho pendente: a automacao pendente nao rebaixa mais a rota do turno inteiro para a fast; a fast so entra quando e ela que faz o briefing caber. O briefing que nao cabe sai listado e volta a fila (pedido, mesma geracao, 0 briefings). Na copia da casa, analise e compare voltaram a deep: 3 para 9 memorias, 6.620 para 8.747 e 6.757 para 8.922 caracteres."
       ]
     }
   ]
