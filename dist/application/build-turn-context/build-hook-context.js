@@ -306,6 +306,7 @@ export function buildActivationContext(input) {
         { kind: 'required', id: 'activation:voice-rule', content: CRITICAL_VOICE_RULE },
         input.persistentDirection?.trim() ? { kind: 'required', id: 'activation:persistent-direction', content: input.persistentDirection, compact: completeLineCompact(input.persistentDirection, 8) } : null,
         compactableBlock('activation:degradation', input.degradation, 94, 4),
+        optionalBlock('activation:owner-rules', input.ownerRules, 90),
         {
             kind: 'required',
             id: 'activation:closing',

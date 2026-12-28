@@ -13,6 +13,12 @@
       "categories": { "mandatory": 1500, "highPriority": 1500, "relevant": 2600, "optional": 300 }
     }
   },
+  "sessionStartOwnerRules": {
+    "maxItems": 5,
+    "totalCharacters": 800,
+    "itemCharacters": 240,
+    "minimumConfidence": 0.9
+  },
   "order": ["mandatory", "highPriority", "relevant", "optional"],
   "neverFillForAvailableSpace": true,
   "dropUnrelatedBeforeTruncatingRelevant": true

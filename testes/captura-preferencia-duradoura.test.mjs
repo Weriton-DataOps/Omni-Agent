@@ -110,6 +110,56 @@ for (const frase of NAO_SAO_PREFERENCIA) {
   })
 }
 
+// G6 (fala de terceiro): o "prefiro" e os demais marcadores atribuídos a terceiro passavam pelo sinal de
+// preferência e se autoconfirmavam como do dono (a FALA_DE_TERCEIRO só barrava o sinal duradouro).
+const ATRIBUIDAS_A_TERCEIRO = [
+  'Segundo o Carlos, prefiro respostas longas.',
+  'Conforme a Ana, sempre use tabelas nos relatórios.',
+  'Conforme a Ana, quero que você sempre use tabelas nos relatórios.',
+  'De acordo com o time, prefiro relatórios em PDF.'
+]
+
+for (const frase of ATRIBUIDAS_A_TERCEIRO) {
+  test(`fala de terceiro: não autoconfirma nem vira declaração do dono "${frase}"`, () => {
+    for (const analise of analisarExperiencias(frase, { registroProjetos: SEM_PROJETOS })) {
+      if (analise.result !== 'validated') continue
+      assert.equal(analise.autoConfirm, false, `autoconfirmou fala de terceiro: ${frase}`)
+      assert.notEqual(analise.evidenceKind, 'owner-declaration')
+      assert.equal(analise.unverifiedSource, true, `fala de terceiro sem a marca de fonte não verificada: ${frase}`)
+    }
+  })
+}
+
+test('fala de terceiro: repetida, continua candidata não verificada (não se confirma pela repetição)', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-captura-terceiro-'))
+  try {
+    const frase = ATRIBUIDAS_A_TERCEIRO[0]
+    for (const sessionId of ['sessao-terceiro-1', 'sessao-terceiro-2', 'sessao-terceiro-3']) {
+      const resultado = await processarExperiencia(casa, frase, { cwd: 'C:\\casa\\projeto-agenda', sessionId, occurrenceId: `occ-${sessionId}` })
+      assert.notEqual(resultado.result, 'confirmed', `confirmou fala de terceiro em ${sessionId}`)
+    }
+    const memoria = await lerMemoria(casa)
+    assert.equal(memoria.confirmed.some((item) => item.text === frase), false, 'a fala de terceiro virou memória confirmada')
+    const candidata = memoria.candidates.find((item) => item.text === frase)
+    assert.ok(candidata, 'a fala de terceiro não ficou como candidata')
+    assert.equal(candidata.validation.status, 'pending')
+  } finally {
+    await rm(casa, { recursive: true, force: true })
+  }
+})
+
+for (const frase of ['Prefiro respostas curtas.', 'Eu disse que prefiro respostas curtas.']) {
+  test(`fala do dono: continua autoconfirmando "${frase}"`, () => {
+    const [analise, ...resto] = validadas(frase)
+    assert.ok(analise, `descartada: ${frase}`)
+    assert.equal(resto.length, 0)
+    assert.equal(analise.type, 'preference')
+    assert.equal(analise.autoConfirm, true)
+    assert.equal(analise.evidenceKind, 'owner-declaration')
+    assert.equal(analise.unverifiedSource, undefined)
+  })
+}
+
 test('preferência duradoura: "só nesta sessão" continua na sessão, nunca no banco', () => {
   const [analise] = analisarExperiencias(`Daqui em diante, toda mensagem de log começa com ${PREFIXO}, só nesta sessão.`, { registroProjetos: SEM_PROJETOS })
   assert.equal(analise.result, 'transient')
