@@ -31,6 +31,7 @@
       "category": "project-session-opening",
       "destination": "procedure",
       "text": "Ao abrir projeto/sessao no VS Code, o caminho literal prevalece: nunca o substitua por outro projeto nem abra terminal externo. Abra o alvo e verifique todas as janelas com `code.cmd --status`, nunca `MainWindowTitle`. Separe e prove: janela aberta; painel/sessao Claude iniciado; sessao no `ListAgents`; briefing entregue. Alegue so o estado comprovado e execute, sem devolver ao proprietario, cada etapa suportada pela integracao.",
+      "summary": "VS Code: caminho literal prevalece (sem outro projeto nem terminal externo); janelas por `code.cmd --status`, nunca `MainWindowTitle`; prove um a um: janela aberta; painel/sessao Claude iniciado; sessao no `ListAgents`; briefing entregue. Alegue so o provado; faca o suportado sem devolver ao dono.",
       "evidence": {
         "occurrences": 2,
         "fingerprint": "4aec29ec3cf64147ac31c802cee3404acca1efc57104ca304a7d7399f313e273"

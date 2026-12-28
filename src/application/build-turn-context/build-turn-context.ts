@@ -597,16 +597,17 @@ export function createBuildTurnContext(sources: TurnContextSources) {
       .filter((item) => item.status === null || item.status === 'active')
       .map((item) => ({ id: `learned-rule:${item.id}`, text: item.text }))
     const relevantProcedures = selectLearnedProcedures(learnedProcedures, intent)
+    // CX-03: a cota das obrigatórias admite na ordem desta lista e pula, inteiro e com aviso, o item que não
+    // cabe. Prioridade: os 7 invariantes; depois o procedimento relevante ao pedido (na forma resumida do
+    // contrato, quando houver); depois a regra aprendida geral; por último a regra genérica de relevância.
     const rules = deduplicateInstructions([
-      ...activeLearnedRules,
-      ...relevantProcedures.map((item) => ({ id: `learned-procedure:${item.id}`, text: item.summary ?? item.text })),
       // EN5.1: a regra de voz saiu da RULES (critério 4 do 01: uma regra, uma vez). Ela mora em VOICE_RULES
       // (core/personality) e entra uma vez por turno no fechamento crítico do compositor do hook.
       // EN2.2: a fronteira entre evidência e concessão saiu da RULES e virou bloco obrigatório do hook,
       // fora da cota das obrigatórias: EVIDENCE_BOUNDARY_RULE em build-hook-context.ts.
       ...architecture.rules.map((item, index) => ({ id: `operational-role:${index}`, text: item })),
-      // CX-03: a cota das obrigatórias admite na ordem desta lista e pula, inteiro e com aviso, o item que
-      // não cabe. A regra genérica de relevância vem depois dos 7 invariantes: sai antes de qualquer um deles.
+      ...relevantProcedures.map((item) => ({ id: `learned-procedure:${item.id}`, text: item.summary ?? item.text })),
+      ...activeLearnedRules,
       { id: 'relevance', text: 'Concentre nomes, assuntos e componentes no que ajuda o pedido atual.' }
     ])
     const continuity = selectContinuity(structuredContext, intent)
