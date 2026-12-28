@@ -253,3 +253,26 @@ test('B: "ok" depois de uma escolha pedida, com missão em foco e decisão pende
   const consulta = await autoridade.consultarAvaliador(casa, pedidoDeEfeito())
   assert.equal(consulta.decisao.resultado, 'negar', 'o turno simples virou autorização')
 }))
+
+// Revisão do PR #85 (C): o despacho pendente não rebaixa a rota do turno inteiro. Antes, qualquer automação pendente
+// forçava a fast; o briefing, sem espaço, saía por orçamento e o turno ficava sem a rota e as memórias dela. Agora
+// a rota é a do roteador; o briefing que não cabe sai listado e é devolvido (pedido, mesma geração, 0 briefings,
+// a mesma delegação preparada), sem descartar nem liberar o despacho.
+test('C: com o despacho pendente, o turno deep fica na rota do roteador e o briefing que não cabe é devolvido intacto', () => comCasa(async ({ raiz, env, casa }) => {
+  const session_id = 'sessao-g6-rota-deep'
+  await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id, prompt: '/omni:omni', cwd: raiz }, env)
+  await despachoPendente(casa)
+  let delegationId = null
+  for (const prompt of ['Analise o risco de trocar o formato do relatorio sintetico.', 'Compare as duas versoes do relatorio sintetico.']) {
+    const saida = await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id, prompt, cwd: raiz }, env)
+    assert.equal(memoriaDe(saida).route, 'deep', `"${prompt}": o despacho pendente rebaixou a rota escolhida pelo roteador`)
+    assert.ok(memoriaDe(saida).considered > 0, `"${prompt}" saiu da recuperação`)
+    const texto = contextoDe(saida)
+    assert.doesNotMatch(texto, /<failure-dispatch-briefing>/u, `"${prompt}": a fixture esperava o briefing sem espaço`)
+    assert.match(texto, /Saíram:[^.]*turn:automation/u, `"${prompt}": o briefing sem espaço não foi listado como fora`)
+    const estado = await estadoDoDespacho(casa)
+    devolvida(estado, `"${prompt}"`)
+    delegationId ??= estado.job.delegationId
+    assert.equal(estado.job.delegationId, delegationId, `"${prompt}": a devolução trocou a delegação`)
+  }
+}))
