@@ -159,6 +159,27 @@ export function carregarTextoDoEstado(casa, rel, { versao, validar, env = proces
   }
 }
 
+// Assinatura barata de um estado p2 para o atalho do árbitro (sem trava, sem reconciliar, sem gravar):
+// o sha do texto no banco. null quando não há banco, linha ou leitura: quem chama cai no caminho completo.
+export function shaDoEstadoNaCasa(casa, rel, { env = process.env } = {}) {
+  caminhoDoEstado(casa, rel, 'p2')
+  if (!sqliteDisponivel(env) || !existsSync(arquivoDoBanco(casa, 'omni', env))) return null
+  try {
+    return comBancoDaCasa(casa, 'omni', (db) => shaDoEstado(db, rel), env)
+  } catch {
+    return null
+  }
+}
+
+// O texto do arquivo só quando ele é exatamente o que o banco guarda; senão null (a carga completa
+// reconcilia). O atalho do árbitro lê o estado por aqui sem abrir transação.
+export function textoDoEstadoSeAtual(casa, rel, { env = process.env } = {}) {
+  const sha = shaDoEstadoNaCasa(casa, rel, { env })
+  if (sha === null) return null
+  const fonte = lerSeExistir(caminhoDoEstado(casa, rel, 'p2'))
+  return fonte !== null && sha256(fonte) === sha ? fonte : null
+}
+
 // Escrita de um estado p2, sob a trava do dono: banco, arquivo e base na mesma transação.
 export function gravarTextoDoEstado(casa, rel, texto, { env = process.env } = {}) {
   const arquivo = caminhoDoEstado(casa, rel, 'p2')

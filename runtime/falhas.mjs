@@ -3,7 +3,7 @@ import { mkdir, open, readFile, stat, unlink, writeFile } from 'node:fs/promises
 import { isAbsolute, join } from 'node:path'
 
 import { lerAuditoriaAutocorrecao } from './auditoria-autocorrecao.mjs'
-import { carregarTextoDoEstado, gravarTextoDoEstado } from './estados.mjs'
+import { carregarTextoDoEstado, gravarTextoDoEstado, shaDoEstadoNaCasa } from './estados.mjs'
 import { pareceConterSegredo } from './memoria.mjs'
 
 export const FAILURE_STORE_SCHEMA_VERSION = 6
@@ -382,9 +382,31 @@ async function acquireLock(casa) {
   })
 }
 
+// Quantas cargas completas (ler, reconciliar e revalidar o registro inteiro) este processo fez. Só
+// leitura: é a prova de que o atalho do árbitro não recarrega o estado que não mudou.
+let cargasCompletas = 0
+export function cargasDoRegistroDeFalhas() {
+  return cargasCompletas
+}
+
+// Assinatura barata do registro de falhas para o atalho do árbitro: o sha no banco, o carimbo e o
+// tamanho do arquivo e a política. Qualquer escrita (banco ou arquivo) muda a assinatura. null quando
+// falta banco, linha ou arquivo: o árbitro faz o caminho completo.
+export async function assinaturaDasFalhas(casa) {
+  const sha = shaDoEstadoNaCasa(casa, 'learning/failures.json')
+  if (sha === null) return null
+  const [arquivo, politica] = await Promise.all([
+    stat(caminhoDasFalhas(casa)).catch(() => null),
+    stat(POLICY_PATH)
+  ])
+  if (arquivo === null) return null
+  return { sha, arquivo: [arquivo.mtimeMs, arquivo.size], politica: [politica.mtimeMs, politica.size] }
+}
+
 // Carga sob a trava (acquireLock), pela ponte do omni.db. Sem estado em lugar nenhum, a ponte
 // devolve null e o dono começa vazio; a migração de esquema segue aqui, com o backup.
 async function load(casa, policy) {
+  cargasCompletas += 1
   const path = caminhoDasFalhas(casa)
   const raw = carregarTextoDoEstado(casa, 'learning/failures.json', {
     versao: FAILURE_STORE_SCHEMA_VERSION,
