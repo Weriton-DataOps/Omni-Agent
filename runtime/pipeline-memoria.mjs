@@ -38,18 +38,23 @@ export function ocorrenciaDoPrompt(sessionId, prompt, eventoId = null) {
 }
 
 // G6 (captura de preferência duradoura): formas naturais de o dono declarar uma regra que vale dali em diante.
-// Cada forma exige o marcador de dono ou de regra universal; "sempre" ou "daqui em diante" soltos numa
-// descrição ("o teste sempre falha", "daqui em diante o código usa a função nova") não bastam.
-const UNIVERSAL = String.raw`(?:\b(?:sempre|nunca|qualquer|cada)\b|\b(?:toda|todo) (?!o\b|a\b))`
+// O sinal automático (preferência do dono, escopo user, autoconfirmada) só vale com marcador de dono ou de
+// escopo duradouro na própria frase; "sempre" ou "daqui em diante" soltos numa descrição não bastam.
+// 0.47.9: "quero que cada/toda ..." e "daqui em diante + toda/cada ..." saíram do sinal automático (pegavam
+// pedido de escopo local, "quero que cada PR deste pacote ...", e descrição local, "daqui em diante toda
+// chamada deste módulo ..."). Frase com escopo local ou atribuída a terceiro nunca entra por aqui: segue pelos
+// caminhos de sempre (candidata, trabalho ou sessão).
 const DECLARACAO_DURADOURA_DO_DONO = [
   /(?<!\bnao (?:e|eh|era|foi) (?:uma |a )?)\b(?:minha preferencia|preferencia minha)\b/,
   /\bvale (?:para|pra|em) (?:todos os meus projetos|qualquer projeto meu)\b/,
   /^(?:sempre|nunca),? (?:comece|comecem|termine|terminem|use|usem|escreva|escrevam|responda|respondam|coloque|coloquem|ponha|ponham|inclua|incluam|mantenha|mantenham|deixe|deixem|evite|evitem|prefira|traga|tragam|mostre|mostrem|cite|citem|siga|sigam)\b/,
-  new RegExp(String.raw`\bquero que (?:\S+ ){0,4}?(?:sempre|nunca)\b|\bquero que (?:cada |(?:toda|todo) (?!o\b|a\b))`),
-  new RegExp(String.raw`^(?=.*\b(?:daqui (?:em|pra|para) diante|a partir de agora|de hoje em diante)\b)(?=.*${UNIVERSAL})`)
+  /\bquero que (?:\S+ ){0,4}?(?:sempre|nunca)\b/
 ]
+const ESCOPO_LOCAL = /\b(?:dest[ea]s?|nest[ea]s?|dess[ea]s?|ness[ea]s?)\b|\b(?:est[ea]|ess[ea]) (?:pr|pacote|entrega|arquivo|modulo|tarefa|sessao|trabalho|sprint|branch|ramo|tela|demanda|release|versao)\b/
+const FALA_DE_TERCEIRO = /^(?:segundo|conforme|de acordo com)\b|(?<!\beu )\b(?:disse|falou|escreveu|pediu|comentou|avisou)\b/
 
 function declaracaoDuradouraDoDono(normalized) {
+  if (ESCOPO_LOCAL.test(normalized) || FALA_DE_TERCEIRO.test(normalized)) return false
   return DECLARACAO_DURADOURA_DO_DONO.some((pattern) => pattern.test(normalized))
 }
 
