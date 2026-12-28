@@ -16,8 +16,8 @@
 //     que chega de outra máquina não apaga a revogação local;
 //  3. na porta de delegação e no carteiro nenhuma consulta vira `permitir` com o revogado, em nenhuma
 //     política; `sempre` não deixa sair; `registro` e `risco` (B1) gravam o negar e seguem, como hoje;
-//  4. lacuna declarada, não corrigida aqui (decisão do dono): a atualização em voo do carteiro
-//     (entregarAtualizacao) sai sem consulta nenhuma, mesmo com `sempre` e o comando revogado.
+//  4. a atualização em voo do carteiro (entregarAtualizacao) consulta a mesma geração: em `registro` sai e
+//     grava o negar; com `sempre` e o comando revogado fica segurada, com um recibo só.
 // Casa temporária, fila falsa, sessão falsa e entrega espiã: nada sai para sessão nenhuma.
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
@@ -124,18 +124,19 @@ function filaFalsa(execucoes) {
 const doCarteiro = (pedido) => pedido
 const formatoAntigo = (pedido) => ({ ...pedido, geracao: { tipo: 'despacho', id: pedido.geracao.id, geracao: pedido.geracao.geracao } })
 
-async function rodarCarteiro(casa, execucoes, { politica, formato = doCarteiro } = {}) {
+async function rodarCarteiro(casa, execucoes, { politica, formato = doCarteiro, voltas = 1 } = {}) {
   const { fila, chamar } = filaFalsa(execucoes)
   const entregas = []
   const pedidos = []
   const consultas = []
+  const recibos = []
   const carteiro = criarCarteiro({
     chamar,
     agentes: () => ['agente-teste'],
     sessoes: () => SESSOES,
     entregar: async (nome, arquivo) => { entregas.push({ nome, arquivo }); return { ok: true } },
     gravarPedido: (idDaExecucao, texto, n) => { pedidos.push(texto); return `P:\\${idDaExecucao}-${n}.md` },
-    marcar: () => {},
+    marcar: (recibo) => { recibos.push(recibo) },
     maos: 'M.mjs',
     assentarMs: 0,
     consultarAutoridade: async (pedido) => {
@@ -145,9 +146,9 @@ async function rodarCarteiro(casa, execucoes, { politica, formato = doCarteiro }
     },
     ...(politica ? { politicaNoEfeito: politica } : {})
   })
-  await carteiro.tocar('agente-teste')
+  for (let volta = 0; volta < voltas; volta += 1) await carteiro.tocar('agente-teste')
   await carteiro.parar()
-  return { fila, entregas: entregas.length, pedidos, consultas }
+  return { fila, entregas: entregas.length, pedidos, consultas, recibos }
 }
 
 // ---- porta de delegação ----
@@ -338,7 +339,7 @@ test('AU-03 · carteiro: comentário de agente e texto da ponte não reabrem o r
   }
 })
 
-test('AU-03 · lacuna declarada (decisão do dono, não corrigida aqui): a atualização em voo sai sem consulta nenhuma, mesmo com sempre e o comando da missão revogado', async (t) => {
+test('AU-03 · atualização em voo (c): consulta a mesma geração; em registro entrega e grava o negar; com sempre e o comando revogado segura, sem reserva, com um recibo só em três voltas', async (t) => {
   const casa = await novaCasa(t)
   const id = '20261228-093000-ffff'
   const revogado = await comandoDoDono(casa, { missao: { id: `actions-${id}`, geracao: 1 }, alvo: alvoDe(id) })
@@ -352,9 +353,20 @@ test('AU-03 · lacuna declarada (decisão do dono, não corrigida aqui): a atual
       { em: 3, estado: 'enviada', nota: 'atualização pela ponte (comentário de Rick na issue)', atualizacao: 'Rick · troca também o ícone', ator: 'ponte', geracao: 1 }
     ]
   }
-  const r = await rodarCarteiro(casa, [emVoo], { politica: 'sempre' })
-  assert.deepEqual([r.consultas, r.entregas], [[], 1], 'entregarAtualizacao não consulta o avaliador: o comentário chega à sessão com o comando revogado')
-  assert.equal(r.fila.get(id).eventos[2].entregueEm, 1)
+  const vista = (r) => r.consultas.map(({ momento, tipo, origem, resultado, motivo }) => [momento, tipo, origem, resultado, motivo])
+
+  const registro = await rodarCarteiro(casa, [emVoo])
+  assert.deepEqual(vista(registro), [['despacho', 'missao', 'delegado', 'negar', 'concessao-revogada']], 'registro: a mesma geração é consultada, com a procedência do comentário')
+  assert.equal(registro.entregas, 1, 'registro: a entrega segue como antes')
+  assert.equal(registro.fila.get(id).eventos[2].entregueEm, 1)
+  assert.match(registro.pedidos[0], /autoridade no despacho: consulta consulta-[0-9a-f-]{36} \(negar, concessao-revogada\)/, 'registro: o negar fica gravado no pedido')
+
+  const sempre = await rodarCarteiro(casa, [emVoo], { politica: 'sempre', voltas: 3 })
+  assert.equal(sempre.entregas, 0, 'sempre: o comentário não sai com a geração revogada')
+  assert.deepEqual([sempre.fila.get(id).eventos[2].tentadaEm, sempre.fila.get(id).estado], [undefined, 'enviada'], 'sem reserva e sem mexer no estado')
+  assert.deepEqual(sempre.recibos.map((x) => [x.estado, x.detalhe.replace(/consulta-[0-9a-f-]{36}/, 'consulta-X')]),
+    [['recusado', 'atualização segurada antes do efeito: consulta consulta-X negar/concessao-revogada']], 'um recibo só em três voltas')
+  assert.ok(vista(sempre).every(([, tipo, , resultado, motivo]) => tipo === 'missao' && resultado === 'negar' && motivo === 'concessao-revogada'), JSON.stringify(vista(sempre)))
 })
 
 test('AU-03 · porta de delegação: a concessão de rotina revogada não é reaberta por concessão de outra máquina, de outro alvo nem por geração nova em proposta; o comando do dono não casa na porta; sempre para, registro e risco gravam o negar', async (t) => {

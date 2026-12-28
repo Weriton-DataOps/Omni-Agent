@@ -110,6 +110,7 @@ export function criarCarteiro({
   const consultaNoDespacho = async (ex) => resumoDaConsulta(await consultar(ex, { momento: 'despacho' }))
   const corridas = new Map() // agente -> { promessa, repetir }
   const espera = new Map() // agente/execução que espera por sessão -> a espera já foi relatada?
+  const seguradas = new Set() // agente/execução#evento@geração: atualização em voo segurada, recibo já dado
   let parado = false
   let timer = null
   let olho = null
@@ -312,12 +313,37 @@ export function criarCarteiro({
       const vivas = sessoes() || []
       const mesma = ex.destino ? acharSessao(vivas, ex.destino) : null
       if (!mesma || !assentada(mesma)) { esperar(chave); return null }
+      // AU-03: entrega informativa não é autorização. Antes da reserva, a consulta da MESMA geração da
+      // execução, com a procedência do comentário (origemDaResposta, nunca o texto dele): quem decide é o
+      // comando do dono para aquela geração, e o comentário não promove nada a `permitir`. Em `registro`
+      // a entrega segue como antes e a consulta só fica gravada (no pedido e no recibo).
+      const origem = origemDaExecucaoActions(origemDaResposta(ev).de)
+      const autoridade = resumoDaConsulta(await consultar(ex, { momento: 'despacho' }, origem))
+      if (exigeConsultaNoEfeito(politicaNoEfeito)) {
+        const antes = await consultar(ex, { momento: 'antes-do-efeito' }, origem)
+        if (bloqueiaNoEfeito(politicaNoEfeito, { efeito: EFEITO_DO_ACTIONS, resultado: antes })) {
+          // Conservador (o destino do comentário barrado é decisão do dono, não técnica): segura, sem
+          // reserva e sem mexer no estado da execução; o evento segue pendente no servidor. O recibo sai uma
+          // vez por atualização e geração, não a cada volta de 60 s; a consulta se repete a cada volta, e a
+          // que passar a permitir entrega.
+          const marca = `${chave}#${indice}@${vinculo.geracao}`
+          if (seguradas.has(marca)) return null
+          seguradas.add(marca)
+          const resumo = resumoDaConsulta(antes)
+          return {
+            estado: 'recusado',
+            detalhe: resumo
+              ? `atualização segurada antes do efeito: consulta ${resumo.consultaId} ${resumo.resultado}/${resumo.motivo}`
+              : 'atualização segurada antes do efeito: sem consulta legível'
+          }
+        }
+      }
       const reserva = await chamar(agente, 'POST', rota('tentada'), { ...vinculo, sessao: mesma.nome }, VISITA)
       if (reserva.status === 409) return { estado: 'recusado', detalhe: `atualização: ${erroDe(reserva)}` }
       if (reserva.status !== 200) return { estado: 'falhou', detalhe: `atualização, reserva: ${erroDe(reserva)}` }
       reservada = mesma.nome
       const projeto = ex.projeto ? mesa.projetos.find((p) => String(p?.nome).toLowerCase() === ex.projeto.toLowerCase()) ?? null : null
-      const texto = montarPedido(ex, { projeto, maos, resposta: ev.atualizacao, eventoResposta: ev })
+      const texto = montarPedido(ex, { projeto, maos, resposta: ev.atualizacao, eventoResposta: ev, autoridade })
       const arquivo = await gravarPedido(ex.id, texto, indice + 1)
       log(`${agente}/${ex.id}: atualização em voo para ${mesma.nome}`)
       const r = await entregarPelaIdentidade(mesma, arquivo)
@@ -329,7 +355,12 @@ export function criarCarteiro({
       }
       const marcada = await chamar(agente, 'POST', rota('entregue'), { ...vinculo, sessao: r.nome }, VISITA)
       if (marcada.status !== 200) log(`${agente}/${ex.id}: a entrega da atualização não foi carimbada (${erroDe(marcada)}); a reserva segura a reentrega`)
-      return { estado: 'assumido', detalhe: `atualização entregue a ${r.nome}` }
+      return {
+        estado: 'assumido',
+        detalhe: autoridade
+          ? `atualização entregue a ${r.nome} · autoridade ${autoridade.consultaId} ${autoridade.resultado}/${autoridade.motivo}`
+          : `atualização entregue a ${r.nome}`
+      }
     } catch (e) {
       // exceção aqui não vira `falhou` na execução. Antes da reserva, a atualização segue pendente; depois,
       // a reserva fica (não se sabe se saiu) e ela não é reentregue

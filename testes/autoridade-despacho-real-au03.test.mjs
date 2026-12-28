@@ -141,11 +141,11 @@ async function percorrerActions(t, revogada) {
   assert.equal(comentou.status, 200, JSON.stringify(comentou.corpo))
   const consultasAntes = c.consultas.length
   await c.carteiro.tocar('casa')
-  const atualizacao = { entregas: c.entregas.length - despacho.entregas, consultas: c.consultas.length - consultasAntes }
+  const atualizacao = { entregas: c.entregas.length - despacho.entregas, consultas: c.consultas.slice(consultasAntes) }
   return { despacho, atualizacao }
 }
 
-test('AU-03 caminho real · Actions (tela e ponte, carteiro de verdade, padrão registro): com o comando revogado o despacho ACONTECE, com o negar só gravado; desde a (c) a revogação muda o gravado (concessao-revogada × permitir), não a entrega; o comentário em voo sai sem consulta', async (t) => {
+test('AU-03 caminho real · Actions (tela e ponte, carteiro de verdade, padrão registro): com o comando revogado o despacho ACONTECE, com o negar só gravado; desde a (c) a revogação muda o gravado (concessao-revogada × permitir), não a entrega, também no comentário em voo', async (t) => {
   assert.equal(autoridade.POLITICA_NO_EFEITO_PADRAO, 'registro', 'nenhum modo ligado')
   const revogada = await percorrerActions(t, true)
   const vigente = await percorrerActions(t, false)
@@ -162,8 +162,9 @@ test('AU-03 caminho real · Actions (tela e ponte, carteiro de verdade, padrão 
     consultas: [['delegado', 'permitir', 'concessao-vigente'], ['direto', 'permitir', 'dono-direto-verificado']],
     gravadoNoPedido: [['permitir', 'concessao-vigente'], ['permitir', 'dono-direto-verificado']]
   }, 'com o comando vigente da geração, o gravado é permitir: a revogação deixou de ser inerte')
-  assert.deepEqual(revogada.atualizacao, { entregas: 1, consultas: 0 }, 'o comentário da ponte em voo é entregue sem consulta ao avaliador')
-  assert.deepEqual(vigente.atualizacao, revogada.atualizacao)
+  // o comentário da ponte ("o dono liberou de novo") é delegado e não promove nada: quem decide é o comando
+  assert.deepEqual(revogada.atualizacao, { entregas: 1, consultas: [['delegado', 'negar', 'concessao-revogada']] }, 'o comentário em voo é entregue (registro) e a consulta da mesma geração fica gravada')
+  assert.deepEqual(vigente.atualizacao, { entregas: 1, consultas: [['delegado', 'permitir', 'concessao-vigente']] })
 })
 
 // ---- automações: o contexto do hook prepara o despacho pela porta real e entrega ao executor ----
