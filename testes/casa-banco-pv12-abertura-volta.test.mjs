@@ -5,15 +5,16 @@
 //    cru, migração explícita, executor instalar) e o arquivo fica byte a byte igual (hash antes e depois);
 // 3. volta com banco já migrado: o caminho de volta do instalador (instalar de novo o sha anterior) não
 //    restaura o banco, recusa e não muda nada; a foto `antes-da-migracao-*` que a migração tira não é lida
-//    por nenhum caminho do executor; o único caminho existente que restaura uma foto VACUUM INTO é
-//    exportar antes e importar --substituir depois, manual, e ele preserva o que foi gravado antes da foto.
+//    por nenhum caminho do executor; exportar antes e importar --substituir depois, por cima do banco já
+//    migrado, também recusa (casa-mais-nova) sem mudar nada, e o snapshot VACUUM INTO do pacote restaura o
+//    gravado antes da foto numa casa sem banco.
 //
 // "Versão nova" aqui é o esquema desta raiz com uma migração sintética a mais, aplicada pelo mesmo
 // migrarBancosDaCasa que o instalarCasa da versão nova chamaria. "Versão antiga" é o código desta raiz.
 // Casa temporária e ambiente vazio (só OMNI_HOME apontando para ela): a casa real nunca é tocada.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -175,7 +176,13 @@ test('PV-12 volta pelo caminho do instalador: reinstalar a versão anterior não
   assert.equal(hash(arquivo), hashAntes)
 })
 
-test('PV-12 volta com snapshot consistente: exportar antes e importar --substituir depois restaura a foto VACUUM INTO e preserva o que foi gravado antes', async (t) => {
+// P1 (revisão da volta) · Este teste fixava a volta com perda: importar --substituir por cima do banco que a
+// versão nova migrou saía 0 e tirava do banco vivo, calado, o que ela gravou depois da migração (ficava só no
+// backup antes-de-importar-*). A norma é "preserva ou recusa sem efeito, com o motivo": a importação recusa
+// casa-mais-nova antes de mover qualquer coisa. A intenção do teste fica: o snapshot VACUUM INTO do pacote é
+// consistente e restaura o gravado antes da foto, agora numa casa sem banco, onde não descarta nada. Liberar a
+// volta por cima com descarte explícito é decisão do dono e não existe aqui.
+test('PV-12 volta com snapshot consistente: depois da migração da versão nova, importar --substituir recusa sem efeito (casa-mais-nova) e o gravado por ela segue vivo; o snapshot VACUUM INTO restaura o gravado antes numa casa sem banco', async (t) => {
   const { casa, env, pasta, arquivo } = casaIsolada(t)
   assert.equal((await executor(['instalar'], env)).codigo, 0)
   gravarDespacho(casa, env, 'legitimo-1')
@@ -186,16 +193,35 @@ test('PV-12 volta com snapshot consistente: exportar antes e importar --substitu
 
   versaoNovaMigraEGrava(casa, env, pasta)
   assert.equal(estadoDoBanco(arquivo, MIGRACOES_OMNI, env).estado, MAIS_NOVO)
+  // Os quatro bancos byte a byte e a pasta. A leitura só leitura que confere o esquema (a mesma do
+  // estadoDoBanco) deixa -wal/-shm vazios ao lado de banco em WAL, como qualquer leitor: eles ficam fora do
+  // retrato e se prova que estão vazios (nada por assentar).
+  const bancosAntes = Object.fromEntries(Object.values(BANCOS).map(({ arquivo: nome }) => [nome, hash(join(pasta, nome))]))
+  const semLados = (lista) => lista.filter((nome) => !/-(wal|shm)$/.test(nome))
+  const pastaAntes = retratoDaPasta(pasta)
 
-  // Volta: a raiz antiga importa o pacote que ela mesma exportou. O banco à frente sai inteiro para o
-  // backup antes-de-importar-*, a foto entra conferida por hash e retrato, e a casa volta a gravar.
+  // Volta por cima: a raiz antiga tenta importar o pacote que ela mesma exportou. Recusa, sem mover nada.
   const importado = await executor(['importar', '--pacote', pacote, '--substituir'], env)
-  assert.equal(importado.codigo, 0, JSON.stringify(importado.json))
-  assert.equal(importado.json.migracoes.omni.casa, ULTIMA)
-  assert.deepEqual(estadoDoBanco(arquivo, MIGRACOES_OMNI, env), { estado: banco.ESQUEMA_EM_DIA, pendentes: [] })
-  assert.deepEqual(despachos(casa, env), ['legitimo-1', 'legitimo-2'], 'o gravado antes da foto voltou; o da versão nova ficou no backup')
-  const guardado = join(importado.json.backup, 'omni.db')
-  assert.equal(estadoDoBanco(guardado, DA_VERSAO_NOVA.omni.migracoes, env).estado, banco.ESQUEMA_EM_DIA, 'o banco da versão nova ficou inteiro no backup')
-  gravarDespacho(casa, env, 'depois-da-volta')
-  assert.deepEqual(despachos(casa, env), ['depois-da-volta', 'legitimo-1', 'legitimo-2'])
+  assert.equal(importado.codigo, 3, JSON.stringify(importado.json))
+  assert.equal(importado.json?.codigo, 'casa-mais-nova')
+  assert.match(importado.json?.erro ?? '', /omni\.db.*nada mudou/)
+  assert.deepEqual(Object.fromEntries(Object.keys(bancosAntes).map((nome) => [nome, hash(join(pasta, nome))])), bancosAntes,
+    'os quatro bancos ficaram byte a byte iguais')
+  assert.deepEqual(semLados(retratoDaPasta(pasta)), semLados(pastaAntes), 'nem backup antes-de-importar-*, nem foto nova ao lado do banco')
+  for (const nome of retratoDaPasta(pasta).filter((n) => n.endsWith('-wal'))) {
+    assert.equal(statSync(join(pasta, nome)).size, 0, `${nome} vazio: nada gravado nem por assentar`)
+  }
+  assert.equal(estadoDoBanco(arquivo, MIGRACOES_OMNI, env).estado, MAIS_NOVO)
+  assert.deepEqual(despachos(casa, env), ['depois-da-migracao', 'legitimo-1', 'legitimo-2'], 'o gravado pela versão nova segue vivo')
+
+  // O snapshot é consistente: numa casa sem banco o mesmo pacote entra conferido e restaura o gravado antes
+  // da foto, e a casa grava.
+  const outra = casaIsolada(t)
+  const restaurado = await executor(['importar', '--pacote', pacote], outra.env)
+  assert.equal(restaurado.codigo, 0, JSON.stringify(restaurado.json))
+  assert.equal(restaurado.json.migracoes.omni.casa, ULTIMA)
+  assert.deepEqual(estadoDoBanco(outra.arquivo, MIGRACOES_OMNI, outra.env), { estado: banco.ESQUEMA_EM_DIA, pendentes: [] })
+  assert.deepEqual(despachos(outra.casa, outra.env), ['legitimo-1', 'legitimo-2'])
+  gravarDespacho(outra.casa, outra.env, 'depois-da-volta')
+  assert.deepEqual(despachos(outra.casa, outra.env), ['depois-da-volta', 'legitimo-1', 'legitimo-2'])
 })

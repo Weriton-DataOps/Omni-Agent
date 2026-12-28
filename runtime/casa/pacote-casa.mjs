@@ -21,7 +21,7 @@ import {
 import { recibosVetados, unirVetos } from '../recibos-evolucao.mjs'
 import { BANCOS } from './esquemas.mjs'
 import {
-  ESPERA_OCUPADO_MS, QUIESCENCIA_NAO_PROVADA, agoraIso, carregarSqlite, comBancoDaCasa, exigirQuiescencia, fotografarBanco, maquinaAtual, migrarBancosDaCasa, pastaDoBanco, sha256, transacao
+  ESPERA_OCUPADO_MS, ESQUEMA_MAIS_NOVO, QUIESCENCIA_NAO_PROVADA, agoraIso, carregarSqlite, comBancoDaCasa, estadoDoBanco, exigirQuiescencia, fotografarBanco, maquinaAtual, migrarBancosDaCasa, pastaDoBanco, sha256, transacao
 } from './banco.mjs'
 import { escreverEstado, recomporEstado, shaDoEstado } from './loja-estados.mjs'
 import { unirMissoesRecebidas } from './loja-operacao.mjs'
@@ -275,6 +275,15 @@ function importarPastaDaCasa(casa, origem, manifesto, { substituir, env, agora, 
     .filter((arquivo) => existsSync(arquivo))
   if (existentesAgora().length > 0 && !substituir) {
     throw new PacoteCasaError('casa-existente', 'Esta casa já tem banco; com --substituir o atual vai para um backup datado antes da cópia.')
+  }
+  // P1 · Volta depois de migrar: banco da casa numa migração que este Omni não conhece foi migrado (e pode ter
+  // sido gravado) por uma versão mais nova. Substituí-lo pelo pacote tiraria do banco vivo, calado, o que
+  // ela gravou depois da migração. Recusa antes de ler os vetos e de mover qualquer coisa: nada muda.
+  const maisNovos = doPacote.filter((nome) =>
+    estadoDoBanco(join(pastaBanco, BANCOS[nome].arquivo), BANCOS[nome].migracoes, env).estado === ESQUEMA_MAIS_NOVO)
+  if (maisNovos.length > 0) {
+    const lista = maisNovos.map((nome) => BANCOS[nome].arquivo).join(', ')
+    throw new PacoteCasaError('casa-mais-nova', `Banco desta casa numa migração que este Omni não conhece (${lista}): uma versão mais nova migrou e pode ter gravado depois disso. Importar por cima descartaria esse gravado; nada mudou. Use a versão mais nova, que lê e grava este banco.`)
   }
   const vetosAntes = vetosDaCasa(casa, pastaBanco, env)
   if (aoPasso) aoPasso('vetos-lidos')

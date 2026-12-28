@@ -203,25 +203,26 @@ test('falha no meio da migração desfaz tudo: nenhum pedaço do esquema novo fi
   // Direto: v2 aplica, v3 quebra; a transação do banco inteiro volta.
   const direto = casaIsolada(t)
   bancoNaV1(direto.arquivo)
+  // P1 · A prova conferida é a do conteúdo (esquema, migrações e linhas), não a dos bytes: a migração prova
+  // a quiescência saindo do WAL e voltando antes da transação, o que muda o cabeçalho do arquivo sem mudar
+  // o que ele guarda.
   const antes = retrato(direto.arquivo)
-  const bytesAntes = hashDoArquivo(direto.arquivo)
   assert.throws(
     () => banco.migrarBancosDaCasa({ pastaBanco: direto.pastaBanco, bancos: bancosFalsos([V1, V2, V3_RUIM]), backup: false, env: ENV }),
-    /syntax error/
+    (erro) => /syntax error/.test(erro.message) && erro.semEfeito === true
   )
   assert.deepEqual(retrato(direto.arquivo), antes, 'sem schema pela metade: nem a coluna nem a tabela da v2')
-  assert.equal(hashDoArquivo(direto.arquivo), bytesAntes)
 
   // Pela porta: o passo do banco falha sem efeito, o ponteiro fica e o item volta a preparado.
   const { base, casa, arquivo } = await instalacao(t, [V1, V2, V3_RUIM])
-  const antesDaPorta = hashDoArquivo(arquivo)
+  const antesDaPorta = retrato(arquivo)
   const r = await ativarVersao({ base, casa, env: ENV, sha: SHA_N1, autoridade: AUTORIDADE, migrar: migrarPelaPorta })
   assert.equal(r.passos[0].passo, 'banco')
   assert.equal(r.passos[0].falhou, true)
   assert.equal(r.passos[0].efeito, false, 'rollback: o banco não mudou')
   assert.equal(r.estado, 'preparado', JSON.stringify(r.passos))
   assert.equal(lerAtual(base).sha, SHA_N, 'o ponteiro não andou')
-  assert.equal(hashDoArquivo(arquivo), antesDaPorta)
+  assert.deepEqual(retrato(arquivo), antesDaPorta)
   assert.deepEqual(retrato(arquivo).versoes, [1])
 })
 
@@ -358,7 +359,9 @@ test('EN4.6: pela porta, banco ocupado é falha sem efeito: preparado, a linha d
   const r = await ativarVersao({ base, casa, env: ENV, sha: SHA_N1, autoridade: AUTORIDADE, migrar: migrarComEscritor })
   assert.equal(r.passos[0].passo, 'banco')
   assert.equal(r.passos[0].falhou, true)
-  assert.match(r.passos[0].erro, /não soltou a trava/)
+  // P1 · A migração prova a quiescência antes de esperar a trava: com o escritor aberto, recusa já pela
+  // conexão aberta, sem efeito, com o motivo e o que fazer.
+  assert.match(r.passos[0].erro, /Outra conexão está aberta em omni\.db .*nada mudou/)
   assert.equal(r.passos[0].efeito, false, 'o que o escritor gravou não é efeito da porta')
   assert.equal(r.estado, 'preparado', JSON.stringify(r.passos))
   assert.equal(lerAtual(base).sha, SHA_N, 'o ponteiro não andou')

@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-import { BancoMaisNovoError, arquivoDoBanco, comBancoDaCasa, registrarDegradacao } from './casa/banco.mjs'
+import { BancoMaisNovoError, BancoOcupadoError, arquivoDoBanco, comBancoDaCasa, registrarDegradacao } from './casa/banco.mjs'
 import {
   BANCOS_DO_PACOTE, PacoteCasaError, compararRetratos, conferirPacote, exportarCasa, importarCasa, resumirRetrato, retratoDoBanco
 } from './casa/pacote-casa.mjs'
@@ -113,6 +113,12 @@ export async function rodarExecutor(argv, { saida = process.stdout, erro = proce
     // instalador o mostra), não falha inesperada.
     if (falha instanceof InstalarError || falha instanceof NucleoError || falha instanceof BancoMaisNovoError) {
       escrever({ ok: false, codigo: falha.code, erro: falha.message, ...(falha.erros ? { erros: falha.erros } : {}) })
+      return 3
+    }
+    // P1 · Banco ocupado (conexão aberta, mesmo ociosa, ou trava além do prazo) sem nenhum banco migrado é
+    // recusa sem efeito: o passo casa do instalador mostra o motivo e nada foi mudado nem morto.
+    if (falha instanceof BancoOcupadoError && falha.semEfeito === true) {
+      escrever({ ok: false, codigo: falha.code, motivo: falha.motivo, semEfeito: true, erro: falha.message })
       return 3
     }
     registrarDegradacao(casa, 'executor.cli', falha, env)

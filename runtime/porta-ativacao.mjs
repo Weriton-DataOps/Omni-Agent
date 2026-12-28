@@ -533,6 +533,44 @@ function comTrava(base, trabalho) {
 // ---------------------------------------------------------------------------------------------------
 // Volta (com a trava na mão).
 
+// O que a volta faria no banco, sem fazer: os bancos presentes, os que ela restaura (e de onde) e os que ela
+// moveria para depois-da-ativacao-*. Foto da trava que diverge do registro lança, sem mover nada.
+function planoDaVolta({ base, casa, env, volta, fotos }) {
+  const presentes = arquivosDoBanco(casa, env).filter(({ caminho }) => existsSync(caminho))
+  if (!fotos) {
+    const aRestaurar = Object.entries(volta.banco).map(([nome, hash]) => ({ nome, origem: join(pastaDaVolta(base, volta.sha), 'banco', nome), hash, doPreparo: true }))
+    return { presentes, aRestaurar, mover: presentes }
+  }
+  const aRestaurar = []
+  for (const { nome, caminho } of presentes) {
+    const foto = fotos.fotos[nome]
+    const arquivoDaFoto = join(pastaDaTrava(base, volta.sha), nome)
+    if (!foto || !existsSync(arquivoDaFoto)) {
+      // Sem foto mas com o esquema acima do da volta do preparo: migrou sem foto. Nunca fica na versão
+      // nova calado; volta pela volta do preparo, como antes.
+      const doPreparo = join(pastaDaVolta(base, volta.sha), 'banco', nome)
+      if (nome in volta.banco && existsSync(doPreparo) && versaoDoEsquema(caminho) > versaoDoEsquema(doPreparo)) {
+        aRestaurar.push({ nome, origem: doPreparo, hash: volta.banco[nome], doPreparo: true })
+      }
+      continue
+    }
+    if (hashDoArquivo(arquivoDaFoto) !== foto.hash) throw new Error(`a foto da trava de ${nome} diverge do registro: nada foi movido`)
+    if (versaoDoEsquema(caminho) > foto.esquema) aRestaurar.push({ nome, origem: arquivoDaFoto, hash: foto.hash })
+  }
+  return { presentes, aRestaurar, mover: presentes.filter(({ nome }) => aRestaurar.some((r) => r.nome === nome)) }
+}
+
+// P1 · Os bancos a mover cujo hash assentado agora não é o assentado em aplicado. Sem hash em aplicado (o
+// readback não assentou) ou sem assentar agora (conexão com transação aberta) não há prova: conta como
+// divergente. O assento é o mesmo do readback (checkpoint do WAL): não muda o conteúdo.
+function gravadoDepoisDaAtivacao(bancoAplicado, mover) {
+  return mover.filter(({ nome, caminho }) => {
+    const registrado = bancoAplicado?.[nome]
+    if (typeof registrado !== 'string') return true
+    return !assentarBanco(caminho).assentado || hashDoArquivo(caminho) !== registrado
+  }).map(({ nome }) => nome)
+}
+
 async function voltarComTrava({ base, casa, env, plugin, autoridade, agora }) {
   const doc = await lerEstado(base)
   const item = doc.item
@@ -569,42 +607,44 @@ async function voltarComTrava({ base, casa, env, plugin, autoridade, agora }) {
 
   const pastaBanco = pastaDoBanco(casa, env)
   const raizVolta = raizDaVersao(base, volta.sha)
+  // EN4.6 · Com trava.json (ativação pelo aplicador que fotografa na trava), só volta o banco que a
+  // ativação migrou, e volta pela foto da trava; o resto fica como está. Sem ele, a regra antiga.
+  const fotos = lerFotosDaTrava(base, volta.sha)
+
+  // P1 · Volta a partir de aplicado: o banco que ela moveria tem de ser o mesmo assentado em aplicado. Hash
+  // diferente (ou banco que não assenta agora, ou sem hash assentado em aplicado) é escrita depois da
+  // ativação, ou conexão viva, que a volta perderia do banco vivo: recusa sem efeito, com o motivo, e o item
+  // segue aplicado. Liberar a volta com descarte explícito é decisão do dono e não existe aqui.
+  if (item.estado === 'aplicado') {
+    let divergentes = []
+    try {
+      const { mover } = planoDaVolta({ base, casa, env, volta, fotos })
+      divergentes = gravadoDepoisDaAtivacao(item.bancoAplicado, mover)
+    } catch {
+      // Plano que não se monta (foto divergente): o passo do banco recusa pelo motivo dele, sem mover nada.
+    }
+    if (divergentes.length > 0) {
+      return {
+        ...recusa('gravado-depois-da-ativacao', {
+          estado: item.estado,
+          bancos: divergentes,
+          detalhe: `${divergentes.join(', ')} mudou depois da ativação (ou não assenta, ou não tem hash assentado em aplicado); a volta tiraria isso do banco vivo, e nada foi movido`
+        }),
+        ...resultado
+      }
+    }
+  }
+
   let preservado = null
   let mexeuNoBanco = false
   const naHora = { antesDoEfeito: concessaoNoEfeito(casa, autoridade, OPERACAO_VOLTA, volta.sha) }
   const passos = []
-  // EN4.6 · Com trava.json (ativação pelo aplicador que fotografa na trava), só volta o banco que a
-  // ativação migrou, e volta pela foto da trava; o resto fica como está. Sem ele, a regra antiga.
-  const fotos = lerFotosDaTrava(base, volta.sha)
   let bancoEsperado = volta.banco
   // EN4.6 · Bancos que voltaram pela cópia do preparo (sem foto da trava) depois de o banco de agora ir para
   // depois-da-ativacao-*: o que foi gravado entre o preparo e a volta ficou só lá, sem ser reaplicado.
   let semFoto = []
   passos.push(await passo('banco', async () => mexeuNoBanco, async () => {
-    const presentes = arquivosDoBanco(casa, env).filter(({ caminho }) => existsSync(caminho))
-    let aRestaurar
-    let mover = presentes
-    if (fotos) {
-      aRestaurar = []
-      for (const { nome, caminho } of presentes) {
-        const foto = fotos.fotos[nome]
-        const arquivoDaFoto = join(pastaDaTrava(base, volta.sha), nome)
-        if (!foto || !existsSync(arquivoDaFoto)) {
-          // Sem foto mas com o esquema acima do da volta do preparo: migrou sem foto. Nunca fica na versão
-          // nova calado; volta pela volta do preparo, como antes.
-          const doPreparo = join(pastaDaVolta(base, volta.sha), 'banco', nome)
-          if (nome in volta.banco && existsSync(doPreparo) && versaoDoEsquema(caminho) > versaoDoEsquema(doPreparo)) {
-            aRestaurar.push({ nome, origem: doPreparo, hash: volta.banco[nome], doPreparo: true })
-          }
-          continue
-        }
-        if (hashDoArquivo(arquivoDaFoto) !== foto.hash) throw new Error(`a foto da trava de ${nome} diverge do registro: nada foi movido`)
-        if (versaoDoEsquema(caminho) > foto.esquema) aRestaurar.push({ nome, origem: arquivoDaFoto, hash: foto.hash })
-      }
-      mover = presentes.filter(({ nome }) => aRestaurar.some((r) => r.nome === nome))
-    } else {
-      aRestaurar = Object.entries(volta.banco).map(([nome, hash]) => ({ nome, origem: join(pastaDaVolta(base, volta.sha), 'banco', nome), hash, doPreparo: true }))
-    }
+    const { presentes, aRestaurar, mover } = planoDaVolta({ base, casa, env, volta, fotos })
     // V19: o banco de depois (com o que foi gravado após a ativação) fica inteiro numa pasta datada. Só
     // se move banco assentado: com escritor aberto ou WAL sem assentar, recusa antes de mexer em nada.
     for (const { nome, caminho } of mover) {
@@ -820,8 +860,11 @@ export async function ativarVersao({
     conferencia.voltaTestada = guardada.ok ? { ok: true, arquivos: guardada.arquivos } : { ok: false, motivo: guardada.motivo }
     if (!guardada.ok) return recusa('voltaTestada', { conferencia: naOrdem(conferencia), passos: [] })
 
+    // O banco assentado de uma aplicação anterior não vale para esta: sai, e volta só se esta chegar a aplicado.
+    const itemPreparado = { ...(doc.item ?? {}) }
+    delete itemPreparado.bancoAplicado
     doc.item = doc.item?.id === id && doc.item.estado === 'preparado'
-      ? { ...doc.item, voltaPara: atual.sha }
+      ? { ...itemPreparado, voltaPara: atual.sha }
       : { id, geracao: 1, estado: 'preparado', versaoBase: 0, para: sha, voltaPara: atual.sha }
     transitar(doc, { para: 'em-execucao', gatilho: 'ativacao', origem: 'omni', autorizacao: conferencia.concessao.consultaId }, agora())
     await gravarJson(caminhoDoEstadoDaAtivacao(base), doc)
@@ -848,7 +891,9 @@ export async function ativarVersao({
       try {
         await migrar({ pastaBanco, raiz: raizNova, versao: nova.versao, ...(comFoto ? { fotoEm: pastaDaTrava(base, atual.sha) } : {}) })
       } catch (erro) {
-        ocupadoSemEfeito = erro?.code === 'OMNI_BANCO_OCUPADO' && erro.semEfeito === true
+        // P1 · A migração diz se ficou sem efeito (nenhum banco migrado, o que falhou desfez a transação):
+        // a prova da quiescência muda o cabeçalho do arquivo sem mudar o conteúdo, então o hash não decide.
+        ocupadoSemEfeito = erro?.semEfeito === true
         throw erro
       }
       return { efeito: await bancoMudou() }
@@ -878,6 +923,9 @@ export async function ativarVersao({
     }
 
     const evento = eventoDaAtivacao(passos, doc.item.geracao)
+    // P1 · Em aplicado fica o hash assentado de cada banco no readback: a volta a partir de aplicado só move
+    // banco que ainda é esse; se mudou, houve escrita depois da ativação e ela recusa sem efeito.
+    if (evento.para === 'aplicado') doc.item = { ...doc.item, bancoAplicado: depois?.banco ?? null }
     transitar(doc, evento, agora())
     await gravarJson(caminhoDoEstadoDaAtivacao(base), doc)
     const resultado = { estado: evento.para, item: id, conferencia: naOrdem(conferencia), antes, passos, readback: depois }
