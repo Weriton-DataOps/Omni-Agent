@@ -339,6 +339,30 @@ export async function lerAutomacaoMelhorias(casa) {
   return ler(casa)
 }
 
+// Assinatura do store para o atalho do árbitro (PostToolUse). Só existe em estado QUIETO: nenhum job
+// fora dos terminais sem reabertura com retryAt ou releaseRetryAt marcado (o único relógio da
+// sincronização e do despacho). Leva o texto inteiro (ler não grava, V30), o contrato e o repositório
+// canônico exatamente como o despacho o lê. null = caminho completo.
+export async function assinaturaQuietaAutomacaoMelhorias(casa) {
+  let texto = null
+  try {
+    texto = await readFile(caminhoDaAutomacaoMelhorias(casa), 'utf8')
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
+  if (texto !== null) {
+    const store = JSON.parse(texto)
+    if (!Array.isArray(store?.jobs)) return null
+    if (store.jobs.some((job) => !SEM_REABERTURA.has(job.state) && (job.retryAt || job.releaseRetryAt))) return null
+  }
+  const [contratoAtual, repositorio] = await Promise.all([stat(CONTRACT_PATH), lerRepositorioCanonico(casa)])
+  return {
+    texto: texto === null ? null : hash(texto),
+    contrato: [contratoAtual.mtimeMs, contratoAtual.size],
+    repositorio: [repositorio.status, repositorio.sourceRepository]
+  }
+}
+
 function tetoAtingido(job, policy) {
   return job.attempts + job.releaseAttempts >= policy.retry.maximumAttempts
 }

@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
-import { open } from 'node:fs/promises'
+import { open, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 
 import { registrarAcaoAuditoria, registrarDelegacaoAuditoria } from './auditoria-autocorrecao.mjs'
 import {
   ADIAMENTO_SEM_TURNO_AUDITADO,
+  assinaturaQuietaAutomacaoFalhas,
   confirmarInicioAutomacaoFalha,
   devolverBriefingNaoEntregueFalha,
   lerAutomacaoFalhas,
@@ -14,6 +15,7 @@ import {
 } from './automacao-falhas.mjs'
 import {
   adiarDespachoAutomaticoMelhoria,
+  assinaturaQuietaAutomacaoMelhorias,
   confirmarInicioAutomacaoMelhoria,
   lerAutomacaoMelhorias,
   localizarDespachoAtivoAutomacaoMelhoria,
@@ -26,6 +28,8 @@ import {
   receberEventoDelegacao
 } from './porta-delegacao.mjs'
 import { decidirCancelamentoDelegado } from './retorno-delegado.mjs'
+import { assinaturaDasFalhas } from './falhas.mjs'
+import { escreverAtomico, lerSeExistir } from './casa/projecao.mjs'
 
 const TERMINAL_DELEGATION_STATES = new Set(['verified', 'closed', 'failed', 'cancelled', 'archived'])
 
@@ -229,10 +233,93 @@ export async function contextoAutomacaoMelhoriasClaude(casa, options = {}) {
   return entregarAgora(await prepararContextoMelhoriasClaude(casa, options))
 }
 
+// Atalho do árbitro no ponto ocioso (PostToolUse). O caminho completo relê e revalida o registro de
+// falhas inteiro três vezes e regrava a fila só para carimbar o relógio, a cada ferramenta. Quando o
+// estado está QUIETO (cada dono diz quando: sem prazo, turno ou sessão pesando na decisão) e a última
+// decisão completa sobre exatamente este estado foi "nada a despachar", ela vale de novo. A assinatura
+// cobre o que a decisão lê: registro de falhas (sha no banco, carimbo do arquivo), fila de falhas e
+// recibos de autoridade, fila de melhorias e repositório canônico, delegações e candidatas do ciclo
+// (os eventos do diário ficam fora: o PostToolUse os grava antes de arbitrar) e o próprio código e
+// políticas. Erro, dúvida ou estado não quieto: null, caminho completo (o comportamento anterior).
+const MODULOS_DO_ARBITRO = [
+  'adaptador-claude-delegacao.mjs', 'automacao-falhas.mjs', 'automacao-melhorias.mjs', 'falhas.mjs',
+  'ciclo-operacional.mjs', 'estados.mjs', 'evolucao.mjs', 'leitura-delegacoes.mjs', 'porta-delegacao.mjs'
+].map((nome) => new URL(`./${nome}`, import.meta.url))
+const VERSAO_DA_ULTIMA_DECISAO = 1
+
+function caminhoDaUltimaDecisao(casa) {
+  return join(casa, 'runtime', 'arbitro-ultima-decisao.json')
+}
+
+async function assinaturaDoArbitro(casa) {
+  try {
+    const { store: ciclo } = await lerCicloOperacionalSemGravar(casa)
+    const delegations = Array.isArray(ciclo.delegations) ? ciclo.delegations : []
+    const [falhas, automacao, melhorias, codigo] = await Promise.all([
+      assinaturaDasFalhas(casa),
+      assinaturaQuietaAutomacaoFalhas(casa, delegations),
+      assinaturaQuietaAutomacaoMelhorias(casa),
+      Promise.all(MODULOS_DO_ARBITRO.map(async (url) => {
+        const atual = await stat(url)
+        return [atual.mtimeMs, atual.size]
+      }))
+    ])
+    if (!falhas || !automacao || !melhorias) return null
+    return createHash('sha256').update(JSON.stringify({
+      versao: VERSAO_DA_ULTIMA_DECISAO,
+      codigo,
+      falhas,
+      automacao,
+      melhorias,
+      ciclo: [ciclo.schemaVersion ?? null, delegations, ciclo.improvementCandidates ?? null]
+    }), 'utf8').digest('hex')
+  } catch {
+    return null
+  }
+}
+
+function ultimaDecisaoVale(casa, assinatura) {
+  try {
+    const registro = JSON.parse(lerSeExistir(caminhoDaUltimaDecisao(casa)) ?? 'null')
+    return registro?.schemaVersion === VERSAO_DA_ULTIMA_DECISAO && registro.assinatura === assinatura &&
+      registro.decisao?.kind === null && registro.decisao?.context === null
+  } catch {
+    return false
+  }
+}
+
+function gravarUltimaDecisao(casa, assinatura) {
+  try {
+    escreverAtomico(caminhoDaUltimaDecisao(casa), `${JSON.stringify({
+      schemaVersion: VERSAO_DA_ULTIMA_DECISAO,
+      assinatura,
+      decisao: { kind: null, context: null },
+      gravadaEm: new Date().toISOString()
+    })}\n`)
+  } catch {
+    // Sem registro, a próxima ferramenta só faz o caminho completo de novo.
+  }
+}
+
 // entregaAposMontagem: o chamador monta o turno e decide a entrega pelo bloco que entrou.
 // O resultado traz `entrega` ({ confirmar, devolver }) e o `delivered` não é gravado aqui.
 // Sem a opção, a entrega é gravada no preparo, como antes (chamadores e testes antigos).
-export async function contextoProximaAutomacaoClaude(
+export async function contextoProximaAutomacaoClaude(casa, options = {}) {
+  // Só o ponto ocioso de produção usa o atalho; relógio injetado (at) e os outros pontos seguem inteiros.
+  const atalho = options.onlyIfIdle === true && options.at === undefined
+  const antes = atalho ? await assinaturaDoArbitro(casa) : null
+  if (antes !== null && ultimaDecisaoVale(casa, antes)) return { kind: null, context: null }
+  const decisao = await arbitrarAutomacaoCompleta(casa, options)
+  // Só grava a decisão que o próprio caminho completo deixou o estado como achou: assinatura igual
+  // antes e depois (nenhuma mudança material dele nem de outro processo no meio).
+  if (antes !== null && decisao.kind === null && decisao.context === null &&
+      await assinaturaDoArbitro(casa) === antes) {
+    gravarUltimaDecisao(casa, antes)
+  }
+  return decisao
+}
+
+async function arbitrarAutomacaoCompleta(
   casa,
   {
     sessionId = 'session-unknown',

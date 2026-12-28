@@ -668,7 +668,9 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
       }),
       falhas
     ),
-    contextOnly ? null : tentarComponente(
+    // 0.47.6: o turno de automação não interativo não mostra a auditoria do sistema (sai antes do
+    // briefing ou o turno sai vazio); então também não a consome, para ela chegar ao turno do dono.
+    contextOnly || turnoNaoInterativo ? null : tentarComponente(
       casa,
       'auditoria-sistema',
       () => consumirContextoAuditoriaSistema(casa),
@@ -709,7 +711,9 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
     systemAudit: auditoriaSistema,
     externalTasks: tarefasExternas,
     degradation: avisoDegradacao(falhas),
-    gallerySeed: sementeDaGaleria(input)
+    gallerySeed: sementeDaGaleria(input),
+    // 0.47.6: o turno de automação não interativo é do despacho; o recuperável sai antes do briefing.
+    backgroundDispatch: turnoNaoInterativo
     })
   }
   const montarDaRota = (r) => montarNaRota(projecaoDaRota(r), memoriasAplicadas(contexto, r))

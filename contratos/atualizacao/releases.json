@@ -756,6 +756,13 @@
         "Guarda: o turno simples interativo do dono nao carrega o briefing de automacao; a entrega volta como quando nao cabe, sem confirmar nem gastar geracao.",
         "Despacho pendente: a automacao pendente nao rebaixa mais a rota do turno inteiro para a fast; a fast so entra quando e ela que faz o briefing caber. O briefing que nao cabe sai listado e volta a fila (pedido, mesma geracao, 0 briefings). Na copia da casa, analise e compare voltaram a deep: 3 para 9 memorias, 6.620 para 8.747 e 6.757 para 8.922 caracteres."
       ]
+    },
+    {
+      "version": "0.47.6",
+      "changes": [
+        "Despacho no turno de automacao nao interativo: o briefing cita o operador pela raiz da instalacao e, na raiz instalada (~85 caracteres), saia por orcamento (Sairam: turn:automation). Nesse turno, e so com despacho pedido, o recuperavel (amostra de voz, secoes nao obrigatorias da projecao, ajuste do dono, tarefas externas e auditoria do sistema) sai antes do briefing; ficam as obrigatorias, a degradacao e o briefing. Se ainda nao couber, o briefing sai e volta a fila como antes. O turno nao interativo tambem nao consome mais a auditoria do sistema que ele nao mostra. Turno interativo do dono igual.",
+        "Arbitro (PostToolUse): em estado quieto (sem job de falha queued ou running, sem delegacao de validacao viva, sem retry de melhoria) o ponto ocioso reaproveita a ultima decisao completa nada a despachar quando a assinatura barata do que a decisao le nao mudou. Erro, duvida, relogio injetado ou outro ponto do hook seguem pelo caminho completo; o diario do PostToolUse continua gravado em toda chamada."
+      ]
     }
   ]
 }

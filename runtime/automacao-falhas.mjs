@@ -16,7 +16,7 @@ import {
 import { cancelamentosSemLeituraDeVolta } from './leitura-delegacoes.mjs'
 import { decidirCancelamentoDelegado, decidirRetornoDelegado } from './retorno-delegado.mjs'
 import { lerAuditoriaAutocorrecao, resolverTurnoAtivoAuditoria } from './auditoria-autocorrecao.mjs'
-import { carregarTextoDoEstado, gravarTextoDoEstado } from './estados.mjs'
+import { carregarTextoDoEstado, gravarTextoDoEstado, textoDoEstadoSeAtual } from './estados.mjs'
 
 // v6 (EN1.1, X18): geração do despacho, contagem de briefings e o estado start-unconfirmed.
 export const FAILURE_AUTOMATION_SCHEMA_VERSION = 6
@@ -462,6 +462,31 @@ export async function lerAutomacaoFalhas(casa) {
     if (error?.code === 'ENOENT') return emptyStore()
     throw error
   }
+}
+
+// Assinatura do store para o atalho do árbitro (PostToolUse). Só existe em estado QUIETO, onde a
+// decisão não depende do relógio nem da sessão: nenhum job queued ou running (prazos de lease,
+// expiração do despacho, nextAttemptAt e turno auditado só pesam para eles) e nenhuma delegação de
+// validação solta e viva no ciclo (a reconciliação a encerra pela idade). needs-owner entra com o
+// recibo de autoridade, que a sincronização relê. O carimbo store.updatedAt, que toda sincronização
+// regrava, fica fora do resumo. null = caminho completo.
+export async function assinaturaQuietaAutomacaoFalhas(casa, delegations) {
+  const texto = textoDoEstadoSeAtual(casa, 'learning/failure-automation.json')
+  if (texto === null) return null
+  const store = JSON.parse(texto)
+  if (store?.schemaVersion !== FAILURE_AUTOMATION_SCHEMA_VERSION || !Array.isArray(store.jobs)) return null
+  if (store.jobs.some((job) => job.state === 'queued' || job.state === 'running')) return null
+  const contract = await policy()
+  const bound = new Set(store.jobs.map((job) => job.delegationId).filter(Boolean))
+  if (delegations.some((item) => item.target === contract.executorCapability && !bound.has(item.id) &&
+    !TERMINAL_DELEGATION_STATES.has(item.state) && item.state !== 'verified')) return null
+  const recibos = await Promise.all(store.jobs.filter((job) => job.state === 'needs-owner').map(async (job) => {
+    const recibo = await stat(authorityReceiptPath(casa, job.id)).catch(() => null)
+    return [job.id, recibo ? [recibo.mtimeMs, recibo.size] : null]
+  }))
+  const politica = await stat(POLICY_PATH)
+  delete store.store.updatedAt
+  return { resumo: hash(JSON.stringify(store)), recibos, politica: [politica.mtimeMs, politica.size] }
 }
 
 function authorityReceiptPath(casa, id) {
