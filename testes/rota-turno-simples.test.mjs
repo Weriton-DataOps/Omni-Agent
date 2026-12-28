@@ -5,13 +5,16 @@
 // O registro do retorno continua no mesmo hook: registro do turno e voto de personalidade.
 // Tudo em casa temporária, com memórias inventadas.
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
 import * as montador from '../dist/application/build-turn-context/build-turn-context.js'
+import { caminhoDaAutomacaoFalhas, lerAutomacaoFalhas, sincronizarAutomacaoFalhas } from '../runtime/automacao-falhas.mjs'
 import { listarRegistrosTurno } from '../runtime/casa/loja-registro-turno.mjs'
+import { lerCicloOperacional } from '../runtime/ciclo-operacional.mjs'
+import { registrarFalha } from '../runtime/falhas.mjs'
 import { lerFeedbackPersonalidade, registrarUltimaRespostaPersonalidade } from '../runtime/feedback-personalidade.mjs'
 import { tratarHook } from '../runtime/hook-contexto.mjs'
 import { lembrarExplicitamente } from '../runtime/memoria.mjs'
@@ -107,4 +110,83 @@ test('o retorno continua registrado no mesmo hook: registro do turno de "Fez bem
   assert.equal(memoriaDe(voto).considered, 0, 'o elogio curto deveria seguir a rota simples')
   assert.equal((await lerFeedbackPersonalidade(casa)).votes.length, votosAntes + 1, 'o voto do retorno não foi registrado')
   assert.match(contextoDe(voto), /AJUSTE EXPLÍCITO DO PROPRIETÁRIO PARA ESTA RESPOSTA/, 'o ajuste do voto não chegou ao turno')
+}))
+
+// Despacho pendente: o briefing de automação nunca entra no turno simples do dono (decisão da missão: destravá-lo
+// pela rota nova ativaria o despacho dormente na sessão do dono). O bloco nem é oferecido ao compositor e a entrega
+// é devolvida como quando ele não cabe: sem delivered, sem gastar a geração, a delegação segue preparada. O turno
+// complexo segue o caminho atual: o briefing é oferecido ao compositor e, sem espaço, sai listado e volta à fila.
+// O job é o diagnóstico somente leitura endereçado ao dono (o único que o turno interativo recebe), feito como a
+// sincronização rebaixa um bloqueio legado opaco (testes/automacao-falhas.test.mjs).
+const BRIEFING = /failure-dispatch-required|failure-dispatch-briefing/u
+const entregasDe = (delegacao) => (delegacao?.transitionHistory ?? []).filter((item) => item.to === 'visible').length
+const delegacaoDe = async (casa, id) => (await lerCicloOperacional(casa)).delegations.find((item) => item.id === id) ?? null
+
+async function despachoPendente(casa) {
+  for (let i = 0; i < 3; i += 1) {
+    await registrarFalha(casa, {
+      agent: 'omni',
+      action: 'executar teste sintetico',
+      failureClass: 'tool-error',
+      signature: 'falha sintetica da rota simples',
+      evidenceId: `rota-simples-sintetica-${i}`
+    })
+  }
+  const store = await sincronizarAutomacaoFalhas(casa)
+  assert.equal(store.jobs.length, 1, 'a fixture precisava de um candidato de falha')
+  Object.assign(store.jobs[0], { state: 'needs-owner', authorityFingerprint: 'a'.repeat(64), reasonClass: 'owner-authority',
+    requiredEffectFingerprint: 'b'.repeat(64), targetFingerprint: 'c'.repeat(64) })
+  await writeFile(caminhoDaAutomacaoFalhas(casa), JSON.stringify(store))
+  const diagnostico = await sincronizarAutomacaoFalhas(casa)
+  assert.equal(diagnostico.jobs[0].diagnosisOnly, true)
+  assert.equal(diagnostico.jobs[0].state, 'queued')
+}
+
+async function estadoDoDespacho(casa) {
+  const job = (await lerAutomacaoFalhas(casa)).jobs[0]
+  const delegacao = job?.delegationId ? await delegacaoDe(casa, job.delegationId) : null
+  return { job, delegacao }
+}
+
+function devolvida({ job, delegacao }, rotulo) {
+  assert.ok(job?.delegationId, `${rotulo}: o árbitro não preparou o despacho (fixture)`)
+  assert.equal(job.dispatchState, 'requested', `${rotulo}: o despacho deixou de estar pendente`)
+  assert.equal(job.dispatchGeneration, 1, `${rotulo}: a geração mudou`)
+  assert.equal(job.dispatchBriefings, 0, `${rotulo}: a entrega foi confirmada (briefing contado)`)
+  assert.equal(job.unstartedDispatchGenerations, 0, `${rotulo}: geração gasta sem início`)
+  assert.equal(entregasDe(delegacao), 0, `${rotulo}: delivered gravado`)
+  assert.equal(delegacao.state, 'prepared', `${rotulo}: a delegação não ficou preparada`)
+}
+
+test('despacho pendente: turno simples não carrega o briefing, devolve a entrega e mantém o registro; o complexo segue o caminho atual', () => comCasa(async ({ raiz, env, casa }) => {
+  const session_id = 'sessao-g6-despacho'
+  await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id, prompt: '/omni:omni', cwd: raiz }, env)
+  await despachoPendente(casa)
+  const registrosAntes = (await listarRegistrosTurno(casa, env)).length
+
+  let delegationId = null
+  for (const prompt of ['Fez bem.', 'ok', 'valeu']) {
+    const saida = await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id, prompt, cwd: raiz }, env)
+    assert.equal(memoriaDe(saida).considered, 0, `"${prompt}" saiu da rota simples`)
+    assert.doesNotMatch(contextoDe(saida), BRIEFING, `"${prompt}" carregou o briefing de automação`)
+    assert.doesNotMatch(contextoDe(saida), /turn:automation/u, `"${prompt}": o briefing foi oferecido ao compositor`)
+    const estado = await estadoDoDespacho(casa)
+    devolvida(estado, `"${prompt}"`)
+    delegationId ??= estado.job.delegationId
+    assert.equal(estado.job.delegationId, delegationId, `"${prompt}": a devolução trocou a delegação`)
+  }
+  assert.equal((await listarRegistrosTurno(casa, env)).length, registrosAntes + 3, 'o turno simples não gravou o registro do turno')
+
+  // Caminho atual do turno com sinal de tarefa: o mesmo briefing, devolvido, é oferecido de novo ao compositor.
+  const complexo = await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id, prompt: 'Como funciona um buraco negro?', cwd: raiz }, env)
+  assert.ok(memoriaDe(complexo).considered > 0, 'o complexo saiu da recuperação')
+  const texto = contextoDe(complexo)
+  const entrou = /<failure-dispatch-briefing>[\s\S]*<\/failure-dispatch-briefing>/u.test(texto)
+  const saiu = /Saíram:[^.]*turn:automation/u.test(texto)
+  assert.ok(entrou || saiu, 'o complexo não recebeu a oferta do briefing devolvido')
+  const depois = await estadoDoDespacho(casa)
+  assert.equal(depois.job.delegationId, delegationId)
+  assert.equal(depois.job.dispatchGeneration, 1)
+  assert.equal(depois.job.dispatchBriefings, entrou ? 1 : 0, 'a entrega do complexo divergiu do que o compositor montou')
+  assert.equal(entregasDe(depois.delegacao), entrou ? 1 : 0)
 }))

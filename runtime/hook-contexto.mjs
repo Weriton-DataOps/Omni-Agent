@@ -706,7 +706,14 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
     ? null
     : await identidadeDoTurnoOuNada(casa, { evento: 'user-prompt', sessao: input.session_id, idDoEvento: auditoria?.turn?.id ?? null }, env)
   const injetados = projecao === contexto?.projections?.[rotaDaProjecao]?.text ? memoriasAplicadas(contexto, rotaDaProjecao) : []
-  const montagem = await montarComEntrega(casa, (automation) => buildHookTurnContext({
+  // G6 (bancada T13): o turno simples do dono ("Fez bem.", "ok") nunca carrega o briefing de automação. O
+  // bloco fica de fora e montarComEntrega devolve a entrega como quando ele não cabe (sem confirmar, sem
+  // gastar geração); a remontagem de devolução falha também segue sem ele. Turno não simples e turno de
+  // automação não interativo ficam como estavam.
+  const semAutomacaoNoTurno = !turnoNaoInterativo && contexto?.routing?.reason === 'simple-turn'
+  const montagem = await montarComEntrega(casa, (automationOferecida) => {
+    const automation = semAutomacaoNoTurno ? null : automationOferecida
+    return buildHookTurnContext({
     persona,
     projection: projecao,
     record: identidadeDoRegistro,
@@ -720,7 +727,8 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
     externalTasks: tarefasExternas,
     degradation: avisoDegradacao(falhas),
     gallerySeed: sementeDaGaleria(input)
-  }), automacao, 'turn:automation', falhas)
+    })
+  }, automacao, 'turn:automation', falhas)
   if (!contextOnly) gravarRegistroDoTurno(casa, montagem.registroDoTurno, env)
   return saidaComContexto(
     'UserPromptSubmit',
