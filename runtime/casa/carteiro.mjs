@@ -5,7 +5,9 @@
 import { aceitaPapel, rotaDeclarada } from './chamar-agente.mjs'
 import { decidirDestino, donoDaExecucao, montarPedido, origemDaExecucao, perguntaDeDestino, referenciaDeSessao } from './pedido-execucao.mjs'
 import { atualizacoesPendentes, geracaoDaExecucao, identidadeDoDestino } from '../actions/vinculo-atualizacao.mjs'
-import { maquinaAtual, origemDaExecucaoActions, resumoDaConsulta } from '../autoridade-efeito.mjs'
+import {
+  bloqueiaNoEfeito, exigeConsultaNoEfeito, maquinaAtual, origemDaExecucaoActions, POLITICA_NO_EFEITO_PADRAO, resumoDaConsulta, validarPoliticaNoEfeito
+} from '../autoridade-efeito.mjs'
 
 const AMOSTRA_ASSUMIR = '/v1/actions/execucoes/20261109-120000-abcd/assumir'
 const VISITA = { papel: 'visita' }
@@ -78,25 +80,31 @@ function atualizacaoPendente(ex) {
 export function criarCarteiro({
   chamar, agentes, sessoes, entregar, gravarPedido, marcar, maos,
   pastaActions = '', log = () => {}, intervaloMs = 60_000, intervaloSessoesMs = 5_000,
-  agora = Date.now, assentarMs = 15_000, consultarAutoridade = null, maquina = maquinaAtual()
+  agora = Date.now, assentarMs = 15_000, consultarAutoridade = null, maquina = maquinaAtual(),
+  politicaNoEfeito = POLITICA_NO_EFEITO_PADRAO
 }) {
+  validarPoliticaNoEfeito(politicaNoEfeito)
+  const EFEITO_DO_ACTIONS = Object.freeze({ classe: 'B1', operacao: 'actions.executar', fronteiras: [] })
   // EN2.1: consulta ao avaliador no despacho do Actions, gravada no pedido e no recibo, sem bloquear
   // (a falha fecha no efeito). A origem sai da procedência provada; comentário de agente nunca é dono.
-  async function consultaNoDespacho(ex) {
+  // AU-03: com a política do efeito ligada (padrão `registro`: desligada), consulta de novo imediatamente
+  // antes da entrega e não entrega a negada; quem decide ligar é o dono.
+  async function consultar(ex, marca) {
     if (typeof consultarAutoridade !== 'function') return null
     try {
-      return resumoDaConsulta(await consultarAutoridade({
-        momento: 'despacho',
-        efeito: { classe: 'B1', operacao: 'actions.executar', fronteiras: [] },
+      return await consultarAutoridade({
+        ...marca,
+        efeito: { ...EFEITO_DO_ACTIONS, fronteiras: [] },
         alvo: { recurso: `actions:${String(ex.id).replace(/\s+/g, '-')}`, ambiente: 'casa', maquina: maquinaAtual() },
         origem: origemDaExecucaoActions(origemDaExecucao(ex).de),
         // a geração real da execução (revisão do #43): a reaberta é outro despacho, com outra consulta
         geracao: { tipo: 'despacho', id: `actions-${String(ex.id).replace(/\s+/g, '-')}`, geracao: geracaoDaExecucao(ex) }
-      }))
+      })
     } catch {
       return null
     }
   }
+  const consultaNoDespacho = async (ex) => resumoDaConsulta(await consultar(ex, { momento: 'despacho' }))
   const corridas = new Map() // agente -> { promessa, repetir }
   const espera = new Map() // agente/execução que espera por sessão -> a espera já foi relatada?
   let parado = false
@@ -233,6 +241,22 @@ export function criarCarteiro({
     if (assumida.status !== 200) return { estado: 'falhou', detalhe: `assumir: ${erroDe(assumida)}` }
 
     const autoridade = await consultaNoDespacho(ex)
+    if (exigeConsultaNoEfeito(politicaNoEfeito)) {
+      const antes = await consultar(ex, { momento: 'antes-do-efeito' })
+      if (bloqueiaNoEfeito(politicaNoEfeito, { efeito: EFEITO_DO_ACTIONS, resultado: antes })) {
+        const resumo = resumoDaConsulta(antes)
+        const citada = resumo ? `consulta ${resumo.consultaId} (${resumo.motivo})` : 'sem consulta legível'
+        await estado(agente, id, {
+          estado: 'bloqueada',
+          geracao: geracaoDaExecucao(ex),
+          nota: `autoridade negou imediatamente antes da entrega: ${citada}; nada foi entregue. Reabra pela tela quando houver autoridade registrada.`
+        })
+        return {
+          estado: 'recusado',
+          detalhe: resumo ? `antes do efeito: consulta ${resumo.consultaId} ${resumo.resultado}/${resumo.motivo}` : 'antes do efeito: sem consulta legível'
+        }
+      }
+    }
     const texto = montarPedido(ex, { projeto, ponto, maos, resposta, eventoResposta, autoridade })
     const arquivo = await gravarPedido(id, texto, ex.eventos?.length ?? 0)
     log(`${agente}/${id}: entregando a ${destino.nome} (${destino.motivo})`)

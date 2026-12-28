@@ -438,8 +438,11 @@ const MAPA = Object.freeze({
   // EN5.14: a gravação de destinos na casa real só roda com confirmação explícita e consulta o avaliador
   // imediatamente antes do efeito (classe B2); sem concessão, recusa. Em cópia não consulta.
   'runtime/saneamento-destinos.mjs': { caminho: 'saneamento (EN5.14): gravar e voltar destinos na casa real', posicoes: ['antes-do-efeito'], protege: true },
-  'runtime/porta-delegacao.mjs': { caminho: 'delegado', posicoes: ['despacho'], protege: false },
-  'runtime/casa/carteiro.mjs': { caminho: 'Actions', posicoes: ['despacho'], protege: false },
+  // AU-03 (g6/p1-provas): a consulta imediatamente antes do efeito existe nos dois, mas só com a política do
+  // efeito ligada; o padrão segue `registro` (conferido abaixo), então eles continuam só registro em produção.
+  // Ligar é decisão do dono: hoje toda consulta desses dois caminhos nega (autoridade-no-efeito-au03.test.mjs).
+  'runtime/porta-delegacao.mjs': { caminho: 'delegado', posicoes: ['antes-do-efeito', 'despacho'], protege: false },
+  'runtime/casa/carteiro.mjs': { caminho: 'Actions', posicoes: ['antes-do-efeito', 'despacho'], protege: false },
   'runtime/servir.mjs': { caminho: 'liga o carteiro ao registro da casa', posicoes: [], protege: false }
 })
 const CHAMADAS_DO_AVALIADOR = ['consultarAvaliador(', 'executarEfeitoComAutoridade(', 'consumirComandoDoDono(', 'registrarReciboDoConsumo(',
@@ -477,6 +480,10 @@ test('inventário: todo chamador de produção do avaliador está no mapa, com a
   // Os dois que só consultam no despacho dizem isso no próprio retorno ou no comentário que liga a consulta.
   assert.match(arquivos.find((a) => a.caminho === 'runtime/porta-delegacao.mjs').texto, /enforcement: 'record-at-dispatch-fail-closed-at-effect'/)
   assert.match(arquivos.find((a) => a.caminho === 'runtime/casa/carteiro.mjs').texto, /consulta ao avaliador no despacho do Actions, gravada no pedido e no recibo, sem bloquear/)
+  // AU-03: a política do efeito existe, mas nenhum chamador de produção a liga; o padrão é registro.
+  assert.equal(autoridade.POLITICA_NO_EFEITO_PADRAO, 'registro')
+  assert.deepEqual(arquivos.filter((a) => /politicaNoEfeito:/.test(a.texto)).map((a) => a.caminho), [],
+    'nenhum chamador de produção passa a política do efeito')
   // O sexto juiz consulta imediatamente antes e no recibo pelo executor do efeito; o sétimo consome sob o lock e grava o recibo.
   assert.match(arquivos.find((a) => a.caminho === 'servicos/whatsapp/omni/terceiros.mjs').texto, /executarEfeitoComAutoridade\(casa, \{/)
   const setimo = arquivos.find((a) => a.caminho === 'servicos/whatsapp/omni/aprovacoes.mjs').texto

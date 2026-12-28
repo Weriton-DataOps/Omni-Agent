@@ -67,7 +67,8 @@ import {
 } from './persistencia-contexto.mjs'
 import {
   atualizarDelegacao,
-  lerCicloOperacional
+  lerCicloOperacional,
+  registrarLeituraDeVoltaCancelamento
 } from './ciclo-operacional.mjs'
 import {
   CONTRATO_PORTA_DELEGACAO,
@@ -684,6 +685,22 @@ async function main() {
             : {})
         })
     return { ok: true, result: transition.result, delegation: transition.delegation }
+  }
+  // EN5.6 (X11): leitura de volta do Omni depois do término confirmado pelo host. É do Omni, não
+  // evento externo: não passa pela porta neutra, como verified e closed.
+  if (action === 'delegacao-leitura-de-volta') {
+    const { options, positionals } = lerOpcoes(parts)
+    const [id, resultado] = positionals
+    const outcome = { 'sem-efeito': 'no-effect', 'efeito-achado': 'effect-found' }[resultado]
+    if (!id || !outcome) {
+      throw new Error('Use: delegacao-leitura-de-volta <id> sem-efeito --evidencia <texto> | efeito-achado --motivo <texto>.')
+    }
+    const readback = await registrarLeituraDeVoltaCancelamento(home, id, {
+      outcome,
+      evidence: options.evidencia,
+      reason: options.motivo
+    })
+    return { ok: true, result: readback.result, delegation: readback.delegation }
   }
   if (action === 'melhoria-operacional-promover') {
     const { options, positionals } = lerOpcoes(parts)

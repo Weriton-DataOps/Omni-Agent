@@ -106,7 +106,7 @@ Omni/
 /omni:omni auditoria-sistema
 ```
 
-O operador técnico também expõe `delegacao-preparar`, `delegacao-estado`,
+O operador técnico também expõe `delegacao-preparar`, `delegacao-estado`, `delegacao-leitura-de-volta`,
 `melhoria-operacional-promover`, `auditoria-sistema` e `eval-comportamental` por
 `scripts/omni.ps1`. Para conferir um dia específico:
 

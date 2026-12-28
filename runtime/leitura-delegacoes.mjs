@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 
 import { lerCicloOperacionalSemGravar } from './ciclo-operacional.mjs'
 import { estadoCanonico } from './fundacao/estados.mjs'
-import { estadoNoCancelamento } from './retorno-delegado.mjs'
+import { TERMINACAO_PELO_HOST, estadoNoCancelamento } from './retorno-delegado.mjs'
 
 // Aplicador da regra `delegacao-por-evidencia` do contrato de estados (EN3.2; r34 RI.5 ★07 e 71,
 // 81, 87). Leitura derivada: projeta cada delegação gravada no estado que a evidência registrada
@@ -54,6 +54,11 @@ export function projetarDelegacao(delegacao) {
   const noCancelamento = estadoNoCancelamento(delegacao)
   if (noCancelamento === 'cancelamento-pedido') return resultado(noCancelamento, 'cancelamento-pedido:aguarda-o-host')
   if (noCancelamento === 'cancelamento-incerto') return resultado(noCancelamento, 'terminacao-confirmada:efeito-incerto')
+  // EN5.6: a leitura de volta do Omni depois do término do host fecha o incerto.
+  if (noCancelamento === 'cancelada' && delegacao.transitionHistory?.at?.(-1)?.kind === TERMINACAO_PELO_HOST) {
+    return resultado(noCancelamento, 'leitura-de-volta:sem-efeito')
+  }
+  if (gravado === 'cancelled' && noCancelamento === 'aguardando') return resultado(noCancelamento, 'leitura-de-volta:efeito-achado')
   if (gravado === 'cancelled' && canceladaComExecutorVivo(delegacao)) {
     return resultado('cancelamento-pedido', 'cancelada-em-execucao-sem-terminacao-do-host')
   }
@@ -76,9 +81,16 @@ export function projetarDelegacao(delegacao) {
 // ocupada e nenhum consumidor repete o efeito por cima. Função pura sobre o store lido.
 const SEM_LEITURA_DE_VOLTA = new Set(['cancelamento-pedido', 'cancelamento-incerto'])
 
+// DOD-OP05, opção B (decisão do dono, 27/12): o pedido sem executor provado (início só pela CLI) não
+// segura a vaga. Nenhum evento do host chega a esse executor; prender a fila por um término que nunca
+// chega seria o OP06 de novo. O término confirmado pelo host segura sempre: o host viu o executor.
 export function cancelamentosSemLeituraDeVolta(store) {
   const delegacoes = Array.isArray(store?.delegations) ? store.delegations : []
-  return Object.freeze(delegacoes.map(projetarDelegacao).filter((item) => SEM_LEITURA_DE_VOLTA.has(item.projetado)))
+  return Object.freeze(delegacoes
+    .map((delegacao) => ({ delegacao, projecao: projetarDelegacao(delegacao) }))
+    .filter(({ delegacao, projecao }) => SEM_LEITURA_DE_VOLTA.has(projecao.projetado) &&
+      (projecao.projetado !== 'cancelamento-pedido' || inicioCorrelacionado(delegacao)))
+    .map(({ projecao }) => projecao))
 }
 
 const contar = (lista, chave) => Object.freeze(lista.reduce((acc, item) => {

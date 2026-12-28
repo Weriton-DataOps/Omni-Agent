@@ -496,7 +496,8 @@ export function createBuildTurnContext(sources) {
         const deepProjection = projectContext({ path: 'deep', policy, rules, continuity: continuity.deep, capabilities: deepCapabilities, shortcuts: shortcutItems, memories: deepMemories, signature: sources.shortHash });
         const inDeep = (items) => items.filter((item) => deepProjection.selected.includes(item.id));
         const projections = {
-            fast: projectContext({ path: 'fast', policy, rules: inDeep(rules), continuity: inDeep(continuity.fast), capabilities: inDeep(fastCapabilities), shortcuts: inDeep(fastShortcuts), memories: inDeep(fastMemories), signature: sources.shortHash }),
+            // CX-03: a obrigatória que a deep já cortou também entra no aviso da fast, que nunca a recebe.
+            fast: projectContext({ path: 'fast', policy, rules: inDeep(rules), mandatoryOmitted: rules.filter((item) => !deepProjection.selected.includes(item.id)).map((item) => item.id), continuity: inDeep(continuity.fast), capabilities: inDeep(fastCapabilities), shortcuts: inDeep(fastShortcuts), memories: inDeep(fastMemories), signature: sources.shortHash }),
             deep: deepProjection
         };
         const applied = {

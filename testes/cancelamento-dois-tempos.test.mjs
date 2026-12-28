@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { mkdtemp, rm as removerFixture } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
 import { abrirTurnoAuditoria, lerAuditoriaAutocorrecao, registrarAcaoAuditoria } from '../runtime/auditoria-autocorrecao.mjs'
@@ -18,6 +20,7 @@ import {
   linhaDeVinculoDelegacao,
   registrarEntregaClaude
 } from '../runtime/adaptador-claude-delegacao.mjs'
+import * as cicloOperacional from '../runtime/ciclo-operacional.mjs'
 import { confirmarTerminacaoDelegacao, lerCicloOperacional, pedirCancelamentoDelegacao } from '../runtime/ciclo-operacional.mjs'
 import {
   analisarPadraoFalha,
@@ -37,6 +40,7 @@ import {
   transicaoPermitida
 } from '../runtime/fundacao/estados.mjs'
 import { cancelamentosSemLeituraDeVolta, projetarDelegacao } from '../runtime/leitura-delegacoes.mjs'
+import { CONTRATO_PORTA_DELEGACAO, criarSolicitacaoDelegacao, receberEventoDelegacao } from '../runtime/porta-delegacao.mjs'
 import { TERMINACAO_PELO_HOST, decidirCancelamentoDelegado, estadoNoCancelamento } from '../runtime/retorno-delegado.mjs'
 import { gravarTranscritoSubagente } from './fixtures/transcrito-subagente.mjs'
 
@@ -44,7 +48,7 @@ import { gravarTranscritoSubagente } from './fixtures/transcrito-subagente.mjs'
 // subagente real, por isso o cancelamento tem dois tempos. Pedido (store) e término confirmado por
 // evento do host; sem ele, "cancelamento pedido". Mesmo confirmado, efeito externo e processo filho
 // seguem incertos até a leitura de volta. O transporte do host (parar o subagente pela porta) e a
-// leitura de volta do efeito são da EN5.6: o último teste fica `todo` até lá.
+// leitura de volta do efeito são da EN5.6: o último teste prova a leitura de volta (o transporte segue fora).
 
 const rm = (path) => removerFixture(path, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 })
 const atual = (estado, perfil = 'delegacao') => ({ perfil, estado, geracao: 1 })
@@ -314,8 +318,8 @@ test('o que nunca começou fecha direto: despacho expirado sem início cancela a
 // Fronteira do legado até a EN5.6 (revisão do #43): o `cancelled` que o SubagentStop grava no ciclo é
 // término confirmado com efeito incerto, não fim limpo. Nenhum consumidor repete o efeito nem abre
 // outra execução por cima sem a leitura de volta. O host não é dado como interrompido: o executor
-// antigo segue de pé até o fim dele chegar, e depois disso só a leitura de volta (EN5.6, o `todo`
-// abaixo) devolve a vaga.
+// antigo segue de pé até o fim dele chegar, e depois disso só a leitura de volta (EN5.6, o último
+// teste) devolve a vaga.
 test('fronteira até a EN5.6: cancelamento sem leitura de volta segura a vaga; nada repete o efeito nem roda por cima', async () => {
   const pura = (item) => cancelamentosSemLeituraDeVolta({ delegations: [item] }).map((d) => `${d.projetado}|${d.motivo}`)
   assert.deepEqual(pura(comPedido()), ['cancelamento-pedido|cancelamento-pedido:aguarda-o-host'])
@@ -384,11 +388,185 @@ test('fronteira até a EN5.6: cancelamento sem leitura de volta segura a vaga; n
   }
 })
 
-test('cancelamento pelo host: o pedido para o subagente real e a leitura de volta fecha o incerto', {
-  todo: 'EN5.6 · X11 — transporte do host: a porta para o subagente real e a leitura de volta do efeito e dos processos filhos leva "cancelamento incerto" a "cancelada" ou "aguardando"; a porta neutra ainda aceita `cancelled` direto de running do adaptador externo'
-}, async () => {
+// EN5.6 (DOD-OP06): a leitura de volta do Omni, depois do término confirmado pelo host, leva o
+// incerto a "cancelada" (sem efeito, com evidência) ou a "aguardando" (efeito achado, com motivo), e
+// só então a vaga volta. Parar o subagente real pela porta segue fora: o pedido espera o fim dele.
+test('cancelamento pelo host: a leitura de volta fecha o incerto e devolve a vaga', async () => {
   const aplicador = APLICACAO['cancelamento-pelo-host']
   assert.equal(aplicador.en, 'EN5.6')
   assert.ok(typeof aplicador.modulo === 'string' && typeof aplicador.exportacao === 'string',
     'EN5.6/X11: nenhum consumidor para o subagente real nem lê de volta o efeito do cancelamento')
+  const contrato = JSON.parse(readFileSync(new URL('../contratos/fundacao/estados.json', import.meta.url), 'utf8'))
+  assert.deepEqual(contrato.aplicacao['cancelamento-pelo-host'], { ...aplicador })
+  const modulo = await import(new URL(`../${aplicador.modulo}`, import.meta.url))
+  const decidir = modulo[aplicador.exportacao]
+  assert.equal(typeof decidir, 'function')
+
+  // Puro: só o incerto é lido de volta, só pelo Omni, sem efeito com evidência e efeito com motivo.
+  const ler = (delegacao, ev) => {
+    const { decisao, motivo, de, para, gravar } = decidir({ delegacao, evento: ev })
+    return `${decisao}|${motivo}|${de}>${para}|${gravar}`
+  }
+  const semEfeito = { gatilho: 'readback-sem-efeito', origem: 'omni', evidencia: 'arvore e processos lidos' }
+  const achado = { gatilho: 'bloqueio', origem: 'omni', motivo: 'arquivo alterado pelo executor' }
+  assert.equal(ler(terminada(), semEfeito), 'aplicar|transicao-permitida|cancelamento-incerto>cancelada|no-effect')
+  assert.equal(ler(terminada(), achado), 'aplicar|transicao-permitida|cancelamento-incerto>aguardando|effect-found')
+  assert.equal(ler(terminada(), { ...semEfeito, evidencia: undefined }), 'recusar|falta-evidencia|cancelamento-incerto>null|null')
+  assert.equal(ler(terminada(), { ...achado, motivo: undefined }), 'recusar|falta-motivo|cancelamento-incerto>null|null')
+  assert.equal(ler(terminada(), { ...semEfeito, origem: 'executor' }), 'recusar|origem-nao-autorizada:readback-sem-efeito|cancelamento-incerto>null|null')
+  assert.equal(ler(terminada(), { ...semEfeito, origem: 'host' }), 'recusar|origem-nao-autorizada:readback-sem-efeito|cancelamento-incerto>null|null')
+  // O pedido ainda sem término do host não é lido de volta: o executor pode estar de pé.
+  assert.equal(ler(comPedido(), semEfeito), 'recusar|transicao-nao-permitida|cancelamento-pedido>null|null')
+  assert.equal(ler(vivo(), semEfeito), 'recusar|transicao-nao-permitida|em-execucao>null|null')
+  assert.equal(ler(terminada(), { gatilho: 'relato', origem: 'omni' }), 'recusar|fora-do-contrato|cancelamento-incerto>null|null')
+  const lida = (outcome) => ({ ...terminada(), cancellationReadback: { readAt: '2026-12-25T07:00:00.000Z', outcome, evidenceFingerprint: null, reasonFingerprint: null } })
+  assert.equal(ler(lida('no-effect'), semEfeito), 'anotar|leitura-de-volta-ja-gravada|cancelada>null|null')
+  assert.equal(ler(lida('effect-found'), semEfeito), 'anotar|leitura-de-volta-ja-gravada|aguardando>null|null')
+  assert.deepEqual([lida('no-effect'), lida('effect-found')].map((item) => `${projetarDelegacao(item).projetado}|${projetarDelegacao(item).motivo}`),
+    ['cancelada|leitura-de-volta:sem-efeito', 'aguardando|leitura-de-volta:efeito-achado'])
+  assert.deepEqual(cancelamentosSemLeituraDeVolta({ delegations: [lida('no-effect'), lida('effect-found')] }), [])
+
+  // Caminho real: job substituído com o executor de pé, término do host, vaga presa, leitura de volta.
+  const { registrarLeituraDeVoltaCancelamento } = cicloOperacional
+  assert.equal(typeof registrarLeituraDeVoltaCancelamento, 'function', 'EN5.6/X11: ninguém grava a leitura de volta')
+  const casa = await mkdtemp(join(tmpdir(), 'omni-x11-readback-'))
+  try {
+    const falha = { agent: 'omni', action: 'executar Bash', failureClass: 'permission', signature: 'permissao negada x11 readback' }
+    for (const n of [1, 2, 3]) await registrarFalha(casa, { ...falha, evidenceId: `x11-rb-${n}` })
+    const patternId = (await lerFalhas(casa)).patterns[0].id
+    const trabalho = await iniciarJobReal(casa)
+    await avaliarComDoisTestes(casa, patternId, trabalho.job, trabalho.sessionId)
+    await registrarFalha(casa, { ...falha, evidenceId: 'x11-rb-4' })
+    await sincronizarAutomacaoFalhas(casa)
+    const despachar = async (sessionId) => {
+      await abrirTurnoAuditoria(casa, { session_id: sessionId, prompt: 'Siga com a fila.' })
+      return prepararDespachoAutomaticoFalha(casa, { sessionId })
+    }
+
+    // Sem o término do host não há leitura de volta: o executor pode estar de pé.
+    assert.equal((await registrarLeituraDeVoltaCancelamento(casa, trabalho.delegationId,
+      { outcome: 'no-effect', evidence: 'cedo demais' })).result, 'transicao-nao-permitida')
+    assert.equal((await adaptarFimSubagenteClaude(casa, {
+      hook_event_name: 'SubagentStop', session_id: trabalho.sessionId, transcript_path: trabalho.transcriptPath,
+      agent_id: trabalho.agentId, agent_transcript_path: trabalho.agentTranscriptPath, last_assistant_message: 'Terminei.'
+    })).result, 'cancelled')
+    assert.equal((await despachar('x11-rb-antes')).reason, 'cancellation-without-readback')
+
+    // Sem evidência é recusado e nada muda; a vaga segue presa.
+    assert.equal((await registrarLeituraDeVoltaCancelamento(casa, trabalho.delegationId, { outcome: 'no-effect' })).result,
+      'falta-evidencia')
+    assert.equal((await delegacaoNoCiclo(casa, trabalho.delegationId)).cancellationReadback, undefined)
+
+    // A leitura de volta pelo comando do Omni (CLI real, casa temporária) fecha em "cancelada".
+    const run = spawnSync(process.execPath, [
+      fileURLToPath(new URL('../runtime/cli.mjs', import.meta.url)),
+      'delegacao-leitura-de-volta', trabalho.delegationId, 'sem-efeito', '--evidencia', 'arvore limpa e sem processo filho'
+    ], { encoding: 'utf8', env: { ...process.env, OMNI_HOME: casa }, windowsHide: true })
+    assert.equal(run.status, 0, run.stderr)
+    assert.equal(JSON.parse(run.stdout).result, 'cancelada')
+    const fechada = await delegacaoNoCiclo(casa, trabalho.delegationId)
+    assert.equal(fechada.state, 'cancelled', 'o ciclo legado não ganha transição')
+    assert.equal(fechada.cancellationReadback.outcome, 'no-effect')
+    assert.match(fechada.cancellationReadback.evidenceFingerprint, /^[a-f0-9]{64}$/)
+    assert.deepEqual({ ...projetarDelegacao(fechada) }, { id: trabalho.delegationId, gravado: 'cancelled', projetado: 'cancelada', motivo: 'leitura-de-volta:sem-efeito' })
+    assert.equal((await registrarLeituraDeVoltaCancelamento(casa, trabalho.delegationId,
+      { outcome: 'effect-found', reason: 'tarde' })).result, 'duplicate')
+
+    // A vaga volta: o job novo do mesmo padrão é despachado.
+    const depois = await despachar('x11-rb-depois')
+    assert.equal(depois.result, 'dispatch-required')
+    assert.equal(depois.job.patternId, patternId)
+    assert.notEqual(depois.request.delegationId, trabalho.delegationId)
+  } finally {
+    await rm(casa)
+  }
+})
+
+// DOD-OP05: `delegacao-estado <id> cancelled` (porta neutra) sobre execução com executor provado
+// gravava `cancelled` direto: terminal sem término do host, a leitura derivada dizia "cancelamento
+// pedido" para sempre e a leitura de volta não tinha o que ler. Agora é o pedido do X11.
+test('porta neutra: cancelled sobre execução com executor provado é pedido; o host confirma e a leitura de volta fecha', async () => {
+  const casa = await mkdtemp(join(tmpdir(), 'omni-x11-porta-'))
+  try {
+    await abrirTurnoAuditoria(casa, { session_id: 'x11-porta', prompt: 'Delegue a correção do componente.' })
+    const preparada = await criarSolicitacaoDelegacao(casa, {
+      sessionId: 'x11-porta', idempotencyKey: 'x11-porta-1', destinationCapability: 'executor-x11',
+      brief: { objective: 'Corrigir o componente', scope: ['capacidade:executor-x11'], constraints: [], successCriteria: ['evidencia'] },
+      effectClasses: ['execute'], risk: { reversibility: 'reversible', reach: 'local-isolated', data: 'project', mode: 'proceed' }
+    })
+    await registrarEntregaClaude(casa, preparada.request, { source: 'cli-json-output' })
+    const id = preparada.delegation.id
+    await receberEventoDelegacao(casa, {
+      schemaVersion: 1, contract: CONTRATO_PORTA_DELEGACAO, messageType: 'event', eventId: 'x11-porta-inicio',
+      delegationId: id, kind: 'started', occurredAt: '2026-12-25T06:00:00.000Z', executorRef: 'x11-porta-executor',
+      summary: 'Inicio correlacionado', evidenceRefs: [{ kind: 'execution', ref: 'x11-porta-inicio' }]
+    }, { startCorrelation: 'subagent-prompt-binding' })
+
+    const cli = fileURLToPath(new URL('../runtime/cli.mjs', import.meta.url))
+    const cancelar = (evento) => {
+      const run = spawnSync(process.execPath, [cli, 'delegacao-estado', id, 'cancelled', '--evento', evento, '--resumo', 'job substituido'],
+        { encoding: 'utf8', env: { ...process.env, OMNI_HOME: casa }, windowsHide: true })
+      assert.equal(run.status, 0, run.stderr)
+      return JSON.parse(run.stdout)
+    }
+    const pedido = cancelar('x11-porta-cancelar-1')
+    assert.equal(pedido.result, 'cancellation-requested')
+    const pedida = await delegacaoNoCiclo(casa, id)
+    assert.equal(pedida.state, 'running', 'a porta não diz que acabou: o executor provado segue de pé')
+    assert.equal(typeof pedida.cancellationRequest?.requestedAt, 'string')
+    assert.equal(projetarDelegacao(pedida).projetado, 'cancelamento-pedido')
+    assert.deepEqual(cancelamentosSemLeituraDeVolta({ delegations: [pedida] }).map((item) => item.id), [id])
+    // Pedir de novo vira anotação; nada muda.
+    assert.equal(cancelar('x11-porta-cancelar-2').result, CANCELAMENTO_EM_DOIS_TEMPOS.motivoDaAnotacao)
+    assert.deepEqual((await delegacaoNoCiclo(casa, id)).cancellationRequest, pedida.cancellationRequest)
+
+    // O host confirma o término do executor provado e a leitura de volta do Omni fecha.
+    assert.equal((await confirmarTerminacaoDelegacao(casa, id, { executorRef: 'x11-porta-executor', hostEvent: 'stop-x11-porta' })).result,
+      'cancelled')
+    assert.equal(projetarDelegacao(await delegacaoNoCiclo(casa, id)).projetado, 'cancelamento-incerto')
+    assert.equal((await cicloOperacional.registrarLeituraDeVoltaCancelamento(casa, id,
+      { outcome: 'effect-found', reason: 'arquivo alterado pelo executor' })).result, 'aguardando')
+    const lida = await delegacaoNoCiclo(casa, id)
+    assert.equal(projetarDelegacao(lida).projetado, 'aguardando')
+    assert.deepEqual(cancelamentosSemLeituraDeVolta({ delegations: [lida] }), [])
+  } finally {
+    await rm(casa)
+  }
+})
+
+// DOD-OP05, opção B (decisão do dono, 27/12): com início só pela CLI não há executor provado nem término
+// do host que o confirme. O cancelled sobre running vira pedido mesmo assim (o store não diz que acabou),
+// mas esse pedido não segura a vaga: prender a fila por um término que nunca chega seria o OP06 de novo.
+test('porta neutra, opção B: cancelled sobre execução iniciada só pela CLI é pedido e não segura a vaga', async () => {
+  const semCorrelacao = comPedido({ transitionHistory: vivo().transitionHistory.map((item) => item.to === 'running' ? { ...item, kind: 'explicit-transition' } : item) })
+  assert.equal(projetarDelegacao(semCorrelacao).projetado, 'cancelamento-pedido')
+  assert.deepEqual(cancelamentosSemLeituraDeVolta({ delegations: [semCorrelacao] }), [])
+  assert.deepEqual(cancelamentosSemLeituraDeVolta({ delegations: [comPedido(), semCorrelacao] }).map((item) => item.id), [comPedido().id])
+
+  const casa = await mkdtemp(join(tmpdir(), 'omni-x11-porta-cli-'))
+  try {
+    await abrirTurnoAuditoria(casa, { session_id: 'x11-porta-cli', prompt: 'Delegue a correção do componente.' })
+    const preparada = await criarSolicitacaoDelegacao(casa, {
+      sessionId: 'x11-porta-cli', idempotencyKey: 'x11-porta-cli-1', destinationCapability: 'executor-x11',
+      brief: { objective: 'Corrigir o componente', scope: ['capacidade:executor-x11'], constraints: [], successCriteria: ['evidencia'] },
+      effectClasses: ['execute'], risk: { reversibility: 'reversible', reach: 'local-isolated', data: 'project', mode: 'proceed' }
+    })
+    await registrarEntregaClaude(casa, preparada.request, { source: 'cli-json-output' })
+    const id = preparada.delegation.id
+    const cli = fileURLToPath(new URL('../runtime/cli.mjs', import.meta.url))
+    const executar = (...args) => {
+      const run = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env: { ...process.env, OMNI_HOME: casa }, windowsHide: true })
+      assert.equal(run.status, 0, run.stderr)
+      return JSON.parse(run.stdout)
+    }
+    assert.equal(executar('delegacao-estado', id, 'running', '--executor', 'x11-cli-executor', '--evidencia', 'inicio-cli').delegation.state, 'running')
+    const pedido = executar('delegacao-estado', id, 'cancelled', '--evento', 'x11-porta-cli-cancelar', '--resumo', 'job substituido')
+    assert.equal(pedido.result, 'cancellation-requested', 'a porta gravou cancelled direto sobre o executor que pode estar de pé')
+    const pedida = await delegacaoNoCiclo(casa, id)
+    assert.equal(pedida.state, 'running')
+    assert.equal(projetarDelegacao(pedida).projetado, 'cancelamento-pedido')
+    assert.deepEqual(cancelamentosSemLeituraDeVolta(await lerCicloOperacional(casa)), [], 'pedido sem executor provado não segura a vaga')
+  } finally {
+    await rm(casa)
+  }
 })

@@ -12,6 +12,7 @@ import {
   resolverVerificacaoTrabalhoDelegadoAuditoria
 } from './auditoria-autocorrecao.mjs'
 import { decisaoDoDonoDaCandidata } from './registro-entidades.mjs'
+import { decidirLeituraDeVoltaCancelamento } from './retorno-delegado.mjs'
 import { adotarMissaoPedida, comandoDeRetomada, conferirPosse, recuperarPendente, trocarProjetoDaSessao } from './missao-projeto.mjs'
 import { comBancoDaCasa, registrarDegradacao } from './casa/banco.mjs'
 import { adquirirLeaseDaMissao, gravarMissoes, lerMissao, registrarConflitoDaMissao, vincularSessaoAMissao } from './casa/loja-operacao.mjs'
@@ -1732,6 +1733,38 @@ export async function confirmarTerminacaoDelegacao(casa, id, { executorRef, host
       evidence: evento,
       hostConfirmedTermination: true
     }, policy, timestamp)
+  })
+}
+
+// Leitura de volta do cancelamento (EN5.6, aplicacao['cancelamento-pelo-host']): depois do término
+// confirmado pelo host, o Omni leu o efeito externo e os processos filhos. Quem decide é
+// `decidirLeituraDeVoltaCancelamento`, chamado aqui sob a trava sobre o registro atual. O ciclo
+// legado não ganha transição (`cancelled` segue terminal e a raiz anterior lê e regrava igual): a
+// leitura fica no campo livre `cancellationReadback`, como o pedido. Sem efeito exige evidência;
+// efeito achado exige motivo. Gravada, a delegação deixa de segurar a vaga de execução.
+export async function registrarLeituraDeVoltaCancelamento(casa, id, { outcome, evidence, reason } = {}, { at } = {}) {
+  const gatilho = { 'no-effect': 'readback-sem-efeito', 'effect-found': 'bloqueio' }[outcome]
+  if (!gatilho) throw new Error('Leitura de volta do cancelamento exige no-effect ou effect-found.')
+  const evidencia = textoIntegralSeguro(evidence, 'Evidencia da leitura de volta', 2000)
+  const motivo = textoIntegralSeguro(reason, 'Motivo da leitura de volta', 2000)
+  const timestamp = agora(at)
+  return alterar(casa, (store) => {
+    const item = store.delegations.find((candidate) => candidate.id === id) ?? null
+    if (!item) return { result: 'not-found', delegation: null }
+    const decisao = decidirLeituraDeVoltaCancelamento({
+      delegacao: item,
+      evento: { gatilho, origem: 'omni', evidencia: evidencia || undefined, motivo: motivo || undefined }
+    })
+    if (decisao.motivo === 'leitura-de-volta-ja-gravada') return { result: 'duplicate', delegation: item }
+    if (decisao.gravar !== outcome) return { result: decisao.motivo, delegation: item }
+    item.cancellationReadback = {
+      readAt: timestamp,
+      outcome,
+      evidenceFingerprint: evidencia ? hash(evidencia) : null,
+      reasonFingerprint: motivo ? hash(motivo) : null
+    }
+    item.updatedAt = timestamp
+    return { result: decisao.para, delegation: item }
   })
 }
 

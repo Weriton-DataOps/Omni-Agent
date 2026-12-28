@@ -661,8 +661,8 @@
     },
     "cancelamento-pelo-host": {
       "en": "EN5.6",
-      "modulo": null,
-      "exportacao": null
+      "modulo": "runtime/retorno-delegado.mjs",
+      "exportacao": "decidirLeituraDeVoltaCancelamento"
     },
     "ativacao-falha-parcial": {
       "en": "EN4.2",

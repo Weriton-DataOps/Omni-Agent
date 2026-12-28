@@ -736,6 +736,16 @@
       "changes": [
         "Banco mais novo que o codigo (PV-12): o omni.db, o nucleo.db, o cofre.db e o actions.db com uma migracao que esta versao nao conhece abrem so leitura com a situacao estado-mais-novo-que-o-codigo (politica ler-degradado-sem-gravar), nenhuma escrita passa e o arquivo nao muda; a migracao explicita e o executor instalar recusam com OMNI_BANCO_MAIS_NOVO no JSON (saida 3), entao o passo casa do instalador para antes do ponteiro com o motivo. Voltar para uma versao anterior com o banco ja migrado exige restaurar o banco: hoje so pelo exportar feito antes e importar --substituir depois."
       ]
+    },
+    {
+      "version": "0.47.4",
+      "changes": [
+        "Autoridade (AU-03): a politica do efeito na porta de delegacao e no carteiro, consultada no efeito pelo nome da politica, fica desligada por padrao; negativas e revogacoes seguem valendo nos modos atuais (testes).",
+        "Casa (RL-20 e P1): o caminho real de instalacao provado contra os requisitos da porta de ativacao, a volta de ponta a ponta (preserva ou recusa, sem casa meio migrada) e a integracao do instalador com a porta, desligada e sem chamador.",
+        "Cancelamento em dois tempos (DOD-OP06 e DOD-OP05): a leitura de volta do Omni (delegacao-leitura-de-volta <id> sem-efeito --evidencia | efeito-achado --motivo) fecha o cancelamento incerto e devolve a vaga das automacoes; o cancelled pela porta sobre execucao vira pedido; o pedido sem executor provado (inicio so pela CLI) nao segura a vaga.",
+        "Contexto (CX-03): obrigatoria cortada pela cota da RULES sai com aviso Sairam (cota das obrigatorias), inclusive o que a deep ja cortou; o total da rota nao muda.",
+        "Release autonoma (DOD-RL06): roda os gates que o contrato declara em gatesBeforeCommit (check, test e release-gate), na ordem dele; nome desconhecido reprova sem rodar."
+      ]
     }
   ]
 }

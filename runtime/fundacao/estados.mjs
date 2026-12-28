@@ -243,8 +243,8 @@ export const APLICACAO = congelar({
   'retorno-delegado-por-geracao': { en: 'EN3.1', modulo: 'runtime/retorno-delegado.mjs', exportacao: 'decidirRetornoDelegado' },
   'delegacao-por-evidencia': { en: 'EN3.2', modulo: 'runtime/leitura-delegacoes.mjs', exportacao: 'projetarDelegacao' },
   'cancelamento-em-dois-tempos': { en: 'EN3.1', modulo: 'runtime/retorno-delegado.mjs', exportacao: 'decidirCancelamentoDelegado' },
-  // X11 restante: parar o subagente real pela porta e ler de volta o efeito e os processos filhos.
-  'cancelamento-pelo-host': { en: 'EN5.6', modulo: null, exportacao: null },
+  // X11: a leitura de volta do Omni fecha o incerto; parar o subagente real pela porta segue fora.
+  'cancelamento-pelo-host': { en: 'EN5.6', modulo: 'runtime/retorno-delegado.mjs', exportacao: 'decidirLeituraDeVoltaCancelamento' },
   'ativacao-falha-parcial': { en: 'EN4.2', modulo: 'runtime/porta-ativacao.mjs', exportacao: 'decidirEstadoDaAtivacao' },
   'missao-geracao-e-lease': { en: 'EN5.5', modulo: 'runtime/missao-projeto.mjs', exportacao: 'trocarProjetoDaSessao' },
   // EN5.5d (K10): escrita sobre missão terminal vira anotação; reabrir só pela origem autorizada e geração nova.

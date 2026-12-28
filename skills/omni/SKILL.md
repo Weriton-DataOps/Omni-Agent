@@ -115,7 +115,9 @@ Uma pergunta sobre arquitetura não é ordem de execução. Mantenha outras sess
   explícito; os nomes desses hooks nunca entram no núcleo. Na automação de falhas, a porta prepara a
   solicitação e o adaptador confirma a entrega antes de pedir o spawn, sem alegar que ele começou.
   Nos demais caminhos, `delegacao-preparar` devolve o ID e `delegacao-estado` exige esse mesmo ID em
-  todo evento externo.
+  todo evento externo. Cancelar o que está em execução é pedido; com executor provado, a vaga fica presa até o término
+  confirmado pelo host e a leitura de volta do efeito e dos processos filhos, gravada por
+  `delegacao-leitura-de-volta <id> sem-efeito --evidencia <texto>` ou `efeito-achado --motivo <texto>`.
 - Depois de uma auditoria determinística, registre no histórico de eval somente os casos realmente
   medidos. Não transforme teste sintético em aprovação de conversa humana nem preencha casos sem
   evidência.

@@ -8,7 +8,8 @@
 //   mesma que o hook injeta como direção persistente (o eval passa a medir o que roda).
 // - Regressão (critérios 3 e 4 do 01): o texto permanente, mais longo, não corta limite nem invariante pelo
 //   custo, e nenhuma diretiva entra duas vezes no turno (por id, em qualquer redação). O 7/7 na rota fast
-//   fica como todo, com o motivo medido (ver o último teste).
+//   fica como todo, com o motivo medido (ver o penúltimo teste); o que a cota corta sai com aviso (CX-03,
+//   último teste).
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -220,6 +221,9 @@ test('regressão (critérios 3 e 4 do 01): direção persistente longa no turno 
 // (acao-subagente-hook-real) o contexto fica a 130 caracteres do teto de 9.900 e os invariantes 6 e 7
 // custam 189, então o briefing de despacho sairia. O espaço tem de vir do núcleo fixo (fechamento de 1.876
 // caracteres, meta de 2.500 para o fixo inteiro), e isso mexe na voz (critérios 2 e 14). Fica como todo.
+// Remedido no CX-03 (27/12): a cota só pelo total da rota põe 7/7 na fast, mas o turno de despacho real
+// perde o briefing (Saíram: turn:automation), porque o procedimento aprendido de Bash e os invariantes 6
+// e 7 custam 189 caracteres e a montagem omite o briefing opcional antes das capacidades compactáveis.
 test.todo('critério 3 do 01 na rota fast: os 7 invariantes entram inteiros, com a regra aprendida ocupando a cota das obrigatórias', () => comCasa(async ({ casa }) => {
   const regras = await invariantes()
   for (const intent of ['Publique a release de teste e me diga o resultado.', 'Como funciona um buraco negro?', 'oi']) {
@@ -232,4 +236,37 @@ test.todo('critério 3 do 01 na rota fast: os 7 invariantes entram inteiros, com
     // A reserva dos limites não tira a regra aprendida que já cabia (a de correção explícita do dono).
     assert.match(contexto.projections.fast.text, /Trate correcao explicita do proprietario/u, `fast "${intent}": a regra aprendida saiu`)
   }
+}))
+
+// CX-03 (critério 6 do 01, 0 aviso falso): enquanto o 7/7 da rota fast espera a decisão de orçamento,
+// a obrigatória que a cota corta nunca sai calada. A RULES fecha com "Saíram (cota das obrigatórias):" e
+// os IDs do que saiu, inclusive o que a deep já cortou antes do recorte da fast, sem estourar o total.
+test('critério 6 do 01 nas duas rotas: obrigatória cortada pela cota sai com aviso Saíram e o total da rota não estoura', () => comCasa(async ({ env, casa }) => {
+  const regras = await invariantes()
+  const orcamento = JSON.parse(await readFile(join(RAIZ, 'contratos', 'contexto', 'orcamento.json'), 'utf8'))
+  const AVISO = /^- Saíram \(cota das obrigatórias\): (.+)\.$/mu
+  let cortes = 0
+  for (const intent of ['Publique a release de teste e me diga o resultado.', 'Como funciona um buraco negro?', 'oi',
+    'O Bash falhou por permission e por tool-error de novo; verifique.']) {
+    const contexto = await montarContexto(casa, { intent })
+    for (const rota of ['fast', 'deep']) {
+      const projecao = contexto.projections[rota]
+      const ausentes = regras.map((linha, indice) => (projecao.text.includes(linha) ? null : `operational-role:${indice}`)).filter(Boolean)
+      const avisados = projecao.text.match(AVISO)?.[1].split(', ') ?? []
+      for (const id of ausentes) assert.ok(avisados.includes(id), `${rota} "${intent}": ${id} saiu sem aviso`)
+      assert.equal(new Set(avisados).size, avisados.length, `${rota} "${intent}": aviso repetido`)
+      if (avisados.length > 0) assert.equal(projecao.truncated, true)
+      assert.ok(projecao.characters <= orcamento.paths[rota].totalCharacters, `${rota} "${intent}": estourou o total`)
+      cortes += ausentes.length
+    }
+  }
+  assert.ok(cortes > 0, 'a cota corta invariante na fast hoje: sem corte o teste não prova o aviso')
+
+  // Pelo hook real: o turno da conversa direta leva o aviso junto da RULES.
+  await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id: 'sessao-cx03', prompt: '/omni:omni' }, env)
+  const texto = contextoDe(await prompt(env, 'sessao-cx03', 'oi'))
+  const ausentesNoHook = regras.map((linha, indice) => (texto.includes(linha) ? null : `operational-role:${indice}`)).filter(Boolean)
+  assert.ok(ausentesNoHook.length > 0, 'a rota fast do hook corta invariante hoje')
+  const avisadosNoHook = texto.match(AVISO)?.[1].split(', ') ?? []
+  for (const id of ausentesNoHook) assert.ok(avisadosNoHook.includes(id), `hook: ${id} saiu sem aviso`)
 }))

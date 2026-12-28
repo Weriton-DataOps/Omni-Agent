@@ -173,12 +173,38 @@ function executarGate(executable, args, root) {
   }
 }
 
-async function gatesPadrao(root) {
+// DOD-RL06: os gates antes do commit são os que o contrato declara
+// (contratos/eval/execucao-automatica.json, promotion.releaseFlow.gatesBeforeCommit), na ordem dele,
+// lidos da raiz que vai ser publicada. Nome sem comando conhecido ou contrato ilegível reprova sem rodar
+// nada (fail-closed). Sem gate novo: cada nome aponta um script que o package.json já tem.
+const COMANDO_DO_GATE = Object.freeze({
+  'npm-run-check': ['run', 'check'],
+  'npm-test': ['test'],
+  'release-gate': ['run', 'release:gate']
+})
+
+export async function gatesPadrao(root, { executar = executarGate } = {}) {
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
-  const checks = [
-    executarGate(npm, ['run', 'check'], root),
-    executarGate(npm, ['test'], root)
-  ]
+  let declarados
+  try {
+    const contrato = JSON.parse(await readFile(join(root, 'contratos', 'eval', 'execucao-automatica.json'), 'utf8'))
+    declarados = contrato?.promotion?.releaseFlow?.gatesBeforeCommit
+  } catch (error) {
+    declarados = null
+  }
+  if (!Array.isArray(declarados) || declarados.length === 0 ||
+    declarados.some((nome) => !Object.hasOwn(COMANDO_DO_GATE, nome))) {
+    return {
+      ok: false,
+      checks: [{
+        ok: false,
+        command: 'gatesBeforeCommit',
+        outputFingerprint: sha256(JSON.stringify(declarados ?? null)),
+        error: 'Contrato de execucao automatica sem gatesBeforeCommit conhecidos.'
+      }]
+    }
+  }
+  const checks = declarados.map((nome) => executar(npm, COMANDO_DO_GATE[nome], root))
   return { ok: checks.every((item) => item.ok), checks }
 }
 
