@@ -345,9 +345,6 @@ export function buildCompactEventContext(input) {
     ];
     return compose(assembleWithNotice(blocks.filter((block) => block !== null), budget), input);
 }
-export function buildSimpleHookContext(content, budgetCharacters = DEFAULT_INLINE_CONTEXT_BUDGET) {
-    return assembleContextBlocks([{ kind: 'required', id: 'hook:simple', content }], budgetCharacters);
-}
 export function renderLegacyAdditionalContext(input) {
     return [
         '<omni-contexto-interno>',

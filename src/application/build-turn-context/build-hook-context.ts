@@ -491,13 +491,6 @@ export function buildCompactEventContext(input: CompactEventContextInput): Compo
   return compose(assembleWithNotice(blocks.filter((block): block is ContextBlock => block !== null), budget), input)
 }
 
-export function buildSimpleHookContext(
-  content: string,
-  budgetCharacters = DEFAULT_INLINE_CONTEXT_BUDGET
-): ContextAssembly {
-  return assembleContextBlocks([{ kind: 'required', id: 'hook:simple', content }], budgetCharacters)
-}
-
 export function renderLegacyAdditionalContext(input: Omit<HookTurnContextInput, 'budgetCharacters'>): string {
   return [
     '<omni-contexto-interno>',
