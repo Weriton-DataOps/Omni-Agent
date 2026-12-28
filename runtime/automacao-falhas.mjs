@@ -447,8 +447,11 @@ async function load(casa) {
     store = migrateToV6(store)
   }
   validateStore(store, path)
-  // Store migrado na carga não ganha snapshot: o primeiro save leva a versão nova ao disco.
-  if (versaoNoDisco === FAILURE_AUTOMATION_SCHEMA_VERSION) CARREGADO.set(store, semRelogio(store))
+  // Store migrado na carga não ganha snapshot: o primeiro save leva a versão nova ao disco. Projeção
+  // fora de sincronia com o banco (arquivo editado fora dele, ou sem banco) também não: o primeiro save
+  // regrava banco e arquivo juntos, e a assinatura do atalho volta a ler o estado.
+  const emSincronia = textoDoEstadoSeAtual(casa, 'learning/failure-automation.json') !== null
+  if (versaoNoDisco === FAILURE_AUTOMATION_SCHEMA_VERSION && emSincronia) CARREGADO.set(store, semRelogio(store))
   return store
 }
 

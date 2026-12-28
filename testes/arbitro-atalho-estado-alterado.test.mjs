@@ -241,9 +241,18 @@ test('git: melhoria na fila com o repositório canônico sujo nunca usa o atalho
       assert.equal(sujo.decisao.context, null)
     }
     git(repo, ['checkout', '--', '.'])
-    const limpo = await ocioso(casa)
-    assert.ok(limpo.cargas > 0)
-    assert.equal(limpo.decisao.kind, 'improvement', 'com o git limpo a melhoria despacha')
+    // A recusa do baseline grava retryAt (0.47.7): limpo antes dele, a melhoria espera o vencimento sem
+    // git e sem atalho; vencido o retryAt, o caminho completo despacha.
+    const retryAt = (await lerAutomacaoMelhorias(casa)).jobs[0].retryAt
+    assert.ok(retryAt, 'a recusa do baseline gravou o retryAt')
+    const esperando = await ocioso(casa)
+    assert.ok(esperando.cargas > 0, 'com retryAt pendente a decisão não vem do atalho')
+    assert.equal(esperando.decisao.kind, null, 'limpo antes do retryAt: a melhoria espera o vencimento')
+    const vencido = new Date(Date.parse(retryAt) + 1000).toISOString()
+    const limpo = await contextoProximaAutomacaoClaude(casa, {
+      sessionId: SESSAO, hookEventName: 'PostToolUse', onlyIfIdle: true, interactiveOwnerSession: true, entregaAposMontagem: true, at: vencido
+    })
+    assert.equal(limpo.kind ?? null, 'improvement', 'com o git limpo e o retryAt vencido a melhoria despacha')
     assert.equal((await lerAutomacaoMelhorias(casa)).jobs[0].state, 'dispatch-required')
   } finally {
     await rm(casa, { recursive: true, force: true })
