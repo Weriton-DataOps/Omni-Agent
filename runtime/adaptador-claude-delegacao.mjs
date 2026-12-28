@@ -261,7 +261,9 @@ async function assinaturaDoArbitro(casa) {
       assinaturaQuietaAutomacaoMelhorias(casa),
       Promise.all(MODULOS_DO_ARBITRO.map(async (url) => {
         const atual = await stat(url)
-        return [atual.mtimeMs, atual.size]
+        // 0.47.7: o caminho do módulo entra junto: a decisão gravada por outra raiz instalada (outra
+        // versão, mesmo carimbo e tamanho) nunca vale aqui.
+        return [url.href, atual.mtimeMs, atual.size]
       }))
     ])
     if (!falhas || !automacao || !melhorias) return null

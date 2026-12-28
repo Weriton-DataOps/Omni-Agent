@@ -491,8 +491,10 @@ export async function assinaturaQuietaAutomacaoFalhas(casa, delegations) {
   if (delegations.some((item) => item.target === contract.executorCapability && !bound.has(item.id) &&
     !TERMINAL_DELEGATION_STATES.has(item.state) && item.state !== 'verified')) return null
   const recibos = await Promise.all(store.jobs.filter((job) => job.state === 'needs-owner').map(async (job) => {
-    const recibo = await stat(authorityReceiptPath(casa, job.id)).catch(() => null)
-    return [job.id, recibo ? [recibo.mtimeMs, recibo.size] : null]
+    // 0.47.7: o conteúdo do recibo (pequeno), não o carimbo: recibo trocado com o mesmo tamanho e o
+    // mesmo mtime muda a assinatura; apagado (revogado) vira null.
+    const recibo = await readFile(authorityReceiptPath(casa, job.id), 'utf8').catch(() => null)
+    return [job.id, recibo === null ? null : hash(recibo)]
   }))
   const politica = await stat(POLICY_PATH)
   delete store.store.updatedAt
