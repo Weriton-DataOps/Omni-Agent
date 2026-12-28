@@ -679,6 +679,85 @@ test('cerca: o que o banco ja tem da pasta alheia fica como esta (nada e apagado
   }
 })
 
+const DESATIVADA = Object.freeze({
+  resultado: 'desativada',
+  motivo: 'desativada: sem registro de projetos legítimo',
+  alternativa: 'a auto-memória do Claude Code segue na pasta nativa dela (<projeto>/memory/), ' +
+    'sem cópia no omni.db e sem projeção; o que o banco já tem fica como está',
+  contagens: contagens({})
+})
+
+// Transcrição sintética do Claude Code: só o cwd importa para a cerca.
+function escreverTranscricao(raiz, projeto, cwd) {
+  mkdirSync(join(raiz, projeto), { recursive: true })
+  writeFileSync(join(raiz, projeto, 'sessao-sintetica.jsonl'),
+    `${JSON.stringify({ type: 'summary', summary: 'sem cwd' })}\n${JSON.stringify({ type: 'user', cwd, message: { content: 'x' } })}\n`)
+}
+
+test('cerca: slug ambiguo no registro (C:/a_b e C:/a.b viram C--a-b) fica de fora e nada entra', async () => {
+  const { casa, raiz } = casaNova()
+  try {
+    registrarProjetos(casa, { ...FIXTURE, 'ab-sublinhado': 'C:/fixture/a_b', 'ab-ponto': 'C:/fixture/a.b' })
+    const AB = 'C--fixture-a-b'
+    const ambigua = escreverMd(raiz, AB, 'x.md', 'x\n')
+    escreverMd(raiz, PA, 'a.md', 'a\n')
+    assert.deepEqual(await reconciliar(casa, raiz), {
+      resultado: 'concluida', contagens: contagens({ lidos: 1, ingeridos: 1 }), ambiguas: [AB]
+    })
+    assert.deepEqual([...documentos(casa).keys()], [idDe(PA, 'a.md')], 'a ambígua não entra; a legítima segue')
+    assert.ok(intocado(ambigua))
+    const [anotada] = degradacoes(casa)
+    assert.equal(anotada.operacao, 'documentos.ambigua')
+    assert.equal(anotada.codigo, 'OMNI_DOCUMENTOS_PASTA_AMBIGUA')
+    assert.match(anotada.erro, /^1 pasta\(s\) de projeto com slug ambíguo/)
+  } finally {
+    apagar(casa)
+  }
+})
+
+test('cerca: transcricao com cwd diferente do caminho registrado (mesmo slug) deixa a pasta de fora', async () => {
+  const { casa, raiz } = casaNova()
+  try {
+    // A pasta tem o slug de C:/fixture/proj-a, mas quem a gerou foi C:\fixture\proj_a: é outra.
+    escreverTranscricao(raiz, PA, 'C:\\fixture\\proj_a')
+    const alheia = escreverMd(raiz, PA, 'a.md', 'a\n')
+    // Positivo: a transcrição de PB mostra o próprio caminho registrado (outra caixa e outra barra).
+    escreverTranscricao(raiz, PB, 'c:\\FIXTURE\\proj-b')
+    escreverMd(raiz, PB, 'b.md', 'b\n')
+    assert.deepEqual(await reconciliar(casa, raiz), {
+      resultado: 'concluida', contagens: contagens({ lidos: 1, ingeridos: 1 }), ambiguas: [PA]
+    })
+    assert.deepEqual([...documentos(casa).keys()], [idDe(PB, 'b.md')])
+    assert.ok(intocado(alheia))
+    assert.deepEqual(degradacoes(casa).map((linha) => linha.operacao), ['documentos.ambigua'])
+  } finally {
+    apagar(casa)
+  }
+})
+
+test('cerca: sem registro em producao a reconciliacao fica desativada, dita, e a memoria legitima do banco fica', async () => {
+  const { casa, raiz } = casaNova()
+  try {
+    const caminho = escreverMd(raiz, PA, 'a.md', 'a\n')
+    await reconciliar(casa, raiz)
+    avancarBanco(casa, idDe(PA, 'a.md'), 'a2\n')
+    const antes = documentos(casa)
+    const baseAntes = linhasDoDisco(casa)
+    rmSync(join(casa, 'percepcao'), { recursive: true })
+    rmSync(caminho)
+    assert.deepEqual(await reconciliar(casa, raiz), DESATIVADA)
+    assert.deepEqual(documentos(casa), antes, 'nenhuma memória legítima some nem vira lápide')
+    assert.deepEqual(linhasDoDisco(casa), baseAntes)
+    assert.equal(existsSync(caminho), false, 'nada é projetado de volta')
+    const [anotada] = degradacoes(casa)
+    assert.equal(anotada.operacao, 'documentos.desativada')
+    assert.equal(anotada.codigo, 'OMNI_DOCUMENTOS_DESATIVADA')
+    assert.match(anotada.erro, /^desativada: sem registro de projetos legítimo; a auto-memória do Claude Code segue na pasta nativa dela/)
+  } finally {
+    apagar(casa)
+  }
+})
+
 test('cerca: sem registro, registro de outra maquina ou registro ilegivel, nenhuma pasta entra', async () => {
   const semRegistro = mkdtempSync(join(tmpdir(), 'omni-documentos-md-'))
   const outraMaquina = mkdtempSync(join(tmpdir(), 'omni-documentos-md-'))
@@ -690,8 +769,8 @@ test('cerca: sem registro, registro de outra maquina ou registro ilegivel, nenhu
     for (const casa of [semRegistro, outraMaquina]) {
       const raiz = join(casa, 'projetos')
       const caminho = escreverMd(raiz, PA, 'a.md', 'a\n')
-      assert.deepEqual(await reconciliar(casa, raiz), { resultado: 'concluida', contagens: contagens({}), ignoradas: [PA] })
-      assert.deepEqual([...documentos(casa).keys()], [], 'recusa por padrão')
+      assert.deepEqual(await reconciliar(casa, raiz), DESATIVADA)
+      assert.equal(existsSync(arquivoDoBanco(casa, 'omni')), false, 'desativada não abre o banco')
       assert.ok(intocado(caminho))
     }
     const raiz = join(ilegivel, 'projetos')

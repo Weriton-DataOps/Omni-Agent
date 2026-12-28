@@ -5,7 +5,7 @@
 // temporária do sistema (TEMP/TMP trocados só aqui), e o "fora" é a pasta irmã dela.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
@@ -65,6 +65,25 @@ test('guarda: OMNI_CASA_BANCO dentro da pasta temporaria e sem a variavel seguem
   assert.ok(existsSync(join(dentro, 'omni.db')))
   assert.equal(comBancoDaCasa(casa, 'omni', () => 'aberto', {}), 'aberto')
   assert.ok(existsSync(join(casa, 'casa', 'omni.db')))
+}))
+
+test('guarda: junction ou symlink dentro do temporario apontando para fora nao passa (caminho real)', () => comTemporarioTrocado(({ casa, temp, fora }) => {
+  // No Windows, junction não pede admin; no resto, symlink de pasta.
+  mkdirSync(fora)
+  const ponte = join(temp, 'ponte')
+  symlinkSync(fora, ponte, process.platform === 'win32' ? 'junction' : 'dir')
+  const pelaPonte = join(ponte, 'banco')
+  let abriu = false
+  assert.throws(() => comBancoDaCasa(casa, 'omni', () => { abriu = true }, { OMNI_CASA_BANCO: pelaPonte }), recusa(pelaPonte))
+  assert.throws(() => pastaDoBanco(casa, { OMNI_CASA_BANCO: ponte }), recusa(ponte))
+  assert.equal(abriu, false)
+  assert.deepEqual(readdirSync(fora), [], 'nada nasce do outro lado da ponte')
+  // Positivo: a ponte que aponta para dentro do temporário segue valendo.
+  const interna = join(temp, 'interna')
+  mkdirSync(interna)
+  symlinkSync(interna, join(temp, 'ponte-interna'), process.platform === 'win32' ? 'junction' : 'dir')
+  assert.equal(comBancoDaCasa(casa, 'omni', () => 'aberto', { OMNI_CASA_BANCO: join(temp, 'ponte-interna', 'banco') }), 'aberto')
+  assert.ok(existsSync(join(interna, 'banco', 'omni.db')))
 }))
 
 test('guarda: fora do executor de testes (producao) o caminho volta como veio', () => comTemporarioTrocado(({ temp, fora }) => {
