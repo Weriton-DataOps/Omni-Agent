@@ -7,9 +7,9 @@
 // 3. toda conexão fecha ao fim do uso; ninguém segura o arquivo aberto à toa.
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
-import { hostname } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { appendFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs'
+import { hostname, tmpdir } from 'node:os'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import { OPERACAO_MIGRACAO, exigirConferenciaNaTrava } from '../conferencia-raiz.mjs'
 import { BANCOS } from './esquemas.mjs'
@@ -98,12 +98,44 @@ export function mesmoCaminho(a, b) {
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
 }
 
+// Guarda de TESTE (G6 P10, 27/12: suítes rodadas com o OMNI_CASA_BANCO herdado da sessão trocaram o
+// omni.db de uma sessão por um arquivo de 2.800 bytes). Só age dentro do executor de testes do Node
+// (NODE_TEST_CONTEXT, que ele põe em cada arquivo de teste, ou --test no próprio processo); fora dele a
+// função devolve o caminho como veio, e a produção não muda. Sob teste, OMNI_CASA_BANCO fora da pasta
+// temporária do sistema é recusado antes de qualquer banco ser aberto ou criado.
+export const ERRO_TESTE_BANCO_FORA_DO_TEMP = 'OMNI_TESTE_BANCO_FORA_DO_TEMP'
+
+function sobTesteDoNode() {
+  return typeof process.env.NODE_TEST_CONTEXT === 'string' || process.execArgv.includes('--test')
+}
+
+function dentroDoTemporario(caminho) {
+  const raizes = [resolve(tmpdir())]
+  try {
+    raizes.push(realpathSync.native(tmpdir()))
+  } catch {
+    // Sem o caminho real, vale o resolvido.
+  }
+  return raizes.some((raiz) => {
+    const dentro = relative(raiz, caminho)
+    return dentro !== '' && !isAbsolute(dentro) && dentro.split(sep)[0] !== '..'
+  })
+}
+
+function guardaDeTeste(caminho) {
+  if (!sobTesteDoNode() || dentroDoTemporario(caminho)) return caminho
+  throw Object.assign(new Error(
+    `Teste recusado: OMNI_CASA_BANCO aponta para fora da pasta temporária (${caminho}). Um teste nunca abre o banco ` +
+    `de uma casa real: rode sem a variável (env -u OMNI_CASA_BANCO) ou aponte-a para uma pasta dentro de ${tmpdir()}.`
+  ), { code: ERRO_TESTE_BANCO_FORA_DO_TEMP })
+}
+
 // Onde moram os arquivos .db. A casa de produção (%APPDATA%\omni) guarda o banco em
 // %LOCALAPPDATA%\omni\casa: o Roaming pode ser copiado pelo perfil do domínio, e banco aberto
 // não pode morar em pasta que outro processo copia por baixo (§3). Qualquer outra casa
 // (teste, casa alternativa) guarda o banco dentro dela, em <casa>\casa.
 export function pastaDoBanco(casa, env = process.env) {
-  if (env.OMNI_CASA_BANCO) return resolve(env.OMNI_CASA_BANCO)
+  if (env.OMNI_CASA_BANCO) return guardaDeTeste(resolve(env.OMNI_CASA_BANCO))
   const absoluta = resolve(casa)
   if (env.APPDATA && env.LOCALAPPDATA && mesmoCaminho(absoluta, resolve(env.APPDATA, 'omni'))) {
     return join(env.LOCALAPPDATA, 'omni', 'casa')
