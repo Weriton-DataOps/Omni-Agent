@@ -375,8 +375,9 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
   }
 
   // O ciclo do executor e autenticado pela delegacao correlacionada ao
-  // fingerprint da sessao. Ele deve ser tratado sem consultar o marcador de
-  // ativacao, pois eventos de subagente nunca herdam a personalidade do pai.
+  // fingerprint da sessao. O adaptador roda sem consultar o marcador de
+  // ativacao, pois eventos de subagente nunca herdam a personalidade do pai;
+  // o marcador do pai so decide se ha texto a injetar (P9).
   if (input.hook_event_name === 'SubagentStart') {
     const falhas = []
     const inicio = await tentarComponente(
@@ -385,13 +386,33 @@ export async function tratarHook(input, env = process.env, { contextOnly = false
       () => adaptarInicioSubagenteClaude(casa, input),
       falhas
     )
-    // adaptarInicioSubagenteClaude nao lanca excecao quando o inicio nao correlaciona
-    // (delegacao expirada, binding ausente); sem isto, o job de automacao de falha/
-    // melhoria fica preso em "queued" para sempre, sem nenhum sinal de degradacao.
-    // EN5.15 (Q11, 84): subagente comum, sem job esperando aquele início, não é falha nem degrada o
-    // contexto. Só degrada (classe contexto: faltou o vínculo) quando havia despacho pendente na sessão
-    // ou o adaptador não sabe dizer (jobEsperando ausente conta como havia).
-    if (inicio && ['ignored', 'uncorrelated', 'ignored-stale'].includes(inicio.result) && inicio.jobEsperando !== false) {
+    // P9 (C1): o texto do SubagentStart só existe dentro de sessão ativada do Omni. A sessão do pai é lida
+    // pela visão primária do mesmo session_id (só leitura, como o turno não interativo lá embaixo): o
+    // marcador nunca vale para o subagente, mas diz se o pai é uma sessão do Omni. Sessão comum: 0 caractere.
+    // O adaptador acima roda antes e do mesmo jeito, para o início do executor seguir correlacionado.
+    const sessaoDoPai = { ...input, agent_id: undefined, agent_type: undefined, subagent_id: undefined, delegation_id: undefined }
+    const paiAtivado = (await tentarComponente(casa, 'estado-sessao-pai', () => activationStore.isSessionActive(sessaoDoPai), falhas))?.ativa === true
+    if (!paiAtivado) return saidaVazia()
+    // P9 (C1): subagente comum (o adaptador provou que ele não é o executor de um despacho: sem agent_id,
+    // ou transcrito sem o vínculo do briefing) recebe só a fronteira de evidência. Nada de aviso
+    // DEGRADADO, persona, autonomia nem instrução de formato. O sinal de despacho pendente que um início
+    // sem vínculo deixa (EN5.15, Q11: classe contexto) vai para degradacoes.jsonl, para o diagnóstico: o
+    // adaptador não lança quando o início não correlaciona, e sem esse registro o job de falha ou melhoria
+    // ficaria preso em "queued" sem nenhum sinal.
+    if (inicio && ['ignored', 'uncorrelated'].includes(inicio.result)) {
+      if (inicio.jobEsperando !== false) {
+        registrarDegradacao(casa, 'hook.adaptador-claude-delegacao-inicio', {
+          code: null,
+          message: `inicio nao correlacionado a uma delegacao viva (${inicio.result}); a automacao de falha ou melhoria pendente pode nunca confirmar execucao real.`,
+          classe: 'contexto'
+        })
+      }
+      return saidaComContexto('SubagentStart', EVIDENCE_BOUNDARY_RULE)
+    }
+    // Executor (início correlacionado, adiado à espera do transcrito ou de delegação já terminada) ou
+    // adaptador que falhou e não sabe dizer: segue o texto do executor, com o aviso neutro se degradou.
+    // EN5.15 (Q11, 84): delegação terminal (ignored-stale) também é aviso, classe contexto.
+    if (inicio?.result === 'ignored-stale') {
       falhas.push({
         nome: 'adaptador-claude-delegacao-inicio',
         mensagem: `inicio nao correlacionado a uma delegacao viva (${inicio.result}); a automacao de falha ou melhoria pendente pode nunca confirmar execucao real.`,

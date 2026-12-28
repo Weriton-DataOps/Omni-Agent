@@ -133,7 +133,9 @@ test('replay do hook: turno do dono e SubagentStart sem frase de concessão; a f
     assert.doesNotMatch(normal(subagente), /com autonomia/, 'critério 10: sem ordem fixa de autonomia')
     assert.doesNotMatch(subagente, /PERSONALIDADE CANÔNICA|Inventor Cúmplice/, 'critério 10: subagente sem texto de persona')
     assert.deepEqual(perguntasNoTexto(subagente), [])
-    assert.match(subagente, /devolva resultado, verificacao com evidencias verificaveis e pendencias reais/)
+    // P9 (C1): subagente comum (sem despacho pendente) recebe exatamente a fronteira; as instruções de
+    // retorno ficam com o executor despachado (acao-subagente-hook-real e hook-contexto, P9).
+    assert.equal(subagente, FRONTEIRA_RI5, 'subagente comum recebe só a fronteira')
   })
 })
 
