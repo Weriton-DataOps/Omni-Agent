@@ -335,10 +335,10 @@ export const CABECALHO_REGRAS_GLOBAIS = '## REGRAS GLOBAIS DO DONO\nQuoted conte
 
 // A temática chega como condicional e começa pela expressão literal "aplicar quando" (a bancada separa por
 // ela a regra condicional da incondicional); a universal vai sem marcador.
-function linhaDaRegra(memoria, alcance, limite) {
-  // A moldura da declaração ("uma preferência minha, que vale para todos os meus projetos:") já é o que o
-  // cabeçalho diz; cita-se a regra.
-  const texto = JSON.stringify(corpoDaRegraGlobal(memoria.text).slice(0, limite))
+// A regra vai sempre inteira: cortar pode tirar a exceção ou a negação do fim e inverter a regra. Quem não
+// cabe na cota fica fora inteiro (selecionarRegrasGlobais registra).
+function linhaDaRegra(corpo, alcance) {
+  const texto = JSON.stringify(corpo)
   if (alcance.alcance === 'universal') return `- ${texto}`
   const palavras = alcance.assunto
   const assunto = palavras.length === 0 ? 'o assunto da regra'
@@ -357,8 +357,9 @@ const decididaEm = (memoria) => {
  * ativação (startup, resume e compact). Entra só a preferência confirmada e vigente (os mesmos filtros da
  * recuperação), do dono (scope user, sem projeto), com confiança mínima do contrato e cujo texto é declaração
  * duradoura do dono (ehRegraGlobalDeclarada). Leitura pura: não grava uso nem toca memory.json ou omni.db.
- * Acima da cota (itens ou caracteres), ficam as mais recentes e a seção diz quantas saíram. Devolve
- * { texto, ids, fora, caracteres }; sem regra, texto vazio.
+ * Regra nunca entra cortada: a que não cabe (por item, por itens ou por caracteres) fica fora inteira, as mais
+ * recentes têm a vez e a seção diz quantas saíram. Devolve { texto, ids, fora, omitidas: [{ id, motivo }],
+ * caracteres, injetados }; sem regra, texto vazio.
  */
 export async function regrasGlobaisDoDono(casa, { agora = Date.now(), env = process.env } = {}) {
   return selecionarRegrasGlobais(lerMemoriaSemGravar(casa, env), await lerJson(caminhos.budgetPolicy), agora)
@@ -374,23 +375,28 @@ export function selecionarRegrasGlobais(memoria, politicaDeOrcamento, agora = Da
     .map((item) => ({ item, alcance: alcanceDaRegraGlobal(item.text) }))
     .filter(({ alcance }) => alcance !== null)
     .sort((a, b) => decididaEm(b.item) - decididaEm(a.item) || a.item.id.localeCompare(b.item.id))
-  const nota = (fora) => `(Fora da cota: ${fora} regra(s) mais antiga(s).)`
+  const nota = (fora) => `(Fora da cota: ${fora} regra(s) que não couberam inteiras.)`
   const linhas = []
   const ids = []
-  for (const { item, alcance } of elegiveis) {
-    if (linhas.length >= cota.maxItems) break
-    const linha = linhaDaRegra(item, alcance, cota.itemCharacters)
-    const restantes = elegiveis.length - linhas.length - 1
-    const total = [CABECALHO_REGRAS_GLOBAIS, ...linhas, linha, ...(restantes > 0 ? [nota(restantes)] : [])].join('\n').length
-    if (total > cota.totalCharacters) break
+  // Nunca fragmento: a regra entra inteira ou fica fora inteira, com o motivo registrado.
+  const omitidas = []
+  for (const [posicao, { item, alcance }] of elegiveis.entries()) {
+    if (linhas.length >= cota.maxItems) { omitidas.push({ id: item.id, motivo: 'cota-de-itens' }); continue }
+    const corpo = corpoDaRegraGlobal(item.text)
+    if (corpo.length > cota.itemCharacters) { omitidas.push({ id: item.id, motivo: 'regra-maior-que-a-cota-do-item' }); continue }
+    const linha = linhaDaRegra(corpo, alcance)
+    // A nota de fora conta no total; o pior caso é tudo o que ainda não entrou depois desta ficar fora.
+    const forasAteAqui = omitidas.length + (elegiveis.length - posicao - 1)
+    const total = [CABECALHO_REGRAS_GLOBAIS, ...linhas, linha, ...(forasAteAqui > 0 ? [nota(forasAteAqui)] : [])].join('\n').length
+    if (total > cota.totalCharacters) { omitidas.push({ id: item.id, motivo: 'cota-de-caracteres' }); continue }
     linhas.push(linha)
     ids.push(item.id)
   }
-  const fora = elegiveis.length - linhas.length
-  if (linhas.length === 0) return { texto: '', ids, fora, caracteres: 0, injetados: [] }
+  const fora = omitidas.length
+  if (linhas.length === 0) return { texto: '', ids, fora, omitidas, caracteres: 0, injetados: [] }
   const texto = [CABECALHO_REGRAS_GLOBAIS, ...linhas, ...(fora > 0 ? [nota(fora)] : [])].join('\n')
   // O registro do turno do SessionStart diz quais memórias entraram (ID e hash curto do texto, como o turno).
   const porId = new Map(elegiveis.map(({ item }) => [item.id, item]))
   const injetados = ids.map((id) => ({ id, type: 'memoria', version: `t-${fontesFixas.shortHash(porId.get(id).text)}`, block: 'activation:owner-rules', reason: 'regra-global-do-dono' }))
-  return { texto, ids, fora, caracteres: texto.length, injetados }
+  return { texto, ids, fora, omitidas, caracteres: texto.length, injetados }
 }

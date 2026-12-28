@@ -86,8 +86,11 @@ const MOLDURA_DA_REGRA = new Set([
 ])
 const PALAVRAS_DO_ASSUNTO = 4
 // A regra universal fala da própria resposta ao dono; o resto é temático (na dúvida, temático: é a forma
-// inerte, que só vale quando a tarefa toca o assunto). Critério estrutural, sem motor semântico.
-const SOBRE_A_RESPOSTA = /\b(?:respostas?|responda|respondam)\b/
+// inerte, que só vale quando a tarefa toca o assunto). Critério estrutural, sem motor semântico: "resposta"
+// só é a resposta ao dono quando nada a qualifica, isto é, quando depois dela vem o fim da frase, pontuação
+// ou um verbo/advérbio da própria regra ("as respostas sempre tragam", "toda resposta termina"). Com
+// qualificador ("respostas HTTP", "respostas de SQL", "resposta da API") é o assunto de uma tarefa: temática.
+const SOBRE_A_RESPOSTA = /\b(?:respostas?|responda|respondam)\b(?=\s*(?:$|[.,;:!?)]|(?:sempre|nunca|tragam?|terminem?|termina|comecem?|comeca|sejam?|venham?|tenham?|levem?|saiam?|fiquem?|usem?|citem?|mostrem?|em (?:portugues|ingles|espanhol))\b))/
 
 /**
  * G6 (regras globais no SessionStart) · Alcance da regra declarada: 'universal' (vale em qualquer tarefa) ou

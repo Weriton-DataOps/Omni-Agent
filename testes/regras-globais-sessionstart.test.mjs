@@ -213,19 +213,76 @@ test('regras globais: a cota do contrato é respeitada; ficam as mais recentes e
     assert.equal(porItens.ids.length, cota.maxItems)
     assert.deepEqual(porItens.ids, muitas.slice(-cota.maxItems).reverse().map((item) => item.id), 'não ficaram as mais recentes')
     assert.equal(porItens.fora, 3)
-    assert.ok(porItens.texto.endsWith('(Fora da cota: 3 regra(s) mais antiga(s).)'))
+    assert.ok(porItens.texto.endsWith('(Fora da cota: 3 regra(s) que não couberam inteiras.)'))
+    assert.deepEqual(porItens.omitidas.map((o) => o.motivo), ['cota-de-itens', 'cota-de-itens', 'cota-de-itens'])
     assert.ok(porItens.caracteres <= cota.totalCharacters)
 
-    const longas = muitas.map((item) => ({ ...item, text: `${item.text} ${'Detalhe da regra sintética. '.repeat(20)}` }))
-    const porCaracteres = selecionarRegrasGlobais({ confirmed: longas }, politica)
+    // Cada uma cabe na cota do item, mas não todas no total: entram inteiras as mais recentes.
+    const medias = muitas.map((item) => ({ ...item, text: `${item.text} ${'Detalhe sintético. '.repeat(8)}` }))
+    assert.ok(medias.every((item) => item.text.length <= cota.itemCharacters))
+    const porCaracteres = selecionarRegrasGlobais({ confirmed: medias }, politica)
     assert.ok(porCaracteres.ids.length >= 1 && porCaracteres.ids.length < cota.maxItems)
     assert.ok(porCaracteres.texto.length <= cota.totalCharacters, `${porCaracteres.texto.length} > ${cota.totalCharacters}`)
-    assert.equal(porCaracteres.fora, longas.length - porCaracteres.ids.length)
-    for (const linha of porCaracteres.texto.split('\n').filter((l) => l.startsWith('- '))) {
-      assert.ok(linha.length <= cota.itemCharacters + 120, 'item acima da cota por item')
+    assert.equal(porCaracteres.fora, medias.length - porCaracteres.ids.length)
+    assert.ok(porCaracteres.omitidas.some((o) => o.motivo === 'cota-de-caracteres'))
+    for (const id of porCaracteres.ids) {
+      assert.ok(porCaracteres.texto.includes(quoted(medias.find((item) => item.id === id).text)), `${id} entrou cortada`)
     }
   } finally {
     await rm(raiz, { recursive: true, force: true })
+  }
+})
+
+// Revisão do #90 (1): regra acima da cota do item nunca entra cortada. A exceção do fim é o que um corte
+// arrancaria, invertendo a regra.
+test('regras globais: regra maior que a cota do item fica fora inteira e registrada, nunca como fragmento', async () => {
+  const politica = JSON.parse(await readFile(join(RAIZ, 'contratos', 'contexto', 'orcamento.json'), 'utf8'))
+  const cota = politica.sessionStartOwnerRules
+  const base = { type: 'preference', status: 'confirmed', scope: { type: 'user' }, projectId: null, confidence: 1 }
+  const inicio = 'Sempre comece toda mensagem de log com `[L9]`'
+  const longa = `${inicio}${', seguido da data e da hora'.repeat(Math.ceil(cota.itemCharacters / 25))}, exceto nos testes.`
+  assert.ok(longa.length > cota.itemCharacters)
+  const curta = 'Sempre use tabelas nos relatórios.'
+  const memoria = {
+    confirmed: [
+      { ...base, id: 'mem-longa', text: longa, createdAt: '2026-02-01T00:00:00.000Z' },
+      { ...base, id: 'mem-curta', text: curta, createdAt: '2026-01-01T00:00:00.000Z' }
+    ]
+  }
+  const resultado = selecionarRegrasGlobais(memoria, politica)
+  assert.deepEqual(resultado.ids, ['mem-curta'])
+  assert.deepEqual(resultado.omitidas, [{ id: 'mem-longa', motivo: 'regra-maior-que-a-cota-do-item' }])
+  assert.equal(resultado.fora, 1)
+  assert.ok(!resultado.texto.includes(inicio.slice(0, 40)), 'fragmento da regra longa entrou')
+  assert.ok(resultado.texto.includes(quoted(curta)))
+  assert.ok(resultado.texto.endsWith('(Fora da cota: 1 regra(s) que não couberam inteiras.)'))
+  assert.ok(resultado.injetados.every((item) => item.id !== 'mem-longa'))
+
+  // Sozinha, a longa não vira seção nenhuma (nem cabeçalho órfão).
+  const so = selecionarRegrasGlobais({ confirmed: [memoria.confirmed[0]] }, politica)
+  assert.equal(so.texto, '')
+  assert.deepEqual(so.omitidas, [{ id: 'mem-longa', motivo: 'regra-maior-que-a-cota-do-item' }])
+})
+
+// Revisão do #90 (2): "respostas" com qualificador é assunto de tarefa, não a resposta ao dono.
+test('regras globais: respostas HTTP e respostas de SQL são temáticas e chegam como condicionais', async () => {
+  const HTTP = 'Sempre inclua o status nas respostas HTTP.'
+  const SQL = 'Sempre use paginação nas respostas de SQL.'
+  for (const frase of [HTTP, SQL, 'Sempre use cache na resposta da API.']) {
+    assert.equal(ehRegraGlobalDeclarada(frase), true, frase)
+    assert.equal(alcanceDaRegraGlobal(frase).alcance, 'tematica', frase)
+  }
+  // A resposta ao dono, sem qualificador, segue universal.
+  for (const frase of [REGRA_UNIVERSAL, 'Uma preferência minha: toda resposta termina com um resumo de uma linha.', 'Sempre responda em português.']) {
+    assert.equal(alcanceDaRegraGlobal(frase).alcance, 'universal', frase)
+  }
+  const politica = JSON.parse(await readFile(join(RAIZ, 'contratos', 'contexto', 'orcamento.json'), 'utf8'))
+  const base = { type: 'preference', status: 'confirmed', scope: { type: 'user' }, projectId: null, confidence: 1, createdAt: '2026-01-01T00:00:00.000Z' }
+  const { texto } = selecionarRegrasGlobais({ confirmed: [{ ...base, id: 'mem-http', text: HTTP }, { ...base, id: 'mem-sql', text: SQL }] }, politica)
+  for (const frase of [HTTP, SQL]) {
+    const linha = texto.split('\n').find((l) => l.includes(quoted(frase)))
+    assert.match(linha, /^- \(aplicar quando a tarefa envolver [^)]+\) "/, frase)
+    assert.ok(!texto.split('\n').includes(`- ${quoted(frase)}`), `${frase} saiu incondicional`)
   }
 })
 
