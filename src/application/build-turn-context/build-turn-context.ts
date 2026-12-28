@@ -604,8 +604,10 @@ export function createBuildTurnContext(sources: TurnContextSources) {
       // (core/personality) e entra uma vez por turno no fechamento crítico do compositor do hook.
       // EN2.2: a fronteira entre evidência e concessão saiu da RULES e virou bloco obrigatório do hook,
       // fora da cota das obrigatórias: EVIDENCE_BOUNDARY_RULE em build-hook-context.ts.
-      { id: 'relevance', text: 'Concentre nomes, assuntos e componentes no que ajuda o pedido atual.' },
-      ...architecture.rules.map((item, index) => ({ id: `operational-role:${index}`, text: item }))
+      ...architecture.rules.map((item, index) => ({ id: `operational-role:${index}`, text: item })),
+      // CX-03: a cota das obrigatórias admite na ordem desta lista e pula, inteiro e com aviso, o item que
+      // não cabe. A regra genérica de relevância vem depois dos 7 invariantes: sai antes de qualquer um deles.
+      { id: 'relevance', text: 'Concentre nomes, assuntos e componentes no que ajuda o pedido atual.' }
     ])
     const continuity = selectContinuity(structuredContext, intent)
     // EN5.3 (C4): loadOperationalCycle recebeu a sessão e o projeto do turno e devolveu só as sessões do
