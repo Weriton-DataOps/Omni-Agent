@@ -7,7 +7,7 @@
 // 3. toda conexão fecha ao fim do uso; ninguém segura o arquivo aberto à toa.
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs'
+import { appendFileSync, constants as fsConstants, copyFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
@@ -496,11 +496,16 @@ function copiarParaBackup(DatabaseSync, arquivo, destino) {
  * aplica as pendentes de um banco existente numa transação só, com a conferência da raiz na trava.
  * Idempotente: banco em dia não é tocado. Devolve { migracao, aplicadas, criado }.
  */
-export function migrarBanco(arquivo, migracoes, env = process.env, { backupEm = null, aposFoto = null } = {}) {
+export function migrarBanco(arquivo, migracoes, env = process.env, { backupEm = null, aposFoto = null, aposProva = null, conexao = null } = {}) {
   const { DatabaseSync } = carregarSqlite(env)
-  exigirLicencaParaCriar(arquivo, migracoes)
-  mkdirSync(dirname(arquivo), { recursive: true })
-  const db = abrirComEspera(DatabaseSync, arquivo)
+  // `conexao`: já tomada com a trava exclusiva por migrarBancosDaCasa; esta função passa a ser a dona dela.
+  let tomada = Boolean(conexao)
+  let db = conexao
+  if (!db) {
+    exigirLicencaParaCriar(arquivo, migracoes)
+    mkdirSync(dirname(arquivo), { recursive: true })
+    db = abrirComEspera(DatabaseSync, arquivo)
+  }
   try {
     const vazio = bancoVazio(db)
     let aplicadas = []
@@ -508,17 +513,21 @@ export function migrarBanco(arquivo, migracoes, env = process.env, { backupEm = 
     const desconhecidas = versoesDesconhecidas(db, migracoes)
     if (desconhecidas.length > 0) throw new BancoMaisNovoError(arquivo, desconhecidas, migracoes)
     if (migracoesPendentes(db, migracoes).length > 0) {
-      // P1 · Quiescência antes de migrar banco com dado: a conexão de escrita que a versão antiga abriu
-      // antes da migração foi conferida só na abertura e seguiria "em dia", gravando no esquema novo (fura
-      // o PV-12). Sem prova de que nenhuma outra conexão está aberta, recusa sem efeito (BancoOcupadoError).
-      if (!vazio) provarQuiescenciaNaConexao(db, arquivo)
-      prepararConexao(db)
-      // EN4.6 · Foto do backup com a trava de escrita na mão: o que ela tem é exatamente o que a migração
-      // recebe; escritor que chegar depois espera o commit e grava já no esquema novo. Banco vazio não tem
-      // o que guardar.
+      // P1 · Banco com dado: a trava exclusiva contínua, da prova de quiescência até o commit (tomarExclusivo).
+      // A conexão que a versão antiga tinha aberta recusa a migração; a que chega depois não lê nem grava
+      // até o commit, e então já vê o esquema novo. Banco vazio é criação: como antes.
+      if (!vazio && !tomada) {
+        tomarExclusivo(db, arquivo)
+        tomada = true
+      }
+      if (!tomada) prepararConexao(db)
+      if (aposProva && tomada) aposProva({ arquivo })
+      // EN4.6 · Foto do backup com a trava na mão: o que ela tem é exatamente o que a migração recebe. Com a
+      // trava exclusiva e fora do WAL, o arquivo principal é o banco inteiro e ninguém o muda: a foto é a
+      // cópia do arquivo (outra conexão, como o VACUUM INTO, nem leria). Banco vazio não tem o que guardar.
       const antesDeAplicar = backupEm && !vazio
         ? () => {
-          copiarParaBackup(DatabaseSync, arquivo, backupEm)
+          copiarSobATrava(DatabaseSync, arquivo, backupEm)
           backup = backupEm
           if (aposFoto) aposFoto({ arquivo, backup })
         }
@@ -527,11 +536,10 @@ export function migrarBanco(arquivo, migracoes, env = process.env, { backupEm = 
     }
     return { migracao: ultimaRegistrada(db), aplicadas, criado: vazio && aplicadas.length > 0, backup }
   } catch (erro) {
-    if (erro?.code === CONEXAO_ABERTA) throw new BancoOcupadoError(arquivo, erro, { motivo: 'conexao-aberta' })
-    if ((erro?.errcode & 0xff) === SQLITE_BUSY) throw new BancoOcupadoError(arquivo, erro)
-    throw erro
+    throw traduzirOcupado(arquivo, erro)
   } finally {
-    db.close()
+    if (tomada) soltarExclusivo(db)
+    fecharSemLancar(db)
   }
 }
 
@@ -539,19 +547,41 @@ const CONEXAO_ABERTA = 'OMNI_BANCO_COM_CONEXAO'
 const ESPERA_QUIESCENCIA_MS = 500
 const modoDoDiario = (linha) => String(Object.values(linha ?? {})[0] ?? '').toLowerCase()
 
-// P1 · A prova da quiescência na própria conexão da migração (a de exigirQuiescencia, sem abrir outra):
-// sair do WAL só passa sem outra conexão aberta no arquivo, nem ociosa; recusado, nada mudou. Passou, o
-// -wal foi assentado no arquivo principal (o conteúdo fica, os bytes do cabeçalho mudam) e a migração põe o
-// banco de volta em WAL. Fora do WAL não há o que provar e nada a presumir: toda conexão de escrita do Omni
-// põe o banco em WAL ao abrir (prepararConexao), e só se sai do WAL sem outra conexão aberta; então banco
-// fora do WAL não tem conexão de escrita do Omni aberta (a cópia do pacote e a foto VACUUM INTO chegam assim).
-function provarQuiescenciaNaConexao(db, arquivo) {
-  if (modoDoDiario(db.prepare('PRAGMA journal_mode').get()) !== 'wal') return
+function traduzirOcupado(arquivo, erro) {
+  if (erro?.code === CONEXAO_ABERTA) return new BancoOcupadoError(arquivo, erro, { motivo: 'conexao-aberta' })
+  if ((erro?.errcode & 0xff) === SQLITE_BUSY) return new BancoOcupadoError(arquivo, erro)
+  return erro
+}
+
+/**
+ * P1 · Trava exclusiva contínua, com a prova de quiescência no mesmo gesto. O que o SQLite garante (medido
+ * em 28/12/2026, node:sqlite):
+ * - `locking_mode = EXCLUSIVE`: a conexão nunca solta a trava de arquivo que tomar, nem depois do COMMIT,
+ *   até voltar a NORMAL e acessar de novo, ou fechar;
+ * - sair do WAL (`journal_mode = DELETE`) exige a trava exclusiva do arquivo e só passa sem outra conexão
+ *   aberta, nem ociosa ("database is locked" caso contrário). Com o modo exclusivo, a trava tomada nessa
+ *   saída fica: a prova e a posse da trava são o mesmo passo, sem intervalo;
+ * - daí até soltar, outra conexão (nova ou que abriu o arquivo sem ler) recebe SQLITE_BUSY em toda leitura
+ *   e escrita. Quem esperar lê depois do commit, já no esquema novo, e a conferência dela (PV-12) vale.
+ * Banco fora do WAL (a cópia do pacote e a foto chegam assim) toma a mesma trava por BEGIN EXCLUSIVE, que
+ * falha se alguém lê ou grava naquele instante; conexão ociosa fora do WAL não segura trava e não é vista,
+ * mas toda conexão de escrita do Omni põe o banco em WAL ao abrir e só se sai do WAL sem outra conexão:
+ * banco fora do WAL não tem conexão de escrita do Omni aberta. Daqui em diante a trava vale igual.
+ * Recusa com OMNI_BANCO_COM_CONEXAO, sem mudar o conteúdo.
+ */
+function tomarExclusivo(db, arquivo) {
   db.exec(`PRAGMA busy_timeout = ${ESPERA_QUIESCENCIA_MS}`)
   try {
-    const modo = modoDoDiario(db.prepare('PRAGMA journal_mode = DELETE').get())
-    if (modo !== 'delete') throw new Error(`o banco ficou em ${modo || 'modo desconhecido'}`)
+    db.prepare('PRAGMA locking_mode = EXCLUSIVE').get()
+    if (modoDoDiario(db.prepare('PRAGMA journal_mode').get()) === 'wal') {
+      const modo = modoDoDiario(db.prepare('PRAGMA journal_mode = DELETE').get())
+      if (modo !== 'delete') throw new Error(`o banco ficou em ${modo || 'modo desconhecido'}`)
+    } else {
+      db.exec('BEGIN EXCLUSIVE')
+      db.exec('COMMIT')
+    }
   } catch (erro) {
+    try { db.prepare('PRAGMA locking_mode = NORMAL').get() } catch { /* a conexão fecha em seguida */ }
     const falha = new Error(`Outra conexão ainda está aberta em ${basename(arquivo)}: ${erro?.message ?? erro}`, { cause: erro })
     falha.code = CONEXAO_ABERTA
     throw falha
@@ -560,22 +590,87 @@ function provarQuiescenciaNaConexao(db, arquivo) {
   }
 }
 
-// P1 · A prova de quiescência de um banco existente, com dado e com migração pendente, sem migrar: sai do
-// WAL e volta. Banco ausente, vazio, em dia ou à frente do código não é provado aqui (a migração dele decide).
-function provarAntesDeMigrar(arquivo, migracoes, env) {
-  if (!existsSync(arquivo)) return
+// Solta a trava exclusiva e devolve o banco ao WAL. Nunca lança: falhou, a próxima abertura de escrita
+// põe o banco em WAL (prepararConexao).
+function soltarExclusivo(db) {
+  try {
+    db.prepare('PRAGMA locking_mode = NORMAL').get()
+    prepararConexao(db)
+  } catch {
+    // fica fora do WAL até a próxima abertura de escrita
+  }
+}
+
+// A foto sob a trava exclusiva, fora do WAL e antes de qualquer escrita da transação: o arquivo principal é
+// o banco inteiro. Destino que já existe reprova (como o VACUUM INTO); a cópia passa pelo integrity_check.
+function copiarSobATrava(DatabaseSync, arquivo, destino) {
+  mkdirSync(dirname(destino), { recursive: true })
+  copyFileSync(arquivo, destino, fsConstants.COPYFILE_EXCL)
+  const copia = abrirComEspera(DatabaseSync, destino, { readOnly: true })
+  try {
+    const integridade = copia.prepare('PRAGMA integrity_check').all().map((linha) => Object.values(linha)[0]).join('; ')
+    if (integridade !== 'ok') throw new Error(`A foto de ${basename(arquivo)} não confere: ${integridade}`)
+  } finally {
+    copia.close()
+  }
+}
+
+/**
+ * P1 · Para a volta da porta: abre e toma o banco com a trava exclusiva contínua (tomarExclusivo). Quem
+ * chama confere e muda o banco com ela na mão e fecha a conexão no fim (fechar solta a trava). Conexão viva
+ * é BancoOcupadoError (conexao-aberta), sem efeito no conteúdo.
+ */
+export function tomarBancoComTravaExclusiva(arquivo, env = process.env) {
+  const db = abrirComEspera(carregarSqlite(env).DatabaseSync, arquivo)
+  try {
+    tomarExclusivo(db, arquivo)
+    return db
+  } catch (erro) {
+    fecharSemLancar(db)
+    throw traduzirOcupado(arquivo, erro)
+  }
+}
+
+const textoDoValor = (_chave, valor) => {
+  if (typeof valor === 'bigint') return `${valor}n`
+  if (valor instanceof Uint8Array) return `x'${Buffer.from(valor).toString('hex')}'`
+  return valor
+}
+
+/**
+ * P1 · Impressão do conteúdo de um banco pela conexão dada: objetos do esquema, user_version e as linhas de
+ * cada tabela, na ordem em que a tabela as guarda. Muda com qualquer escrita; não muda com o modo de diário
+ * nem com o checkpoint (que mexem nos bytes do arquivo, não no conteúdo).
+ */
+export function impressaoDoConteudo(db) {
+  const h = createHash('sha256')
+  const objetos = db.prepare('SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name').all()
+  h.update(JSON.stringify(objetos.map((o) => [o.type, o.name, o.tbl_name, o.sql])))
+  h.update(`\nuser_version=${Object.values(db.prepare('PRAGMA user_version').get() ?? {})[0]}\n`)
+  for (const { type, name } of objetos) {
+    if (type !== 'table') continue
+    h.update(`\n#${name}\n`)
+    for (const linha of db.prepare(`SELECT * FROM "${name.replace(/"/g, '""')}"`).iterate()) h.update(`${JSON.stringify(linha, textoDoValor)}\n`)
+  }
+  return h.digest('hex')
+}
+
+// P1 · Abre e toma, com a trava exclusiva, o banco existente que vai migrar (com dado e migração pendente).
+// Ausente, vazio, em dia ou à frente do código: null (a migração dele decide sozinha).
+function tomarSeVaiMigrar(arquivo, migracoes, env) {
+  if (!existsSync(arquivo)) return null
   const db = abrirComEspera(carregarSqlite(env).DatabaseSync, arquivo)
   try {
     const { pendentes, vazio, desconhecidas } = fotografiaDoEsquema(db, migracoes)
-    if (vazio || pendentes.length === 0 || desconhecidas.length > 0) return
-    provarQuiescenciaNaConexao(db, arquivo)
-    prepararConexao(db)
+    if (vazio || pendentes.length === 0 || desconhecidas.length > 0) {
+      fecharSemLancar(db)
+      return null
+    }
+    tomarExclusivo(db, arquivo)
+    return db
   } catch (erro) {
-    if (erro?.code === CONEXAO_ABERTA) throw new BancoOcupadoError(arquivo, erro, { motivo: 'conexao-aberta' })
-    if ((erro?.errcode & 0xff) === SQLITE_BUSY) throw new BancoOcupadoError(arquivo, erro)
-    throw erro
-  } finally {
     fecharSemLancar(db)
+    throw traduzirOcupado(arquivo, erro)
   }
 }
 
@@ -589,7 +684,7 @@ function provarAntesDeMigrar(arquivo, migracoes, env) {
 export class BancoOcupadoError extends Error {
   constructor(arquivo, causa, { motivo = 'trava-ocupada' } = {}) {
     super(motivo === 'conexao-aberta'
-      ? `Outra conexão está aberta em ${basename(arquivo)} (um Omni em uso: servir, ilha ou sessão) e a migração exige o banco quieto; nada mudou. Feche o Omni e tente de novo.`
+      ? `Outra conexão está aberta em ${basename(arquivo)} (um Omni em uso: servir, ilha ou sessão) e a migração ou a volta exige o banco quieto; nada mudou. Feche o Omni e tente de novo.`
       : `Outro processo está gravando em ${basename(arquivo)} e não soltou a trava a tempo; a migração não mudou nada e pode ser tentada de novo.`, { cause: causa })
     this.name = 'BancoOcupadoError'
     this.code = 'OMNI_BANCO_OCUPADO'
@@ -603,46 +698,58 @@ export class BancoOcupadoError extends Error {
  * aplicar (padrão: o desta raiz). Um banco por transação; com `backup`, cada banco existente que vai
  * mudar é fotografado para <pastaBanco>\antes-da-migracao-<carimbo> dentro da própria trava de escrita,
  * depois da conferência e antes do primeiro DDL (EN4.6: sem janela entre a foto e a migração). `aposFoto`
- * é o ponto de observação logo depois da foto, ainda com a trava na mão. Trava que não vem no prazo é
+ * é o ponto de observação logo depois da foto, ainda com a trava na mão; `aposProva`, logo depois da prova
+ * de quiescência (trava exclusiva tomada), antes da conferência e do DDL. Trava que não vem no prazo é
  * BancoOcupadoError, sem mudança. `fotoEm` troca a pasta das fotos (a porta de ativação as guarda junto
  * da volta dela). Devolve { pastaBanco, bancos: { nome: { migracao, aplicadas, criado, backup } }, backup }.
  */
 export function migrarBancosDaCasa({
-  pastaBanco, bancos = BANCOS, env = process.env, backup = true, agora = agoraIso(), aposFoto = null, fotoEm = null
+  pastaBanco, bancos = BANCOS, env = process.env, backup = true, agora = agoraIso(), aposFoto = null, aposProva = null, fotoEm = null
 } = {}) {
   if (typeof pastaBanco !== 'string' || pastaBanco === '') throw new Error('A migração da casa exige a pasta do banco.')
   const pasta = resolve(pastaBanco)
   const pastaDoBackup = fotoEm ? resolve(fotoEm) : join(pasta, `antes-da-migracao-${String(agora).replace(/[:.]/g, '-')}`)
-  // P1 · Antes de criar ou migrar qualquer banco, a quiescência de todos os que vão migrar: conexão viva em
-  // qualquer um recusa a casa inteira sem efeito, em vez de deixar os bancos de antes já migrados. Cada
-  // migrarBanco prova de novo na própria conexão (quem abriu no intervalo também é pego).
-  for (const { arquivo, migracoes } of Object.values(bancos)) {
-    try {
-      provarAntesDeMigrar(join(pasta, arquivo), migracoes, env)
-    } catch (erro) {
-      if (erro && typeof erro === 'object') erro.semEfeito = true // nenhum banco criado nem migrado ainda
-      throw erro
+  // P1 · Antes de criar ou migrar qualquer banco, toma com a trava exclusiva todos os que vão migrar: conexão
+  // viva em qualquer um recusa a casa inteira sem efeito, em vez de deixar os bancos de antes já migrados.
+  // Cada trava fica com a conexão até o commit do banco dela (sem intervalo entre a prova e o efeito).
+  const tomadas = new Map()
+  try {
+    for (const [nome, { arquivo, migracoes }] of Object.entries(bancos)) {
+      const db = tomarSeVaiMigrar(join(pasta, arquivo), migracoes, env)
+      if (db) tomadas.set(nome, db)
     }
+  } catch (erro) {
+    for (const db of tomadas.values()) { soltarExclusivo(db); fecharSemLancar(db) }
+    if (erro && typeof erro === 'object') erro.semEfeito = true // nenhum banco criado nem migrado ainda
+    throw erro
   }
   const resultado = {}
-  for (const [nome, { arquivo, migracoes }] of Object.entries(bancos)) {
-    const existia = existsSync(join(pasta, arquivo))
-    try {
-      resultado[nome] = migrarBanco(join(pasta, arquivo), migracoes, env, {
-        backupEm: backup ? join(pastaDoBackup, arquivo) : null,
-        aposFoto
-      })
-    } catch (erro) {
+  try {
+    for (const [nome, { arquivo, migracoes }] of Object.entries(bancos)) {
+      const existia = existsSync(join(pasta, arquivo))
+      const conexao = tomadas.get(nome) ?? null
+      tomadas.delete(nome)
+      try {
+        resultado[nome] = migrarBanco(join(pasta, arquivo), migracoes, env, {
+          backupEm: backup ? join(pastaDoBackup, arquivo) : null,
+          aposFoto,
+          aposProva,
+          conexao
+        })
+      } catch (erro) {
       // Falha sem nenhum banco anterior migrado nesta chamada: a casa saiu como entrou em conteúdo (o banco
       // que falhou desfez a transação dele). Com algum já migrado (uma transação por banco), ou com o banco
       // que falhou criado agora, a recusa não é sem efeito e quem chama não pode dizer que é. P1 · Vale para
       // toda falha, não só a ocupada: a prova da quiescência muda os bytes do cabeçalho sem mudar o conteúdo,
       // e quem chama (a porta) pergunta aqui em vez de inferir pelo hash do arquivo.
-      if (erro && typeof erro === 'object') {
-        erro.semEfeito = existia && Object.values(resultado).every((item) => item.aplicadas.length === 0)
+        if (erro && typeof erro === 'object') {
+          erro.semEfeito = existia && Object.values(resultado).every((item) => item.aplicadas.length === 0)
+        }
+        throw erro
       }
-      throw erro
     }
+  } finally {
+    for (const db of tomadas.values()) { soltarExclusivo(db); fecharSemLancar(db) }
   }
   const copiou = Object.values(resultado).some((item) => item.backup !== null)
   return { pastaBanco: pasta, bancos: resultado, backup: copiou ? pastaDoBackup : null }

@@ -18,6 +18,9 @@
 //  4. Quiescência: uma conexão de escrita aberta pela versão antiga antes da migração, em transação ou
 //     ociosa, faz a migração recusar ocupada (conexão aberta), sem efeito; fechada, a retomada migra. A
 //     conexão antiga nunca fica "em dia" num banco migrado.
+//  5. Quiescência contínua (trava exclusiva da prova ao efeito): quem chega entre a conferência e o efeito,
+//     na migração e na volta da porta, recebe BUSY; no importar --substituir, a conferência casa-mais-nova se
+//     repete no banco já fora do lugar e quieto, e a N+1 que migrou no intervalo faz a importação recusar.
 //
 // Casa, base, origem, APPDATA e LOCALAPPDATA temporários; nenhum OMNI_* do ambiente real passa. Os
 // gestos de descarte (voltar perdendo de propósito o gravado pela N+1) não existem: são decisão do dono.
@@ -34,6 +37,7 @@ import * as banco from '../runtime/casa/banco.mjs'
 import { BANCOS, MIGRACOES_OMNI } from '../runtime/casa/esquemas.mjs'
 import { registrarDespacho } from '../runtime/casa/loja-despachos.mjs'
 import { listarInstalados } from '../runtime/casa/loja-nucleo.mjs'
+import { importarCasa } from '../runtime/casa/pacote-casa.mjs'
 import { migrarPelaPorta } from '../runtime/casa/migracao-pela-porta.mjs'
 import { rodarExecutor } from '../runtime/executor.mjs'
 import { ativarVersao, caminhoDaContencao, lerEstadoDaAtivacao, voltarVersao } from '../runtime/porta-ativacao.mjs'
@@ -430,4 +434,134 @@ test('P1 · instalador com o Omni em uso: o executor instalar recusa a migraçã
   assert.equal(migrou.codigo, 0, migrou.erro)
   assert.deepEqual(migrou.json.bancos.omni.aplicadas, [ULTIMA])
   assert.deepEqual(despachos(casa, env), ['da-versao-em-uso', 'depois-da-recusa'])
+})
+
+// --- 6. trava contínua: o escritor que chega entre a prova e o efeito ----------------------------------
+
+// A prova de quiescência e o efeito não têm intervalo: a migração toma o banco com a trava exclusiva na
+// prova e só solta depois do commit. O gancho `aposProva` roda entre a prova (e a conferência) e o DDL: um
+// escritor cru e uma conexão de escrita da versão antiga que chegam ali recebem BUSY. Nenhum dos dois grava
+// no banco migrado, e a versão antiga nunca fica "em dia" nele.
+test('P1 · trava contínua na migração: quem chega entre a prova e o efeito recebe BUSY e não grava no banco migrado', (t) => {
+  const { casa, env, pasta, arquivo } = casaIsolada(t)
+  migrarBancosDaCasa({ pastaBanco: pasta, env })
+  gravarDespacho(casa, env, 'legitimo-em-N')
+  const { DatabaseSync } = banco.carregarSqlite()
+  const chegadas = {}
+  let antigaQueAbriu = null
+  const ocupado = (erro) => ((erro?.errcode & 0xff) === 5 || /locked|busy/i.test(String(erro?.message))) ? 'ocupado' : `outro: ${erro?.message}`
+  try {
+    const migrou = migrarBancosDaCasa({
+      pastaBanco: pasta, bancos: DA_VERSAO_NOVA, env, agora: '2026-12-28T10:00:00.000Z',
+      aposProva: ({ arquivo: qual }) => {
+        if (!qual.endsWith('omni.db')) return
+        const cru = new DatabaseSync(arquivo)
+        try {
+          cru.exec('PRAGMA busy_timeout = 0')
+          registrarDespacho(cru, { agente: 'agente-sintetico', execucao: 'escritor-do-meio' }, { maquina: 'maquina-sintetica' })
+          chegadas.cru = 'gravou'
+        } catch (erro) {
+          chegadas.cru = ocupado(erro)
+        } finally {
+          cru.close()
+        }
+        try {
+          antigaQueAbriu = banco.abrirBanco(arquivo, MIGRACOES_OMNI, env) // a versão antiga abrindo no meio
+          chegadas.antiga = situacaoDoEsquema(antigaQueAbriu).estado
+        } catch (erro) {
+          chegadas.antiga = ocupado(erro)
+        }
+      }
+    })
+    assert.deepEqual(migrou.bancos.omni.aplicadas, [FUTURA.versao])
+    // Se a versão antiga tivesse conseguido abrir no meio, ela tentaria gravar agora, já no banco migrado.
+    if (antigaQueAbriu) {
+      try {
+        registrarDespacho(antigaQueAbriu, { agente: 'agente-sintetico', execucao: 'antiga-que-abriu-no-meio' }, { maquina: 'maquina-sintetica' })
+        chegadas.antigaDepois = 'gravou'
+      } catch (erro) {
+        chegadas.antigaDepois = /readonly/i.test(String(erro?.message)) ? 'so-leitura' : `outro: ${erro?.message}`
+      }
+    }
+    assert.deepEqual(chegadas, { cru: 'ocupado', antiga: 'ocupado' },
+      `quem chegou entre a prova e o efeito: ${JSON.stringify(chegadas)}; despachos ${JSON.stringify(despachos(casa, env))}`)
+    assert.deepEqual(despachos(casa, env), ['legitimo-em-N'], 'nada do meio no banco migrado')
+    const foto = join(migrou.backup, 'omni.db')
+    assert.equal(estadoDoBanco(foto, MIGRACOES_OMNI, env).estado, banco.ESQUEMA_EM_DIA, 'a foto é o banco de antes')
+    // Depois do commit a trava solta: a versão antiga abre só leitura (PV-12) e a nova grava.
+    assert.equal(estadoDoBanco(arquivo, MIGRACOES_OMNI, env).estado, MAIS_NOVO)
+    comBanco(arquivo, DA_VERSAO_NOVA.omni.migracoes, (db) => db.prepare('INSERT INTO futuro_sintetico (texto) VALUES (?)').run('depois'), env)
+    assert.deepEqual(linhasFuturas(arquivo), ['depois'])
+  } finally {
+    if (antigaQueAbriu) fechar(antigaQueAbriu)
+  }
+})
+
+// --- 7. trava contínua na volta: a porta e a importação ---------------------------------------------
+
+// Volta da porta a partir de aplicado: a conferência (conteúdo igual ao de aplicado) e o efeito (reescrever
+// o banco pela foto) acontecem com a mesma trava exclusiva na mão. O gancho entre os dois é a chegada de um
+// escritor cru e de uma conexão de escrita da N+1: os dois recebem BUSY, e o banco voltado não tem nada deles.
+test('P1 · trava contínua na volta da porta: quem chega entre a conferência e o efeito recebe BUSY e não grava no banco voltado', { skip: !windows }, async (t) => {
+  const { base, casa, pastaBanco } = await instalacaoDaPorta(t, { velha: soOmni([V1]), nova: soOmni([V1, V2]) })
+  const arquivo = join(pastaBanco, 'omni.db')
+  comBanco(arquivo, [V1], (db) => db.prepare("INSERT INTO notas (texto) VALUES ('em-N')").run(), ENV)
+  const ativada = await ativarVersao({ base, casa, env: ENV, sha: SHA_N1, autoridade: AUTORIDADE_DO_DONO, migrar: migrarPelaPorta })
+  assert.equal(ativada.estado, 'aplicado', JSON.stringify(ativada.passos ?? ativada))
+  const { DatabaseSync } = banco.carregarSqlite()
+  const chegadas = {}
+  const ocupado = (erro) => ((erro?.errcode & 0xff) === 5 || /locked|busy/i.test(String(erro?.message))) ? 'ocupado' : `outro: ${erro?.message}`
+
+  const volta = await voltarVersao({
+    base, casa, env: ENV, autoridade: AUTORIDADE_DO_DONO,
+    ganchos: {
+      entreConferenciaEEfeito: ({ travadas }) => {
+        chegadas.travadas = travadas
+        const cru = new DatabaseSync(arquivo)
+        try {
+          cru.exec('PRAGMA busy_timeout = 0')
+          cru.exec("INSERT INTO notas (texto, etiqueta) VALUES ('escritor-do-meio', 'x')")
+          chegadas.cru = 'gravou'
+        } catch (erro) {
+          chegadas.cru = ocupado(erro)
+        } finally {
+          cru.close()
+        }
+        try {
+          comBanco(arquivo, [V1, V2], (db) => db.prepare("INSERT INTO notas (texto, etiqueta) VALUES ('n1-do-meio', 'x')").run(), ENV)
+          chegadas.n1 = 'gravou'
+        } catch (erro) {
+          chegadas.n1 = ocupado(erro)
+        }
+      }
+    }
+  })
+  assert.deepEqual(chegadas, { travadas: ['omni.db'], cru: 'ocupado', n1: 'ocupado' }, `quem chegou entre a conferência e o efeito: ${JSON.stringify(chegadas)}`)
+  assert.deepEqual([volta.voltou, volta.estado, volta.recuperacaoNecessaria], [true, 'preparado', false], JSON.stringify(volta.passos ?? volta))
+  assert.deepEqual(versoesELinhas(arquivo, 'notas', 'texto'), { versoes: [1], linhas: ['em-N'] }, 'o banco voltado é a foto, sem nada do meio')
+  assert.deepEqual(versoesELinhas(join(volta.banco.preservado, 'omni.db'), 'notas', 'texto').linhas, ['em-N'], 'nem no banco de depois: nada do meio gravou')
+})
+
+// importar --substituir: a primeira conferência (casa-mais-nova) acontece antes de mover; a segunda, no banco
+// antigo já fora do lugar e com a quiescência provada, sem janela até o efeito. O gancho entre a primeira e a
+// troca é a N+1 migrando e gravando: a importação recusa casa-mais-nova e a devolução põe tudo de volta.
+test('P1 · importar --substituir: a N+1 que migra e grava entre a conferência e a troca é vista na troca; recusa e o gravado segue vivo', async (t) => {
+  const { casa, env, pasta, arquivo } = casaIsolada(t)
+  assert.equal((await executor(['instalar'], env)).codigo, 0)
+  gravarDespacho(casa, env, 'legitimo-em-N')
+  const pacote = join(casa, 'pacote-antes-da-N1')
+  assert.equal((await executor(['exportar', '--saida', pacote], env)).codigo, 0)
+  const passos = []
+  assert.throws(() => importarCasa(casa, pacote, {
+    substituir: true, env,
+    aoPasso: (qual) => {
+      passos.push(qual)
+      if (qual === 'vetos-lidos') versaoNovaMigraEGrava(env, pasta) // a N+1 chega entre a conferência e a troca
+    }
+  }), (erro) => erro.code === 'casa-mais-nova' && /visto na troca/.test(erro.message))
+  assert.deepEqual(passos, ['vetos-lidos', 'banco-guardado'], 'recusou na troca (banco antigo já fora do lugar), antes de reler os vetos e de copiar o pacote')
+  assert.equal(estadoDoBanco(arquivo, MIGRACOES_OMNI, env).estado, MAIS_NOVO, 'o banco da N+1 voltou ao lugar')
+  assert.deepEqual(despachos(casa, env), ['gravado-pela-N1-depois-da-migracao', 'legitimo-em-N'], 'o gravado pela N+1 segue vivo')
+  assert.deepEqual(linhasFuturas(arquivo), ['gravado pela N+1'])
+  assert.deepEqual(readdirSync(pasta).filter((nome) => nome.startsWith('antes-de-importar-')), [], 'a devolução completa apaga o backup vazio')
 })
