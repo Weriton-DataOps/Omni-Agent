@@ -790,6 +790,18 @@
         "Regras globais do dono no inicio da sessao: a preferencia que o dono declarou para valer dali em diante em todos os projetos (preference, escopo user, vigente, confianca de 0.9 ou mais, marcador explicito de declaracao) entra no contexto do SessionStart em secao curta de dado, sem depender de ranking por turno. Regra tematica sai condicional (aplicar quando a tarefa envolver o assunto); universal, sem condicao. Leitura pura, sem gravar uso. Cota no contrato de orcamento; regra que nao cabe inteira fica fora inteira e registrada (nunca fragmento). Resposta com qualificador (respostas HTTP, de SQL, da API) e tematica. Recuperacao por turno, faixa fixa, pesos e top-k intactos.",
         "Fala de terceiro nao autoconfirma: frase atribuida a outra pessoa (segundo, conforme, de acordo com) nunca vira preferencia confirmada do dono por nenhum sinal; fica candidata pendente."
       ]
+    },
+    {
+      "version": "0.47.11",
+      "changes": [
+        "Cerca da reconciliacao dos documentos (P6): so a pasta nativa cujo nome e exatamente o slug de um caminho desta maquina no registro de projetos da casa reconcilia; pasta de bancada ou de projeto alheio nao e ingerida, nao vira lapide nem e projetada, o que o banco ja tem dela fica intacto e a recusa sai registrada (OMNI_DOCUMENTOS_FORA_DA_CERCA). Sem registro, nenhuma pasta entra. Nada e apagado.",
+        "Guarda de teste (P10): sob o executor de testes do Node, OMNI_CASA_BANCO fora da pasta temporaria recusa antes de abrir banco; fora dos testes o caminho volta como veio.",
+        "Portao de ativacao (P7): a reconciliacao do SessionStart e do Stop so roda em sessao com o Omni ativado (marcador, retomada confirmada ou escopo de pasta aceito); sessao comum sai antes da trava, sem gravar nada (6 arquivos para 0).",
+        "Subagente comum (P9): sessao do pai nao ativada injeta 0 caractere; subagente comum de sessao ativada recebe so a fronteira de evidencia; o sinal de inicio sem vinculo vai para degradacoes, nao para o texto. Executor despachado igual.",
+        "CX-03 parcial (P5): a regra generica de relevancia sai antes dos 7 invariantes na cota das obrigatorias; cota e total da rota inalterados.",
+        "Volta nao destrutiva e quiescencia (P3/P4): a migracao prova quiescencia de todos os bancos antes de migrar qualquer um e recusa conexao aberta sem efeito (BancoOcupadoError, saida 3 no executor e no instalador); importar --substituir recusa casa-mais-nova; voltarVersao a partir de aplicado recusa gravado-depois-da-ativacao sem efeito. Gesto de descarte nao existe.",
+        "Poda sem chamador (P12): auditoria do Desktop, renderRotatingGallery, buildSimpleHookContext, contexto adicional legado do hook e classificarObjetivos. Testes de identidade e revogacao do AU-03 e caracterizacao do RL-20, sem mudar modo nem politica."
+      ]
     }
   ]
 }
