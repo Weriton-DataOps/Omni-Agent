@@ -912,6 +912,11 @@ export async function prepararDespachoAutomaticoMelhoria(casa, {
   const job = pipeline[0]
   if (!job) return { result: 'idle', job: null }
   if (job.state !== 'queued') return { result: 'pipeline-busy', job: null }
+  // Baseline recusado espera o retryAt sem rodar git status nem regravar o job a cada hook (V30).
+  // Toda via que devolve o job à fila zera o retryAt; o despacho também.
+  if (job.retryAt !== null && Date.parse(job.retryAt) > Date.parse(agora(at))) {
+    return { result: 'baseline-waiting', job: null, retryAt: job.retryAt }
+  }
   const cycle = await lerCicloOperacional(casa)
   // X11 (revisão do #43): cancelamento sem leitura de volta ainda ocupa a vaga de execução, como no
   // despacho de falhas. Antes do baseline, que já grava no store do job.
@@ -938,6 +943,7 @@ export async function prepararDespachoAutomaticoMelhoria(casa, {
       const current = latest.jobs.find((item) => item.id === job.id)
       if (current) {
         current.reasonFingerprint = hash(`baseline:${captured.result}:${captured.statusFingerprint ?? 'none'}`)
+        current.retryAt = new Date(Date.parse(agora(at)) + policy.retry.baseSeconds * 1000).toISOString()
         current.updatedAt = agora(at)
       }
       return current

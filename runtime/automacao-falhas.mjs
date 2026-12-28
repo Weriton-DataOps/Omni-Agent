@@ -428,6 +428,7 @@ async function load(casa) {
   })
   if (raw === null) return emptyStore()
   let store = JSON.parse(raw)
+  const versaoNoDisco = store.schemaVersion
   if (store.schemaVersion > FAILURE_AUTOMATION_SCHEMA_VERSION) {
     throw Object.assign(new Error(`Automação de falhas v${store.schemaVersion} é mais nova que este plugin.`), {
       code: 'OMNI_FALHAS_CONTRATO_FUTURO'
@@ -446,7 +447,19 @@ async function load(casa) {
     store = migrateToV6(store)
   }
   validateStore(store, path)
+  // Store migrado na carga não ganha snapshot: o primeiro save leva a versão nova ao disco. Projeção
+  // fora de sincronia com o banco (arquivo editado fora dele, ou sem banco) também não: o primeiro save
+  // regrava banco e arquivo juntos, e a assinatura do atalho volta a ler o estado.
+  const emSincronia = textoDoEstadoSeAtual(casa, 'learning/failure-automation.json') !== null
+  if (versaoNoDisco === FAILURE_AUTOMATION_SCHEMA_VERSION && emSincronia) CARREGADO.set(store, semRelogio(store))
   return store
+}
+
+// Ler não grava (V30, EN1.6), como o alterar() das melhorias: o save compara com o conteúdo carregado
+// (ou o último gravado), sem o relógio do store, e não regrava quando só o relógio mudaria.
+const CARREGADO = new WeakMap()
+function semRelogio(store) {
+  return JSON.stringify({ ...store, store: { ...store.store, updatedAt: null } })
 }
 
 // Status is a projection, never a queue synchronizer or a migration writer.
@@ -481,8 +494,10 @@ export async function assinaturaQuietaAutomacaoFalhas(casa, delegations) {
   if (delegations.some((item) => item.target === contract.executorCapability && !bound.has(item.id) &&
     !TERMINAL_DELEGATION_STATES.has(item.state) && item.state !== 'verified')) return null
   const recibos = await Promise.all(store.jobs.filter((job) => job.state === 'needs-owner').map(async (job) => {
-    const recibo = await stat(authorityReceiptPath(casa, job.id)).catch(() => null)
-    return [job.id, recibo ? [recibo.mtimeMs, recibo.size] : null]
+    // 0.47.7: o conteúdo do recibo (pequeno), não o carimbo: recibo trocado com o mesmo tamanho e o
+    // mesmo mtime muda a assinatura; apagado (revogado) vira null.
+    const recibo = await readFile(authorityReceiptPath(casa, job.id), 'utf8').catch(() => null)
+    return [job.id, recibo === null ? null : hash(recibo)]
   }))
   const politica = await stat(POLICY_PATH)
   delete store.store.updatedAt
@@ -532,9 +547,14 @@ export async function diagnosticarAutomacaoFalhas(casa, store) {
 // Escrita pela ponte: banco, arquivo e base na mesma transação.
 async function save(casa, store) {
   const path = caminhoDaAutomacaoFalhas(casa)
+  const conteudo = semRelogio(store)
+  if (CARREGADO.get(store) === conteudo) return
   store.store.updatedAt = now()
   validateStore(store, path)
   gravarTextoDoEstado(casa, 'learning/failure-automation.json', `${JSON.stringify(store, null, 2)}\n`)
+  // Depois de gravar, a referência é o gravado: um segundo save no mesmo fluxo que volte ao conteúdo
+  // carregado ainda grava (o disco já tem o intermediário).
+  CARREGADO.set(store, conteudo)
 }
 
 function generation(pattern) {

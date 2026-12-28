@@ -119,6 +119,8 @@ export interface ComposedContext extends ContextAssembly {
   readonly contextHash: string
   readonly blockHashes: ReadonlyArray<{ readonly id: string; readonly hash: string }>
   readonly registroDoTurno: TurnRecord | null
+  /** Itens selecionados e a natureza de cada um no texto final, com ou sem registro (a lista do registro). */
+  readonly injetados: TurnRecord['injetados']
 }
 
 interface TurnRecordInput {
@@ -284,6 +286,7 @@ function compose(placed: PlacedAssembly, input: TurnRecordInput): ComposedContex
   const { assembly } = placed
   const contextHash = sha256Hex(assembly.text)
   const identity = input.record ?? null
+  const injetados = injectedRecord(placed, input.injected ?? [])
   const registroDoTurno: TurnRecord | null = identity
     ? {
         schemaVersion: 1,
@@ -300,12 +303,12 @@ function compose(placed: PlacedAssembly, input: TurnRecordInput): ComposedContex
           omitidos: [...assembly.omitted],
           truncado: assembly.truncated
         },
-        injetados: injectedRecord(placed, input.injected ?? []),
+        injetados,
         produtor: 'compositor',
         gravadoEm: identity.recordedAt
       }
     : null
-  return { ...assembly, contextHash, blockHashes: blockHashesOf(placed), registroDoTurno }
+  return { ...assembly, contextHash, blockHashes: blockHashesOf(placed), registroDoTurno, injetados }
 }
 
 export function buildHookTurnContext(input: HookTurnContextInput): ComposedContext {
