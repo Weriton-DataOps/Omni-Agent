@@ -124,8 +124,8 @@ const DEEP_PATTERN = /\b(analise|analisar|investigue|investigar|compare|comparar
 const PROJECTION_CATEGORIES = ['mandatory', 'highPriority', 'relevant', 'optional'] as const
 
 // G6 (bancada T13): turno simples ("Fez bem.", "ok", "valeu") é só retorno ao Omni, sem sinal de tarefa.
-// Ele leva núcleo de personalidade e RULES; memória, continuidade, capacidades e atalhos ficam para o turno
-// que pede contexto, e nem são lidos. Lista fechada e curta: qualquer palavra fora dela, pergunta ou mais de
+// Ele leva núcleo de personalidade, RULES e, se houver, a missão em foco da sessão com a decisão pendente;
+// memória, checkpoints, capacidades e atalhos ficam para o turno que pede contexto, e nem são lidos. Lista fechada e curta: qualquer palavra fora dela, pergunta ou mais de
 // seis palavras segue a rota de sempre. O registro do retorno (prompt, voto, auditoria, registro do turno) é
 // do hook e não passa por aqui.
 const SIMPLE_TURN_WORDS: ReadonlySet<string> = new Set([
@@ -565,7 +565,7 @@ export function createBuildTurnContext(sources: TurnContextSources) {
       sources.loadBudgetPolicy(),
       sources.loadArchitecture(),
       simple ? { checkpoints: [], backlog: [] } : sources.loadStructuredContext(home, options),
-      simple ? { sessions: [] } : sources.loadOperationalCycle(home, options),
+      sources.loadOperationalCycle(home, options),
       simple ? null : sources.loadShortcuts(home),
       sources.loadLearnedRules(),
       sources.loadLearnedProcedures()
@@ -615,7 +615,12 @@ export function createBuildTurnContext(sources: TurnContextSources) {
     const scopedLiveSessions = liveSessions.filter((item) => item.state !== 'closed')
     const liveSession = [...scopedLiveSessions]
       .sort((left, right) => focusFirst(left, right) || Date.parse(right.updatedAt) - Date.parse(left.updatedAt))[0]
-    if (liveSession?.objective && (CONTINUITY_PATTERN.test(intent) || textOverlap(intent, liveSession.objective) > 0)) {
+    // Revisão do PR #85 (B): o turno simples ("ok" logo depois de uma escolha pedida) mantém a missão em foco da
+    // própria sessão quando ela tem decisão pendente registrada; sem pendência, segue enxuto (o objetivo inferido do
+    // próprio "ok" não conta). É contexto, nunca concessão.
+    const simpleKeepsLive = simple && liveSession?.focused === true && liveSession.waiting !== null
+    const keepsLive = simple ? simpleKeepsLive : CONTINUITY_PATTERN.test(intent) || textOverlap(intent, liveSession?.objective ?? '') > 0
+    if (liveSession?.objective && keepsLive) {
       // EN5.5c (K16): com a fonte fora, o item local é o último visto, não confirmado; nunca "Objetivo vivo".
       const liveItems: ProjectedItem[] = [
         liveSession.uncertain
@@ -628,7 +633,7 @@ export function createBuildTurnContext(sources: TurnContextSources) {
       ]
       continuity.fast = [...liveItems.slice(0, liveSession.waiting ? 2 : 1), ...continuity.fast]
       continuity.deep = [...liveItems, ...continuity.deep]
-    } else if (!liveSession?.objective && !missionSource.uncertain && CONTINUITY_PATTERN.test(intent)) {
+    } else if (!simple && !liveSession?.objective && !missionSource.uncertain && CONTINUITY_PATTERN.test(intent)) {
       // G6 (S3): o dono pede continuidade e não há objetivo vivo (sem missão própria em foco, ou o objetivo
       // inferido dela já foi superado): o turno diz que não há, em vez de deixar o modelo presumir um. Com a
       // fonte fora, quem fala é o aviso do incerto (não dá para afirmar que não há).
@@ -637,7 +642,7 @@ export function createBuildTurnContext(sources: TurnContextSources) {
       continuity.deep = [none, ...continuity.deep]
     }
     // EN5.5c (K16): a fonte das missões não respondeu: o turno diz o que falta antes de qualquer item da missão.
-    if (missionSource.uncertain) {
+    if (missionSource.uncertain && (!simple || simpleKeepsLive)) {
       const notice: ProjectedItem = { id: 'live:mission-source:uncertain', text: uncertainSourceText(missionSource) }
       continuity.fast = [notice, ...continuity.fast]
       continuity.deep = [notice, ...continuity.deep]

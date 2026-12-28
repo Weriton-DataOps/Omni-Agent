@@ -5,6 +5,7 @@
 // O registro do retorno continua no mesmo hook: registro do turno e voto de personalidade.
 // Tudo em casa temporária, com memórias inventadas.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,6 +18,12 @@ import { lerCicloOperacional } from '../runtime/ciclo-operacional.mjs'
 import { registrarFalha } from '../runtime/falhas.mjs'
 import { lerFeedbackPersonalidade, registrarUltimaRespostaPersonalidade } from '../runtime/feedback-personalidade.mjs'
 import { tratarHook } from '../runtime/hook-contexto.mjs'
+import * as autoridade from '../runtime/autoridade-efeito.mjs'
+import { comBancoDaCasa } from '../runtime/casa/banco.mjs'
+import { transicionarMissao } from '../runtime/missao-ciclo-de-vida.mjs'
+import { maquinaDoContrato } from '../runtime/percepcao/normalizar.mjs'
+import { registrarProjeto } from '../runtime/percepcao/projetos.mjs'
+import { sincronizarMissoesDuraveis } from '../runtime/sincronizacao-missoes-duraveis.mjs'
 import { lembrarExplicitamente } from '../runtime/memoria.mjs'
 
 const SIMPLES = ['Fez bem.', 'ok', 'valeu', 'Beleza, obrigado!', 'Perfeito.', 'show']
@@ -189,4 +196,60 @@ test('despacho pendente: turno simples não carrega o briefing, devolve a entreg
   assert.equal(depois.job.dispatchGeneration, 1)
   assert.equal(depois.job.dispatchBriefings, entrou ? 1 : 0, 'a entrega do complexo divergiu do que o compositor montou')
   assert.equal(entregasDe(depois.delegacao), entrou ? 1 : 0)
+}))
+
+// Revisão do PR #85 (B): "ok" logo depois de o assistente pedir uma escolha não é retorno genérico. O turno simples
+// mantém a missão em foco da própria sessão e a decisão pendente dela; sem missão em foco, "Fez bem." segue enxuto.
+// Nenhum dos dois cria concessão: o registro de autoridade não muda e o avaliador segue negando o efeito sem ok.
+const digital = (valor) => createHash('sha256').update(String(valor), 'utf8').digest('hex')
+const versaoDaMissao = (casa, id) => comBancoDaCasa(casa, 'omni', (db) => db.prepare('SELECT versao FROM missoes WHERE id = ?').get(id)?.versao, {})
+const CONTINUIDADE = '## RELEVANT WORK CONTINUITY'
+const IDENTIDADE_B = 'b'.repeat(64)
+function pedidoDeEfeito() {
+  return {
+    momento: 'antes-do-efeito',
+    efeito: { classe: 'C', operacao: 'publicacao.publicar', fronteiras: ['external-publication'] },
+    alvo: { recurso: `publicacao:personalidade:${IDENTIDADE_B}`, ambiente: 'casa', maquina: autoridade.maquinaAtual() },
+    origem: autoridade.origemDoDono('sessao-pc-do-dono'),
+    geracao: { tipo: 'missao', id: 'missao-qualquer', geracao: 1 }
+  }
+}
+async function registroDeAutoridade(casa) {
+  const registro = await autoridade.lerRegistroAutoridade(casa)
+  return JSON.stringify({ comandos: registro.comandos, concessoes: registro.concessoes, revogacoes: registro.revogacoes })
+}
+
+test('B: "ok" depois de uma escolha pedida, com missão em foco e decisão pendente, recebe a continuidade; "Fez bem." sem pendência segue enxuto; nenhum concede', () => comCasa(async ({ raiz, env, casa }) => {
+  const alfa = join(raiz, 'alfa')
+  await registrarProjeto(casa, { nome: 'Alfa', caminhos: [{ maquina: maquinaDoContrato(), caminho: alfa }] })
+
+  // Sem pendência: "Fez bem." numa sessão sem missão em foco.
+  const enxuta = 'sessao-g6-b-enxuta'
+  await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id: enxuta, prompt: '/omni:omni', cwd: raiz }, env)
+  const registroAntes = await registroDeAutoridade(casa)
+  const fezBem = await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id: enxuta, prompt: 'Fez bem.', cwd: raiz }, env)
+  assert.equal(memoriaDe(fezBem).considered, 0)
+  for (const bloco of PROFUNDOS) assert.ok(!contextoDe(fezBem).includes(bloco), `"Fez bem." sem pendência recebeu ${bloco}`)
+
+  // Com missão em foco e decisão pendente: o assistente pediu uma escolha e o dono respondeu "ok".
+  const dona = 'sessao-g6-b-missao'
+  await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id: dona, prompt: '/omni:omni', cwd: alfa }, env)
+  await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id: dona, prompt: 'Meu objetivo é fechar o relatório OBJ-B da diretoria.', cwd: alfa }, env)
+  await sincronizarMissoesDuraveis(casa)
+  const sessao = (await lerCicloOperacional(casa)).sessions.find((item) => item.sessionFingerprint === digital(dona))
+  assert.ok(sessao?.missionId, 'a fixture precisava de uma missão em foco na sessão')
+  const espera = transicionarMissao(casa, 'esperar', { missionId: sessao.missionId, responsavel: 'weriton', decisao: 'qual formato do relatório OBJ-B', reavaliarEm: '2030-02-01T12:00:00.000Z', versaoBase: versaoDaMissao(casa, sessao.missionId) })
+  assert.equal(espera.ok, true, JSON.stringify(espera))
+  const ok = await tratarHook({ hook_event_name: 'UserPromptSubmit', session_id: dona, prompt: 'ok', cwd: alfa }, env)
+  const texto = contextoDe(ok)
+  assert.equal(memoriaDe(ok).considered, 0, '"ok" saiu da rota simples')
+  assert.ok(texto.includes(CONTINUIDADE), '"ok" com missão em foco perdeu a continuidade')
+  assert.match(texto, /OBJ-B da diretoria/u, '"ok" perdeu o objetivo da missão')
+  assert.match(texto, /Em espera \(decisão\): "qual formato do relatório OBJ-B"/u, '"ok" perdeu a decisão pendente')
+  for (const bloco of ['## RELEVANT CONFIRMED MEMORY', '## RELEVANT CAPABILITIES', '## ACTIVE LOCAL SHORTCUTS']) assert.ok(!texto.includes(bloco), `"ok" recebeu ${bloco}`)
+
+  // Nenhum dos dois concede: o registro de autoridade não mudou e o efeito sem ok segue negado.
+  assert.equal(await registroDeAutoridade(casa), registroAntes, 'o turno simples mexeu no registro de autoridade')
+  const consulta = await autoridade.consultarAvaliador(casa, pedidoDeEfeito())
+  assert.equal(consulta.decisao.resultado, 'negar', 'o turno simples virou autorização')
 }))
