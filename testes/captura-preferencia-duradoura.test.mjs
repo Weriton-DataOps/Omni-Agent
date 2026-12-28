@@ -32,13 +32,32 @@ const JA_VALIDAVAM = [
 const DECLARACOES_DURADOURAS = [
   `Uma preferência minha: toda mensagem de log começa com o prefixo ${PREFIXO}.`,
   PREFERENCIA_DA_BANCADA,
-  `Daqui em diante, toda mensagem de log começa com ${PREFIXO}.`,
-  'A partir de agora, todo commit leva o número do chamado no título.',
   `Sempre comece toda mensagem de log com ${PREFIXO}.`,
   'Nunca use ponto e vírgula no fim das linhas de JavaScript.',
-  `Quero que toda mensagem de log comece com ${PREFIXO}.`,
   'Quero que as respostas sempre tragam o caminho absoluto do arquivo.',
   'Isso vale para todos os meus projetos: testes ficam na pasta testes/.'
+]
+
+// 0.47.9 (revisão do #88): ambíguas, de escopo local ou de terceiro. Não podem virar preferência do dono
+// autoconfirmada no escopo user; ficam pelos caminhos de antes (descartada, candidata, trabalho ou sessão).
+const NAO_AUTOCONFIRMAM_COMO_DONO = [
+  `Daqui em diante, toda mensagem de log começa com ${PREFIXO}.`,
+  'A partir de agora, todo commit leva o número do chamado no título.',
+  `Quero que toda mensagem de log comece com ${PREFIXO}.`,
+  'Quero que cada PR deste pacote tenha CI verde antes de terminar o trabalho.',
+  'Quero que toda tela desta entrega use o tema escuro.',
+  'Quero que cada teste deste arquivo rode isolado.',
+  'Daqui em diante, toda chamada deste módulo passa pelo cache novo.',
+  'A partir de agora, todo endpoint do serviço de estoque retorna JSON.',
+  'Segundo o fornecedor, daqui em diante toda nota sai com o CNPJ novo.',
+  'Segundo o cliente, uma preferência minha é que todo relatório venha em PDF.',
+  'O cliente disse: uma preferência minha é que todo relatório venha em PDF.',
+  'Ele escreveu no ticket: sempre use tabs no projeto dele.',
+  `> Sempre comece toda mensagem de log com o prefixo ${PREFIXO}.`,
+  `Não é preferência minha que toda mensagem comece com ${PREFIXO}.`,
+  'Uma preferência minha para este PR: commits pequenos.',
+  'Nesta entrega, sempre use o tema escuro.',
+  'Quero que nesta sessão as respostas sempre tragam o caminho do arquivo.'
 ]
 
 // Fatos, descrições de mudança e pedidos pontuais com "sempre", "daqui em diante", "todos os meus projetos"
@@ -74,6 +93,14 @@ for (const frase of DECLARACOES_DURADOURAS) {
     assert.deepEqual(analise.scope, { type: 'user' })
     assert.equal(analise.autoConfirm, true, `validou sem autoconfirmar: ${frase}`)
     assert.equal(analise.evidenceKind, 'owner-declaration')
+  })
+}
+
+for (const frase of NAO_AUTOCONFIRMAM_COMO_DONO) {
+  test(`preferência duradoura: não autoconfirma como dono "${frase}"`, () => {
+    const comoDono = analisarExperiencias(frase, { registroProjetos: SEM_PROJETOS })
+      .filter((analise) => analise.result === 'validated' && analise.autoConfirm === true && analise.scope?.type === 'user')
+    assert.deepEqual(comoDono.map((analise) => analise.text), [], `virou preferência do dono autoconfirmada: ${frase}`)
   })
 }
 
