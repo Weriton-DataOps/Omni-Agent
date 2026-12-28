@@ -123,6 +123,26 @@ const CONTINUITY_PATTERN = /\b(onde paramos|pend[eê]ncia|pendente|decis[aã]o|d
 const DEEP_PATTERN = /\b(analise|analisar|investigue|investigar|compare|comparar|planeje|planejar|arquitetura|contradi[cç][aã]o|risco|complex|por que|diagn[oó]stico|estrat[eé]gia)\b/iu
 const PROJECTION_CATEGORIES = ['mandatory', 'highPriority', 'relevant', 'optional'] as const
 
+// G6 (bancada T13): turno simples ("Fez bem.", "ok", "valeu") é só retorno ao Omni, sem sinal de tarefa.
+// Ele leva núcleo de personalidade e RULES; memória, continuidade, capacidades e atalhos ficam para o turno
+// que pede contexto, e nem são lidos. Lista fechada e curta: qualquer palavra fora dela, pergunta ou mais de
+// seis palavras segue a rota de sempre. O registro do retorno (prompt, voto, auditoria, registro do turno) é
+// do hook e não passa por aqui.
+const SIMPLE_TURN_WORDS: ReadonlySet<string> = new Set([
+  'ok', 'okay', 'blz', 'beleza', 'valeu', 'vlw', 'obrigado', 'obrigada', 'obg', 'brigado', 'brigada',
+  'show', 'top', 'massa', 'perfeito', 'perfeita', 'otimo', 'otima', 'excelente', 'legal', 'bacana', 'boa',
+  'bom', 'bem', 'muito', 'fez', 'mandou', 'ficou', 'gostei', 'adorei', 'parabens', 'joia', 'tranquilo',
+  'certo', 'entendi', 'demais', 'sucesso', 'maravilha', 'de', 'bola', 'e', 'do', 'da', 'o', 'a', 'esse',
+  'essa', 'tom', 'jeito', 'estilo', 'resposta', 'oi', 'ola', 'dia', 'tarde', 'noite'
+])
+const SIMPLE_TURN_MAX_WORDS = 6
+
+export function isSimpleTurn(intent: string): boolean {
+  if (intent.includes('?')) return false
+  const words = normalize(intent).replace(/[^a-z0-9\s]/gu, ' ').split(/\s+/u).filter(Boolean)
+  return words.length > 0 && words.length <= SIMPLE_TURN_MAX_WORDS && words.every((word) => SIMPLE_TURN_WORDS.has(word))
+}
+
 function object(value: unknown, label: string): Readonly<Record<string, unknown>> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new TypeError(`${label} precisa ser um objeto.`)
@@ -468,7 +488,8 @@ function selectContinuity(store: StructuredContext, intent: string): {
   }
 }
 
-function decideRoute(intent: string, checkpointId: string | null): { selected: 'fast' | 'deep'; reason: string } {
+function decideRoute(intent: string, checkpointId: string | null, simple: boolean): { selected: 'fast' | 'deep'; reason: string } {
+  if (simple) return { selected: 'fast', reason: 'simple-turn' }
   if (checkpointId) return { selected: 'deep', reason: 'structured-work-continuity' }
   if (DEEP_PATTERN.test(intent)) return { selected: 'deep', reason: 'explicit-analysis-or-complexity' }
   if (tokens(intent).size > 24) return { selected: 'deep', reason: 'long-multi-signal-request' }
@@ -525,6 +546,7 @@ function queryFrom(options: BuildTurnContextOptions, intent: string): ContextRet
 export function createBuildTurnContext(sources: TurnContextSources) {
   return async function buildTurnContext(home: string, options: BuildTurnContextOptions = {}) {
     const intent = options.intent ?? ''
+    const simple = isSimpleTurn(intent)
     const [
       rawMemory,
       rawCatalog,
@@ -537,14 +559,14 @@ export function createBuildTurnContext(sources: TurnContextSources) {
       rawLearnedRules,
       rawLearnedProcedures
     ] = await Promise.all([
-      sources.loadMemory(home),
+      simple ? { confirmed: [] } : sources.loadMemory(home),
       sources.loadCapabilityCatalog(),
       sources.loadPersonality(),
       sources.loadBudgetPolicy(),
       sources.loadArchitecture(),
-      sources.loadStructuredContext(home, options),
-      sources.loadOperationalCycle(home, options),
-      sources.loadShortcuts(home),
+      simple ? { checkpoints: [], backlog: [] } : sources.loadStructuredContext(home, options),
+      simple ? { sessions: [] } : sources.loadOperationalCycle(home, options),
+      simple ? null : sources.loadShortcuts(home),
       sources.loadLearnedRules(),
       sources.loadLearnedProcedures()
     ])
@@ -562,10 +584,10 @@ export function createBuildTurnContext(sources: TurnContextSources) {
     const retrieval = parseRetrieval(await sources.rankMemories(confirmed, query))
     const selectedFast = retrieval.ranked.slice(0, retrieval.limits.fast)
     const selectedDeep = retrieval.ranked.slice(0, retrieval.limits.deep)
-    const relevantShortcuts = sources.selectShortcuts(rawShortcutStore, intent, {
+    const relevantShortcuts = (simple ? [] : sources.selectShortcuts(rawShortcutStore, intent, {
       ...query,
       limit: 3
-    }).map((item, index) => parseShortcut(item, `shortcuts[${index}]`))
+    })).map((item, index) => parseShortcut(item, `shortcuts[${index}]`))
     const shortcutItems: ProjectedItem[] = relevantShortcuts.map((item) => ({
       id: `shortcut:${item.id}`,
       text: `Atalho local ${item.status} para ${JSON.stringify(item.goal)}: ${item.shortcutSteps.join(' > ')}.`
@@ -636,8 +658,8 @@ export function createBuildTurnContext(sources: TurnContextSources) {
       continuity.fast = afterLive(continuity.fast)
       continuity.deep = afterLive(continuity.deep)
     }
-    const routing = decideRoute(intent, continuity.checkpointId)
-    const deepCapabilities = selectCapabilities(catalog, intent, policy.paths.deep.capabilityLimit)
+    const routing = decideRoute(intent, continuity.checkpointId, simple)
+    const deepCapabilities = simple ? [] : selectCapabilities(catalog, intent, policy.paths.deep.capabilityLimit)
     const fastCapabilityIds = new Set(deepCapabilities.slice(0, policy.paths.fast.capabilityLimit).map((item) => item.id))
     const fastCapabilities = deepCapabilities.filter((item) => fastCapabilityIds.has(item.id))
     const deepMemories = selectedDeep.map(projectedMemory)

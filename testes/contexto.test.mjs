@@ -80,8 +80,11 @@ test('procedimento relevante de VS Code preserva alvo literal e estados verific�
 test('roteamento escolhe fast para conversa direta e deep para análise', async () => {
   const casa = await mkdtemp(join(tmpdir(), 'omni-plugin-routing-'))
   try {
-    const fast = await montarContexto(casa, { intent: 'bom dia' })
+    // G6 (bancada T13): saudação e retorno curto são turno simples, ainda na fast, sem recuperação.
+    const simples = await montarContexto(casa, { intent: 'bom dia' })
+    const fast = await montarContexto(casa, { intent: 'Como funciona um buraco negro' })
     const deep = await montarContexto(casa, { intent: 'analise os riscos desta arquitetura' })
+    assert.deepEqual(simples.routing, { selected: 'fast', reason: 'simple-turn' })
     assert.deepEqual(fast.routing, { selected: 'fast', reason: 'direct-conversation' })
     assert.equal(deep.routing.selected, 'deep')
     assert.equal(deep.routing.reason, 'explicit-analysis-or-complexity')
